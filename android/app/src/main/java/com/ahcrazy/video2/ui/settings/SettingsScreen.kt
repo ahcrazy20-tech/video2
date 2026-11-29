@@ -79,6 +79,8 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
         text = { Column(Modifier.verticalScroll(rememberScrollState())) { SmartServerDisclosure(ar) } },
         confirmButton = { TextButton(onClick = { confirmSmart = false; setSmartServers(true) }) { Text(if (ar) "فعّل" else "Enable") } },
         dismissButton = { TextButton(onClick = { confirmSmart = false }) { Text(if (ar) "إلغاء" else "Cancel") } })
+    val backgroundPlayback by app.settings.backgroundPlayback.collectAsState(true)
+    val autoPip by app.settings.autoPip.collectAsState(true)
     val adOn by app.settings.adBlockEnabled.collectAsState(true)
     val adMode by app.settings.adBlockMode.collectAsState("balanced")
     val filterAds by app.settings.adBlockFilterVideoAds.collectAsState(true)
@@ -161,6 +163,14 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                     else "The server receives the YouTube ID only after you request a download. Direct downloads work with servers off.",
                     fontSize = 11.sp, color = V2.TextDim)
                 if (smartSettingError) Text(if (ar) "ما قدرناش نحفظ الإعداد. حاول تاني." else "Couldn't save the setting. Try again.", color = V2.Gold)
+                ToggleRow(if (ar) "التشغيل في الخلفية" else "Background playback", backgroundPlayback) { scope.launch { app.settings.setBackgroundPlayback(it) } }
+                Text(if (ar) "الصوت يكمل لما تخرج من التطبيق أو تقفل الشاشة، مع إشعار فيه أزرار التحكم (وعلى شاشة القفل)."
+                    else "Sound keeps playing when you leave the app or lock the screen, with a notification and lock-screen controls.",
+                    fontSize = 11.sp, color = V2.TextDim)
+                ToggleRow(if (ar) "صورة داخل صورة تلقائيًا" else "Automatic picture-in-picture", autoPip) { scope.launch { app.settings.setAutoPip(it) } }
+                Text(if (ar) "لما تخرج من التطبيق والفيديو شغّال، الفيديو يصغر في نافذة عايمة ويكمل."
+                    else "When you leave the app while a video plays, it shrinks into a floating window and keeps playing.",
+                    fontSize = 11.sp, color = V2.TextDim)
             }
         }
 

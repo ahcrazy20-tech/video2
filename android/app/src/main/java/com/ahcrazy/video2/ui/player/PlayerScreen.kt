@@ -1,7 +1,14 @@
 package com.ahcrazy.video2.ui.player
 
+import android.Manifest
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.drawable.Icon as PipIcon
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -42,6 +49,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.PictureInPictureModeChangedInfo
+import androidx.core.content.ContextCompat
 import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -91,6 +99,8 @@ private data class Playback(
 private fun Player.playback() = Playback(isPlaying, playWhenReady && playbackState != Player.STATE_ENDED && playerError == null,
     playbackState == Player.STATE_BUFFERING, playbackState == Player.STATE_ENDED, isCurrentMediaItemSeekable,
     isCurrentMediaItemLive, duration.coerceAtLeast(0L), playerError?.errorCode, videoSize.height)
+
+private const val PIP_TOGGLE = "com.ahcrazy.video2.pip.TOGGLE"
 
 private fun rateLabel(rate: Float) = "${rate.toString().removeSuffix(".0")}×"
 
@@ -171,6 +181,18 @@ fun PlayerScreen(
     }
     var segment by remember(player) { mutableStateOf(RepeatSegment()) }
     var screenOffAudio by remember(player) { mutableStateOf(false) }
+    // The Settings switches decide the starting state; the player tools can still change it for this video.
+    val backgroundPref by app.settings.backgroundPlayback.collectAsState(null)
+    val autoPipPref by app.settings.autoPip.collectAsState(true)
+    LaunchedEffect(player, backgroundPref) { backgroundPref?.let { screenOffAudio = it } }
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(screenOffAudio) {
+        // Without this permission (Android 13+) the media notification and lock-screen controls stay hidden.
+        if (screenOffAudio && Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     val dubPath = remember(video?.dubbedAudioPath) { video?.dubbedAudioPath?.takeIf { File(it).isFile } }
     val dub = remember(player, dubPath) {
         dubPath?.let { path -> ExoPlayer.Builder(ctx).build().apply { setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))); prepare() } }
@@ -292,23 +314,31 @@ fun PlayerScreen(
             delay(250)
         }
     }
-    if (video != null && screenOffAudio) DisposableEffect(player) {
+    if (screenOffAudio) DisposableEffect(player) {
         val shownTitle = title
         val controls = object : PlaybackService.Controls {
             override val title = shownTitle
             override val arabic = ar
             override val playing: Boolean get() = player.playWhenReady && player.playbackState != Player.STATE_ENDED
+            override val positionMs: Long get() = player.currentPosition
+            override val durationMs: Long get() = if (player.isCurrentMediaItemLive) 0L else player.duration.coerceAtLeast(0L)
+            override val speed: Float get() = player.playbackParameters.speed
             override fun toggle() {
                 if (playing) player.pause()
                 else { if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition(); player.play() }
             }
+            override fun seekTo(positionMs: Long) { if (player.isCurrentMediaItemSeekable) player.seekTo(positionMs) }
             override fun stop() { player.pause(); screenOffAudio = false }
         }
         val listener = object : Player.Listener {
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = PlaybackService.refresh(ctx)
-            override fun onPlaybackStateChanged(playbackState: Int) = PlaybackService.refresh(ctx)
+            override fun onEvents(p: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED,
+                        Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_POSITION_DISCONTINUITY,
+                        Player.EVENT_PLAYBACK_PARAMETERS_CHANGED, Player.EVENT_TIMELINE_CHANGED)) PlaybackService.refresh(ctx)
+            }
         }
-        player.setWakeMode(C.WAKE_MODE_LOCAL)
+        // Streams also need the network awake while the screen is off.
+        player.setWakeMode(if (video != null) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
         player.addListener(listener)
         PlaybackService.start(ctx, controls)
         onDispose {
@@ -365,12 +395,52 @@ fun PlayerScreen(
         activityTick++
     }
     fun onMute() { muted = !muted; activityTick++ }
+    fun pipParams(autoEnter: Boolean): PictureInPictureParams {
+        val pixels = player.videoSize
+        val aspect = Rational(pixels.width.coerceAtLeast(1), pixels.height.coerceAtLeast(1))
+            .takeIf { pixels.height > 0 && it.toDouble() in (1 / 2.39)..2.39 } ?: Rational(16, 9)
+        val playing = playback.active
+        val toggleIntent = PendingIntent.getBroadcast(ctx, 51, Intent(PIP_TOGGLE).setPackage(ctx.packageName),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val label = if (playing) (if (ar) "إيقاف مؤقت" else "Pause") else (if (ar) "تشغيل" else "Play")
+        val action = RemoteAction(PipIcon.createWithResource(ctx,
+            if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play), label, label, toggleIntent)
+        return PictureInPictureParams.Builder().setAspectRatio(aspect).setActions(listOf(action)).apply {
+            if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(autoEnter)
+        }.build()
+    }
     fun enterPip() {
         if (!canPip) return
-        val pixels = player.videoSize
-        val aspect = Rational(pixels.width, pixels.height).takeIf { it.toDouble() in (1 / 2.39)..2.39 } ?: Rational(16, 9)
-        if (!runCatching { activity.enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(aspect).build()) }.getOrDefault(false)) {
+        if (!runCatching { activity.enterPictureInPictureMode(pipParams(false)) }.getOrDefault(false)) {
             notice = if (ar) "صورة داخل صورة مش متاحة دلوقتي" else "Picture-in-picture is unavailable right now"
+        }
+    }
+    // Leaving the app while a video plays shrinks it into a floating window (Android 12+ does it by itself
+    // once armed here; older versions are asked from onUserLeaveHint).
+    val pipReady = canPip && autoPipPref && playback.active && playback.error == null && playback.height > 0
+    val pipReadyNow by rememberUpdatedState(pipReady)
+    LaunchedEffect(pipReady, playback.active, playback.height) {
+        runCatching { activity.setPictureInPictureParams(pipParams(pipReady)) }
+    }
+    DisposableEffect(activity, player) {
+        val toggle = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (player.playWhenReady && player.playbackState != Player.STATE_ENDED) player.pause()
+                else { if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition(); player.play() }
+            }
+        }
+        ContextCompat.registerReceiver(activity, toggle, IntentFilter(PIP_TOGGLE), ContextCompat.RECEIVER_NOT_EXPORTED)
+        val leaveHint = Runnable { if (Build.VERSION.SDK_INT < 31 && pipReadyNow) enterPip() }
+        activity.addOnUserLeaveHintListener(leaveHint)
+        onDispose {
+            activity.removeOnUserLeaveHintListener(leaveHint)
+            runCatching { activity.unregisterReceiver(toggle) }
+            // Other screens must not shrink into a window by themselves.
+            runCatching {
+                activity.setPictureInPictureParams(PictureInPictureParams.Builder().apply {
+                    if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(false)
+                }.build())
+            }
         }
     }
     fun snapshot(time: Long, document: Uri? = null) {
@@ -507,7 +577,7 @@ fun PlayerScreen(
                     notice = if (screenOffAudio) (if (ar) "الصوت هيكمل في الخلفية" else "Sound will continue in the background")
                         else (if (ar) "هيقف لما تخرج من التطبيق" else "Will pause when you leave the app")
                     dismiss()
-                }.takeIf { video != null },
+                },
                 PlayerTool(Icons.Filled.Timer, if (ar) "مؤقت النوم" else "Sleep timer", if (deadline == 0L) off else {
                     val left = (deadline - SystemClock.elapsedRealtime() + 59_999) / 60_000
                     if (ar) "فاضل $left د" else "$left min left"
