@@ -40,6 +40,8 @@ internal fun AssistantDialog(videoId: String, cues: List<SubCue>, ar: Boolean, o
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val language = if (ar) "Arabic" else "English"
+    var study by remember { mutableStateOf(false) }
+    if (study) StudyDialog(videoId, cues, ar, onDismiss = { study = false }, onSeek = onSeek)
 
     fun run(work: suspend ((Int, Int) -> Unit) -> String) {
         busy = true; answer = ""; status = if (ar) "بفكر…" else "Thinking…"
@@ -73,6 +75,9 @@ internal fun AssistantDialog(videoId: String, cues: List<SubCue>, ar: Boolean, o
             Button(onClick = { val q = question.trim(); run { step -> app.assistant.ask(cues, q, language, step) } },
                 enabled = !busy && question.isNotBlank(), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                 Text(if (ar) "اسأل" else "Ask")
+            }
+            Button(onClick = { study = true }, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Text(if (ar) "وضع المذاكرة: ملاحظات وكروت أسئلة" else "Study mode: notes and quiz cards")
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp), color = V2.Accent)
             if (status.isNotEmpty()) Text(status, color = V2.Gold, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))

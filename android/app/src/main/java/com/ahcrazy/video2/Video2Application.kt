@@ -38,6 +38,7 @@ class Video2Application : Application() {
     lateinit var translations: TranslationManager
     lateinit var magic: MagicSearchRepository
     internal val assistant by lazy { com.ahcrazy.video2.data.VideoAssistant(this, settings) }
+    val videoNotes by lazy { com.ahcrazy.video2.data.VideoNotes(this, library, assistant, settings) }
 
     override fun onCreate() {
         super.onCreate()
@@ -46,6 +47,7 @@ class Video2Application : Application() {
         downloads = DownloadManager(this, library, downloadCooldowns)
         translations = TranslationManager(this, library, settings, offlineModels, offlineWork)
         magic = MagicSearchRepository()
+        videoNotes.start()
     }
 }
 fun android.app.Activity.app(): Video2Application = application as Video2Application

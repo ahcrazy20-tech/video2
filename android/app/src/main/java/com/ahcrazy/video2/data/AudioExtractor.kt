@@ -20,7 +20,14 @@ object AudioExtractor {
     private const val MAX_PART_US = 10 * 60 * 1_000_000L
     private const val MAX_PART_BYTES = 20L * 1024 * 1024
 
-    fun extract(input: File, outDir: File, checkCancelled: () -> Unit): List<AudioPart> {
+    fun extract(input: File, outDir: File, checkCancelled: () -> Unit): List<AudioPart> =
+        extractParts(input, outDir, MAX_PART_US, MAX_PART_BYTES, checkCancelled)
+
+    /** The whole audio track as one m4a file (for «صوت فقط»); the result is a single part. */
+    fun extractWhole(input: File, outDir: File, checkCancelled: () -> Unit): AudioPart =
+        extractParts(input, outDir, Long.MAX_VALUE, Long.MAX_VALUE, checkCancelled).first()
+
+    private fun extractParts(input: File, outDir: File, maxPartUs: Long, maxPartBytes: Long, checkCancelled: () -> Unit): List<AudioPart> {
         outDir.mkdirs()
         val isPlaylist = input.extension.equals("m3u8", ignoreCase = true)
         val sources = if (isPlaylist) {
@@ -68,7 +75,7 @@ object AudioExtractor {
                         previousUs = timeUs
                         endUs = maxOf(endUs, timeUs + frameUs)
 
-                        if (muxer != null && (timeUs - partStartUs >= MAX_PART_US || partBytes + size > MAX_PART_BYTES)) {
+                        if (muxer != null && (timeUs - partStartUs >= maxPartUs || partBytes + size > maxPartBytes)) {
                             closePart()
                             checkCancelled()
                         }

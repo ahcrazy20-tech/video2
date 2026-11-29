@@ -185,6 +185,19 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
 
         ApiKeysEntry(ar) { focus.clearFocus(); keysOpen = true }
 
+        SectionTitle("🗂️ " + if (ar) "المكتبة الذكية" else "Smart library")
+        GlassCard(Modifier.fillMaxWidth()) {
+            val autoNotes by app.videoNotes.auto.collectAsState()
+            Column {
+                ToggleRow(if (ar) "ملخص وتاجات تلقائية بعد الترجمة" else "Automatic summary and tags after translation", autoNotes) {
+                    app.videoNotes.setAuto(it)
+                }
+                Text(if (ar) "بعد ما الترجمة تخلص، التطبيق بيبعت عينة من نص الترجمة لمزود الذكاء الاصطناعي اللي حافظ مفتاحه ويكتب ٣ سطور وتاجات. مرة واحدة لكل فيديو."
+                    else "When subtitles finish, a sample of the subtitle text is sent once per video to the AI provider whose key you saved, to write three lines and tags.",
+                    fontSize = 11.sp, color = V2.TextDim)
+            }
+        }
+
         SectionTitle("🎛️ " + if (ar) "تفضيلات التفريغ والترجمة" else "Speech & translation preferences")
         GlassCard(Modifier.fillMaxWidth()) {
             Column {
