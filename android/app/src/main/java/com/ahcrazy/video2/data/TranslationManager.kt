@@ -13,6 +13,7 @@ import com.ahcrazy.video2.core.model.TranslationMode
 import com.ahcrazy.video2.core.model.TranslatorProvider
 import com.ahcrazy.video2.core.net.AlignmentException
 import com.ahcrazy.video2.core.net.ChatClient
+import com.ahcrazy.video2.core.net.ModelUsage
 import com.ahcrazy.video2.core.net.SttClient
 import com.ahcrazy.video2.core.net.TranslateClient
 import com.ahcrazy.video2.core.util.ArabicStyle
@@ -358,6 +359,7 @@ class TranslationManager internal constructor(
                 if (checkpoint.exists()) CueJson.read(checkpoint).filter { it.translated.isNotBlank() }
                     .forEach { done[it.index] = it }
                 fun snapshot() = cues.map { done[it.index] ?: it }
+                val usage = ModelUsage()
                 val batches = cues.indices.chunked(30).filter { range -> range.any { !done.containsKey(cues[it].index) } }
                 if (batches.isNotEmpty()) {
                     val base = TranslationContext(title = job.videoTitle,
@@ -370,7 +372,7 @@ class TranslationManager internal constructor(
                         // Copies: other batches are being saved while this one is still being filled.
                         val pending = range.map { cues[it] }.filter { !done.containsKey(it.index) }.map { it.copy() }
                         translateCloud(pending, SubLang.of(job.sourceLang), target, TranslatorProvider.of(job.translatorProvider),
-                            TranslationPrompts.around(cues, range.first(), range.last(), base))
+                            TranslationPrompts.around(cues, range.first(), range.last(), base), usage = usage)
                         synchronized(lock) {
                             pending.forEach { done[it.index] = it }
                             CueJson.write(checkpoint, snapshot())
@@ -387,7 +389,7 @@ class TranslationManager internal constructor(
                     ensureActive()
                     patch(job.id) { it.copy(phase = TranslationPhase.SAVING, progress = 0.97) }
                     exportSubtitles(job, video.localPath, cues, target)
-                    patch(job.id) { it.copy(phase = TranslationPhase.DONE, progress = 1.0, cueCount = cues.size, message = null) }
+                    patch(job.id) { it.copy(phase = TranslationPhase.DONE, progress = 1.0, cueCount = cues.size, message = usage.summary()) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -449,10 +451,11 @@ class TranslationManager internal constructor(
 
     /** Fills in translations; a reply that does not line up is retried in two smaller halves. */
     private fun CoroutineScope.translateCloud(cues: List<SubCue>, source: SubLang, target: SubLang, provider: TranslatorProvider,
-                                              context: TranslationContext, allowKeyless: Boolean = true) {
+                                              context: TranslationContext, allowKeyless: Boolean = true,
+                                              usage: ModelUsage? = null) {
         ensureActive()
         try {
-            val out = translator.translateBatch(cues, source, target, provider, context, allowKeyless)
+            val out = translator.translateBatch(cues, source, target, provider, context, allowKeyless, usage)
             cues.forEachIndexed { i, c -> c.translated = out[i] }
         } catch (e: AlignmentException) {
             if (cues.size == 1) throw e
@@ -460,9 +463,9 @@ class TranslationManager internal constructor(
             val left = cues.subList(0, half)
             val right = cues.subList(half, cues.size)
             translateCloud(left, source, target, provider,
-                context.copy(after = right.take(3).map { it.original }), allowKeyless)
+                context.copy(after = right.take(3).map { it.original }), allowKeyless, usage)
             translateCloud(right, source, target, provider,
-                context.copy(before = (context.before + left.map { it.original }).takeLast(8)), allowKeyless)
+                context.copy(before = (context.before + left.map { it.original }).takeLast(8)), allowKeyless, usage)
         }
     }
 
