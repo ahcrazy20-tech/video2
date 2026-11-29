@@ -42,13 +42,15 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
         )
     }
 
-    fun chat(providerId: String, apiKey: String, system: String, user: String, model: String? = null): String {
+    fun chat(providerId: String, apiKey: String, system: String, user: String, model: String? = null,
+             usage: ModelUsage? = null, cooldowns: ModelCooldowns = ModelCooldowns.shared): String {
         val ep = endpoints[providerId] ?: throw IllegalStateException("مزود غير معروف: $providerId")
-        val models = mutableListOf(model ?: ep.defaultModel)
-        // Not every Gemini key can use the newest model: fall back to an older one on 404.
-        if (providerId == "gemini" && model == null) models += "gemini-2.5-flash"
+        // A model the caller chose is the only one tried; otherwise walk the provider's chain.
+        val models = if (model != null) listOf(model) else ModelChain.modelsFor(providerId, ep.defaultModel)
+        val candidates = cooldowns.available(models.map { "$providerId/$it" }).map { it.removePrefix("$providerId/") }
         var failure = ""
-        for (name in models) {
+        for ((n, name) in candidates.withIndex()) {
+            val last = n == candidates.lastIndex
             val body = JSONObject().apply {
                 put("model", name)
                 put("messages", JSONArray().apply {
@@ -60,19 +62,30 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
             val req = Request.Builder().url("${ep.baseUrl}/chat/completions")
                 .header("Authorization", "Bearer $apiKey")
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
-            val reply = CloudSpeed.retryRateLimit {
+            val attempt = {
                 http.newCall(req).execute().use { res ->
                     val text = res.body?.string().orEmpty()
                     if (res.isSuccessful) return@use JSONObject(text).getJSONArray("choices").getJSONObject(0)
                         .getJSONObject("message").getString("content")
                     failure = "HTTP ${res.code}: ${text.take(200)}"
-                    if (res.code == 429 || res.code == 503)
-                        throw RateLimitException(failure, CloudSpeed.retryAfterMs(res.header("Retry-After")))
-                    if (res.code != 404) throw IllegalStateException(failure)
-                    null
+                    when (ModelChain.classify(res.code)) {
+                        FailoverAction.COOL_DOWN_AND_NEXT ->
+                            throw RateLimitException(failure, CloudSpeed.retryAfterMs(res.header("Retry-After")))
+                        FailoverAction.STOP -> throw IllegalStateException(failure)
+                        FailoverAction.NEXT_MODEL -> null
+                    }
                 }
             }
-            if (reply != null) return reply
+            try {
+                // Wait and retry only on the last model; otherwise switch to the next model at once.
+                val reply = if (last) CloudSpeed.retryRateLimit { attempt() } else attempt()
+                if (reply != null) { usage?.used(providerId, name); return reply }
+            } catch (e: RateLimitException) {
+                cooldowns.coolDown("$providerId/$name", e.retryAfterMs)
+                failure = e.message ?: failure
+                if (last) throw e
+            }
+            usage?.switched()
         }
         throw IllegalStateException(failure)
     }
@@ -95,7 +108,8 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
     private val http = OkHttpClient()
 
     fun translateBatch(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider,
-                       context: TranslationContext = TranslationContext(), allowKeyless: Boolean = true): List<String> {
+                       context: TranslationContext = TranslationContext(), allowKeyless: Boolean = true,
+                       usage: ModelUsage? = null): List<String> {
         val order = if (preferred == TranslatorProvider.AUTO) TranslatorProvider.failoverOrder
             else listOf(preferred) + TranslatorProvider.failoverOrder.filter { it != preferred }
         var last: Exception? = null
@@ -103,7 +117,7 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
         val usable = order.filter { it.supportedOnAndroid &&
             if (it.keyId == null) allowKeyless || it != TranslatorProvider.MYMEMORY else settings.hasKey(it.id) }
         for (p in usable) {
-            try { return translateWith(p, cues, source, target, context) }
+            try { return translateWith(p, cues, source, target, context, usage) }
             catch (e: AlignmentException) { misaligned = true; last = e }
             catch (e: Exception) { last = e }
         }
@@ -113,13 +127,13 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
     }
 
     private fun translateWith(p: TranslatorProvider, cues: List<SubCue>, source: SubLang, target: SubLang,
-                              context: TranslationContext): List<String> {
-        if (p == TranslatorProvider.MYMEMORY) return myMemory(cues, source, target)
+                              context: TranslationContext, usage: ModelUsage?): List<String> {
+        if (p == TranslatorProvider.MYMEMORY) return myMemory(cues, source, target).also { usage?.used("mymemory", "free") }
         val key = settings.getKey(p.id) ?: throw IllegalStateException("مفتاح ${p.titleAr} غير محفوظ")
         val out = chat.chat(p.id, key,
             system = TranslationPrompts.translatorSystem(target.englishName,
                 source.takeUnless { it == SubLang.AUTO }?.englishName, context),
-            user = SubtitleText.numbered(cues.map { it.original }))
+            user = SubtitleText.numbered(cues.map { it.original }), usage = usage)
         return SubtitleText.parseNumbered(out, cues.size) ?: throw AlignmentException()
     }
 
