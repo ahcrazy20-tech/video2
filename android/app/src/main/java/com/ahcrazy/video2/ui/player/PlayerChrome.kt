@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.ahcrazy.video2.core.util.CaptionPosition
 import com.ahcrazy.video2.core.util.MagicDuration
 import com.ahcrazy.video2.ui.theme.V2
 
@@ -44,6 +45,7 @@ private val CinemaShade = Color(0xE8060A14)
 internal fun PlayerFrame(
     chromeVisible: Boolean,
     insets: WindowInsets = WindowInsets.safeDrawing,
+    captionPosition: CaptionPosition = CaptionPosition.BOTTOM,
     video: @Composable BoxScope.() -> Unit,
     header: @Composable () -> Unit,
     center: @Composable BoxScope.() -> Unit,
@@ -64,7 +66,8 @@ internal fun PlayerFrame(
             // Reserve the chrome before measuring captions, including on a short landscape phone.
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center, content = center)
-                Box(Modifier.align(Alignment.BottomCenter)) { captions() }
+                Box(Modifier.align(if (captionPosition == CaptionPosition.TOP) Alignment.TopCenter else Alignment.BottomCenter)
+                    .then(if (captionPosition == CaptionPosition.RAISED) Modifier.padding(bottom = 56.dp) else Modifier)) { captions() }
             }
             if (chromeVisible) deck()
         }

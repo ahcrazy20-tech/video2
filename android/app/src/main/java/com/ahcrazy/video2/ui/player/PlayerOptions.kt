@@ -15,6 +15,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -23,7 +30,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ahcrazy.video2.core.model.SubCue
+import com.ahcrazy.video2.core.util.CaptionBackground
+import com.ahcrazy.video2.core.util.CaptionColor
+import com.ahcrazy.video2.core.util.CaptionPosition
+import com.ahcrazy.video2.core.util.CaptionStyle
 import com.ahcrazy.video2.core.util.MagicDuration
+import com.ahcrazy.video2.core.util.SubtitleOffset
 import com.ahcrazy.video2.ui.theme.V2
 
 internal enum class SubMode(val ar: String, val en: String) {
@@ -64,13 +76,38 @@ internal fun <T> PlayerChoices(ar: Boolean, title: String, options: List<T>, sel
 
 @Composable
 internal fun PlayerCaptionsSettings(ar: Boolean, modes: List<SubMode>, mode: SubMode, size: Int,
-                                    onMode: (SubMode) -> Unit, onSize: (Int) -> Unit, dismiss: () -> Unit) {
+                                    onMode: (SubMode) -> Unit, onSize: (Int) -> Unit, dismiss: () -> Unit,
+                                    style: CaptionStyle, onStyle: (CaptionStyle) -> Unit,
+                                    offsetMs: Long, onOffset: (Long) -> Unit) {
     PlayerDialog(ar, if (ar) "الترجمة على الشاشة" else "On-screen captions", dismiss) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             ChoiceList(modes, mode, { if (ar) it.ar else it.en }, onMode)
             Spacer(Modifier.height(12.dp))
             Text(if (ar) "حجم الخط" else "Text size", style = MaterialTheme.typography.titleSmall)
             ChoiceList(listOf(14, 18, 23, 28), size, { "$it" }, onSize)
+            Spacer(Modifier.height(12.dp))
+            Text(if (ar) "توقيت الترجمة لهذا الفيديو" else "Timing for this video", style = MaterialTheme.typography.titleSmall)
+            Text(SubtitleOffset.label(offsetMs, ar), color = V2.Mint, style = MaterialTheme.typography.bodyMedium)
+            // "Earlier" is always the left pair, matching the left-to-right timeline.
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    listOf(-1_000L to "−1", -250L to "−¼", 250L to "+¼", 1_000L to "+1").forEach { (step, label) ->
+                        val description = SubtitleOffset.label(step, ar)
+                        TextButton(onClick = { onOffset(SubtitleOffset.clamp(offsetMs + step)) },
+                            modifier = Modifier.semantics { contentDescription = description }) { Text(label, color = V2.Text) }
+                    }
+                }
+            }
+            if (offsetMs != 0L) TextButton(onClick = { onOffset(0L) }) { Text(if (ar) "رجّع التوقيت الأصلي" else "Reset timing", color = V2.Mint) }
+            Text(if (ar) "− لو الترجمة متأخرة عن الكلام، + لو سابقاه." else "− if subtitles lag behind speech, + if they run ahead.",
+                color = V2.TextDim, style = MaterialTheme.typography.labelSmall)
+            Spacer(Modifier.height(12.dp))
+            Text(if (ar) "لون الترجمة" else "Translation colour", style = MaterialTheme.typography.titleSmall)
+            ChoiceList(CaptionColor.entries, style.color, { if (ar) it.ar else it.en }) { onStyle(style.copy(color = it)) }
+            Text(if (ar) "خلفية السطر" else "Line background", style = MaterialTheme.typography.titleSmall)
+            ChoiceList(CaptionBackground.entries, style.background, { if (ar) it.ar else it.en }) { onStyle(style.copy(background = it)) }
+            Text(if (ar) "مكان الترجمة" else "Position", style = MaterialTheme.typography.titleSmall)
+            ChoiceList(CaptionPosition.entries, style.position, { if (ar) it.ar else it.en }) { onStyle(style.copy(position = it)) }
         }
     }
 }
@@ -103,20 +140,22 @@ internal fun PlayerCaptionSearch(ar: Boolean, cues: List<SubCue>, dismiss: () ->
 }
 
 @Composable
-internal fun PlayerCaptionLines(original: String?, translated: String?, size: Int) {
+internal fun PlayerCaptionLines(original: String?, translated: String?, size: Int, style: CaptionStyle = CaptionStyle()) {
     if (original == null && translated == null) return
     Column(Modifier.widthIn(max = 700.dp).padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        original?.let { PlayerCaptionLine(it, size, Color.White) }
-        translated?.let { PlayerCaptionLine(it, size, V2.Gold) }
+        original?.let { PlayerCaptionLine(it, size, Color.White, style.background) }
+        translated?.let { PlayerCaptionLine(it, size, Color(style.color.argb), style.background) }
     }
 }
 
 @Composable
-private fun PlayerCaptionLine(text: String, size: Int, color: Color) {
-    Text(text, Modifier.clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = .82f))
+private fun PlayerCaptionLine(text: String, size: Int, color: Color, background: CaptionBackground) {
+    // Without a box, a soft shadow keeps the text readable over bright pictures.
+    val shadow = Shadow(Color.Black, Offset(0f, 2f), blurRadius = 6f).takeIf { background != CaptionBackground.SOLID }
+    Text(text, Modifier.clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = background.alpha))
         .padding(horizontal = 10.dp, vertical = 3.dp), color = color, fontSize = size.sp, lineHeight = (size + 4).sp,
-        maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, style = TextStyle(shadow = shadow))
 }
 
 @Composable

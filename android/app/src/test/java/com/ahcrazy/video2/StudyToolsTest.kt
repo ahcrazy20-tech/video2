@@ -2,6 +2,8 @@ package com.ahcrazy.video2
 
 import com.ahcrazy.video2.core.util.EtaTracker
 import com.ahcrazy.video2.core.util.Glossary
+import com.ahcrazy.video2.core.util.RepeatSegment
+import com.ahcrazy.video2.core.util.SubtitleOffset
 import com.ahcrazy.video2.core.util.SpeechRun
 import com.ahcrazy.video2.core.util.SpeedAdvice
 import com.ahcrazy.video2.core.util.TranslateRun
@@ -77,5 +79,29 @@ class StudyToolsTest {
         // 28 s of audio in 14 s is twice realtime: 10 minutes take 300 s, plus 140 lines at 1 s.
         assertEquals(300L, SpeedAdvice.estimateSeconds(10, 28_000, speech, null))
         assertEquals(440L, SpeedAdvice.estimateSeconds(10, 28_000, speech, TranslateRun("t", 6, 0, 6_000)))
+    }
+}
+
+class PlaybackExtrasTest {
+    @Test fun offsetMovesSubtitlesBothWays() {
+        assertEquals(9.0, SubtitleOffset.cueSeconds(10_000, 1_000), 0.0001)
+        assertEquals(11_000L, SubtitleOffset.videoMs(10.0, 1_000))
+        assertEquals(0L, SubtitleOffset.videoMs(0.5, -1_000))
+        assertEquals(60_000L, SubtitleOffset.clamp(90_000))
+        assertEquals("0.25 s earlier", SubtitleOffset.label(-250, false))
+    }
+
+    @Test fun repeatMarksStartThenEndThenClears() {
+        val a = RepeatSegment().mark(5_000)
+        assertEquals(RepeatSegment(5_000), a)
+        assertEquals(a, a.mark(5_500))
+        assertEquals(RepeatSegment(2_000), a.mark(2_000))
+        val both = a.mark(9_000)
+        assertTrue(both.active)
+        assertNull(both.jumpTarget(8_999, false))
+        assertEquals(5_000L, both.jumpTarget(9_000, false))
+        assertEquals(5_000L, both.jumpTarget(7_000, true))
+        assertNull(a.jumpTarget(60_000, true))
+        assertEquals(RepeatSegment(), both.mark(6_000))
     }
 }

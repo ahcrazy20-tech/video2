@@ -1,6 +1,7 @@
 package com.ahcrazy.video2.ui.player
 
 import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -40,6 +41,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
@@ -54,6 +56,13 @@ import com.ahcrazy.video2.core.model.DownloadAuth
 import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.core.model.SubCue
+import com.ahcrazy.video2.core.util.CaptionBackground
+import com.ahcrazy.video2.core.util.CaptionColor
+import com.ahcrazy.video2.core.util.CaptionPosition
+import com.ahcrazy.video2.core.util.CaptionStyle
+import com.ahcrazy.video2.core.util.MagicDuration
+import com.ahcrazy.video2.core.util.RepeatSegment
+import com.ahcrazy.video2.core.util.SubtitleOffset
 import com.ahcrazy.video2.core.util.SrtCodec
 import com.ahcrazy.video2.core.util.SubtitleText
 import com.ahcrazy.video2.ui.theme.V2
@@ -141,7 +150,19 @@ fun PlayerScreen(
     }
     var chosenMode by remember(player) { mutableStateOf<SubMode?>(null) }
     val subMode = chosenMode?.takeIf { it in captionModes } ?: captionModes.last()
-    var subSize by remember(player) { mutableIntStateOf(18) }
+    // Caption look is shared by all videos; the timing shift belongs to one saved video.
+    val captionPrefs = remember(ctx) { ctx.getSharedPreferences("player-captions", Context.MODE_PRIVATE) }
+    var subSize by remember(player) { mutableIntStateOf(captionPrefs.getInt("size", 18)) }
+    var captionStyle by remember(player) {
+        mutableStateOf(CaptionStyle(CaptionColor.of(captionPrefs.getString("color", null)),
+            CaptionBackground.of(captionPrefs.getString("background", null)),
+            CaptionPosition.of(captionPrefs.getString("position", null))))
+    }
+    var offsetMs by remember(player) {
+        mutableLongStateOf(video?.let { SubtitleOffset.clamp(captionPrefs.getLong("offset:${it.id}", 0L)) } ?: 0L)
+    }
+    var segment by remember(player) { mutableStateOf(RepeatSegment()) }
+    var screenOffAudio by remember(player) { mutableStateOf(false) }
     val dubPath = remember(video?.dubbedAudioPath) { video?.dubbedAudioPath?.takeIf { File(it).isFile } }
     val dub = remember(player, dubPath) {
         dubPath?.let { path -> ExoPlayer.Builder(ctx).build().apply { setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))); prepare() } }
@@ -183,7 +204,12 @@ fun PlayerScreen(
             }
         }
         val lifecycle = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && !activity.isInPictureInPictureMode) player.pause()
+            if (event == Lifecycle.Event.ON_STOP && !activity.isInPictureInPictureMode) {
+                // Sound continues only when the user asked for it and its notification is really up.
+                if (!(screenOffAudio && PlaybackService.running)) player.pause()
+                else if (video != null) app.library.updatePosition(video, player.currentPosition / 1_000.0,
+                    player.duration.takeIf { it > 0 }?.div(1_000.0))
+            }
         }
         player.addListener(listener)
         activity.lifecycle.addObserver(lifecycle)
@@ -205,6 +231,13 @@ fun PlayerScreen(
             }
         }
         val syncPosition = object : Player.Listener {
+            // Screen effects are suspended in the background, so pausing must reach the dub directly.
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (dub == null || !screenOffAudio) return
+                if (!isPlaying) dub.pause()
+                else if (dubOn && dub.playerError == null) { dub.seekTo(player.currentPosition); dub.play() }
+            }
+
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 if (dubOn && dub?.playerError == null) dub?.seekTo(newPosition.positionMs)
             }
@@ -249,6 +282,40 @@ fun PlayerScreen(
                 dub.seekTo(player.currentPosition)
             }
             delay(250)
+        }
+    }
+    if (video != null && screenOffAudio) DisposableEffect(player) {
+        val shownTitle = title
+        val controls = object : PlaybackService.Controls {
+            override val title = shownTitle
+            override val arabic = ar
+            override val playing: Boolean get() = player.playWhenReady && player.playbackState != Player.STATE_ENDED
+            override fun toggle() {
+                if (playing) player.pause()
+                else { if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition(); player.play() }
+            }
+            override fun stop() { player.pause(); screenOffAudio = false }
+        }
+        val listener = object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = PlaybackService.refresh(ctx)
+            override fun onPlaybackStateChanged(playbackState: Int) = PlaybackService.refresh(ctx)
+        }
+        player.setWakeMode(C.WAKE_MODE_LOCAL)
+        player.addListener(listener)
+        PlaybackService.start(ctx, controls)
+        onDispose {
+            player.removeListener(listener)
+            // The player may already be released when the whole screen is closing.
+            runCatching { player.setWakeMode(C.WAKE_MODE_NONE) }
+            PlaybackService.end(ctx, controls)
+        }
+    }
+    LaunchedEffect(player, segment) {
+        if (!segment.active) return@LaunchedEffect
+        while (true) {
+            val ended = player.playbackState == Player.STATE_ENDED
+            if (player.playWhenReady) segment.jumpTarget(player.currentPosition, ended)?.let { player.seekTo(it) }
+            delay(100)
         }
     }
     LaunchedEffect(player, deadline) {
@@ -317,13 +384,13 @@ fun PlayerScreen(
         if (!locked && !pip && playback.seekable && playback.error == null) { jump(offset); visible = true }
     })
     val clock = scrub?.let { (it * playback.duration).toLong() } ?: position
-    val at = position / 1_000.0
+    val at = SubtitleOffset.cueSeconds(position, offsetMs)
     val mode = video?.let { if (ar) "ملف محفوظ" else "Saved file" }
         ?: if (playback.live) (if (ar) "بث مباشر" else "Live stream") else (if (ar) "تشغيل عبر الإنترنت" else "Streaming")
     val format = listOfNotNull(kind?.ext?.uppercase()?.takeIf { kind != MediaKind.OTHER }, playback.height.takeIf { it > 0 }?.let { "${it}p" })
         .joinToString(" · ").ifBlank { null }
 
-    PlayerFrame(chromeVisible = chrome, video = {
+    PlayerFrame(chromeVisible = chrome, captionPosition = captionStyle.position, video = {
         AndroidView(factory = { PlayerView(it).apply { useController = false; isClickable = false; setShutterBackgroundColor(android.graphics.Color.BLACK) } },
             modifier = Modifier.fillMaxSize(), onReset = null, onRelease = { it.player = null }, update = { view ->
                 if (view.player != player) view.player = player
@@ -355,6 +422,13 @@ fun PlayerScreen(
             }
             playback.buffering && !chrome -> CircularProgressIndicator(Modifier.size(36.dp), color = V2.Accent, strokeWidth = 2.dp)
         }
+        if (chrome && segment.startMs != null) AssistChip(onClick = { segment = RepeatSegment() },
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = 48.dp),
+            label = {
+                val from = MagicDuration.format(segment.startMs!! / 1_000.0)
+                val to = segment.endMs?.let { MagicDuration.format(it / 1_000.0) } ?: "…"
+                Text("A $from – B $to  ✕", color = Color.White)
+            }, colors = AssistChipDefaults.assistChipColors(containerColor = V2.Card))
         if (!pip) notice?.let { message ->
             Surface(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 color = V2.Card, shape = RoundedCornerShape(14.dp)) {
@@ -364,7 +438,7 @@ fun PlayerScreen(
     }, captions = {
         if (!pip && subMode != SubMode.OFF && playback.error == null) PlayerCaptionLines(
             if (subMode != SubMode.TRANSLATED) SrtCodec.cueAt(cues, at) else null,
-            if (subMode != SubMode.ORIGINAL) SrtCodec.cueAt(cues, at, translated = true) else null, subSize)
+            if (subMode != SubMode.ORIGINAL) SrtCodec.cueAt(cues, at, translated = true) else null, subSize, captionStyle)
     }, deck = {
         PlayerDeck(ar, clock, playback.duration,
             if (playback.duration > 0) (buffered.toDouble() / playback.duration).toFloat() else 0f,
@@ -397,7 +471,31 @@ fun PlayerScreen(
                 PlayerTool(Icons.Filled.Repeat, if (ar) "تكرار الفيديو" else "Repeat video", if (loop) on else off) {
                     loop = !loop; player.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF; dismiss()
                 },
-                PlayerTool(Icons.Filled.Timer, if (ar) "مؤقت النوم" else "Sleep timer", if (deadline == 0L) off else on) { panel = Panel.SLEEP },
+                PlayerTool(Icons.Filled.RepeatOne, if (ar) "تكرار مقطع (A‑B)" else "Repeat a part (A‑B)", when {
+                    segment.active -> if (ar) "شغال · دوس للإلغاء" else "On · tap to clear"
+                    segment.startMs != null -> if (ar) "دوس عند نهاية المقطع (B)" else "Tap at the end of the part (B)"
+                    else -> if (ar) "دوس عند بداية المقطع (A)" else "Tap at the start of the part (A)"
+                }, playback.seekable) {
+                    val before = segment
+                    segment = before.mark(player.currentPosition)
+                    notice = when {
+                        segment.active -> if (ar) "المقطع هيتكرر" else "Repeating this part"
+                        before.active -> if (ar) "التكرار اتلغى" else "Repeat cleared"
+                        segment == before -> if (ar) "خلّي B بعد A بثانية على الأقل" else "B must be at least a second after A"
+                        else -> if (ar) "اتحددت البداية A" else "Start A set"
+                    }
+                    dismiss()
+                }.takeIf { video != null },
+                PlayerTool(Icons.Filled.Headphones, if (ar) "الصوت والشاشة مقفولة" else "Sound with screen off", if (screenOffAudio) on else off) {
+                    screenOffAudio = !screenOffAudio
+                    notice = if (screenOffAudio) (if (ar) "الصوت هيكمل في الخلفية" else "Sound will continue in the background")
+                        else (if (ar) "هيقف لما تخرج من التطبيق" else "Will pause when you leave the app")
+                    dismiss()
+                }.takeIf { video != null },
+                PlayerTool(Icons.Filled.Timer, if (ar) "مؤقت النوم" else "Sleep timer", if (deadline == 0L) off else {
+                    val left = (deadline - SystemClock.elapsedRealtime() + 59_999) / 60_000
+                    if (ar) "فاضل $left د" else "$left min left"
+                }) { panel = Panel.SLEEP },
                 PlayerTool(Icons.Filled.AspectRatio, if (ar) "ملء الشاشة بالقص" else "Zoom to fill", if (zoomed) on else off) { zoomed = !zoomed; dismiss() },
                 PlayerTool(Icons.Filled.ScreenRotation, if (landscape) (if (ar) "عرض رأسي" else "Portrait") else (if (ar) "عرض أفقي" else "Landscape")) { dismiss(); rotate() },
                 PlayerTool(Icons.Filled.PictureInPictureAlt, if (ar) "صورة داخل صورة" else "Picture-in-picture", enabled = playback.error == null) { dismiss(); enterPip() }.takeIf { canPip },
@@ -417,17 +515,27 @@ fun PlayerScreen(
             { if (it == 1f) { if (ar) "عادي · 1×" else "Normal · 1×" } else rateLabel(it) }, dismiss) { newRate ->
             player.setPlaybackSpeed(newRate); rate = newRate; dismiss()
         }
-        Panel.SLEEP -> PlayerChoices(ar, if (ar) "مؤقت النوم" else "Sleep timer", listOf(0, 15, 30, 45, 60), 0.takeIf { deadline == 0L },
+        Panel.SLEEP -> PlayerChoices(ar, if (ar) "مؤقت النوم" else "Sleep timer", listOf(0, 15, 30, 45, 60, 90), 0.takeIf { deadline == 0L },
             { if (it == 0) (if (ar) "إلغاء المؤقت" else "Turn timer off") else if (ar) "$it دقيقة" else "$it minutes" }, dismiss) { minutes ->
             deadline = if (minutes == 0) 0L else SystemClock.elapsedRealtime() + minutes * 60_000L
             notice = if (minutes == 0) (if (ar) "المؤقت اتلغى" else "Sleep timer cancelled") else
                 (if (ar) "التشغيل هيقف بعد $minutes دقيقة" else "Pausing in $minutes minutes")
             dismiss()
         }
-        Panel.CAPTIONS -> PlayerCaptionsSettings(ar, captionModes, subMode, subSize, { chosenMode = it }, { subSize = it }, dismiss)
-        Panel.SEARCH -> PlayerCaptionSearch(ar, cues, dismiss) { cue -> seek((cue.startSec * 1_000).toLong()); dismiss() }
+        Panel.CAPTIONS -> PlayerCaptionsSettings(ar, captionModes, subMode, subSize, { chosenMode = it }, {
+                subSize = it
+                captionPrefs.edit().putInt("size", it).apply()
+            }, dismiss, captionStyle, {
+                captionStyle = it
+                captionPrefs.edit().putString("color", it.color.id).putString("background", it.background.id)
+                    .putString("position", it.position.id).apply()
+            }, offsetMs, { shift ->
+                offsetMs = shift
+                video?.let { captionPrefs.edit().putLong("offset:${it.id}", shift).apply() }
+            })
+        Panel.SEARCH -> PlayerCaptionSearch(ar, cues, dismiss) { cue -> seek(SubtitleOffset.videoMs(cue.startSec, offsetMs)); dismiss() }
         Panel.ASSISTANT -> video?.let { saved ->
-            AssistantDialog(saved.id, cues, ar, dismiss) { seconds -> seek((seconds * 1_000).toLong()); dismiss() }
+            AssistantDialog(saved.id, cues, ar, dismiss) { seconds -> seek(SubtitleOffset.videoMs(seconds, offsetMs)); dismiss() }
         }
         null -> Unit
     }
