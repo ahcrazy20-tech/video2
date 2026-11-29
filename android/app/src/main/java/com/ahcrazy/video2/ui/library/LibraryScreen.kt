@@ -1,5 +1,8 @@
 package com.ahcrazy.video2.ui.library
 
+import com.ahcrazy.video2.data.AudioOnly
+import com.ahcrazy.video2.data.VideoDigest
+
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -82,6 +85,9 @@ fun LibraryScreen(
     val library = app.library
     val videos by library.videos.collectAsState()
     val folders by library.folders.collectAsState()
+    val digests by app.videoNotes.notes.collectAsState()
+    val digestBusy by app.videoNotes.busy.collectAsState()
+    val digestError by app.videoNotes.error.collectAsState()
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val snackbars = remember { SnackbarHostState() }
@@ -135,11 +141,32 @@ fun LibraryScreen(
                 "Some files couldn't be imported. Check free space and file access.")
         }
     }
+    LaunchedEffect(digestError) {
+        digestError?.let { snackbars.showSnackbar(it); app.videoNotes.clearError() }
+    }
+    var savingAudio by remember { mutableStateOf(false) }
+    fun saveAudioOnly(video: SavedVideo) {
+        if (savingAudio) return
+        savingAudio = true
+        scope.launch {
+            snackbars.showSnackbar(if (ar) "بنستخرج الصوت…" else "Extracting the sound…")
+        }
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try { AudioOnly.save(library, video, if (ar) " (صوت)" else " (audio)"); null }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { e.message ?: (if (ar) "ما قدرناش نستخرج الصوت" else "Couldn't extract the sound") }
+            }
+            savingAudio = false
+            snackbars.currentSnackbarData?.dismiss()
+            snackbars.showSnackbar(result ?: if (ar) "اتحفظ الصوت في المكتبة" else "Sound saved to the library")
+        }
+    }
     val importFiles: () -> Unit = { focus.clearFocus(); importer.launch(arrayOf("video/*", "audio/*")) }
     val term = query.trim()
-    val filtered = remember(videos, folderFilter, audioOnly, term) {
+    val filtered = remember(videos, folderFilter, audioOnly, term, digests) {
         videos.filter { (folderFilter == null || it.folderId == folderFilter) &&
-            (!audioOnly || it.kind.isAudioFile) && (term.isEmpty() || it.title.contains(term, ignoreCase = true)) }
+            (!audioOnly || it.kind.isAudioFile) && (term.isEmpty() || it.title.contains(term, ignoreCase = true) || digests[it.id]?.matches(term) == true) }
     }
     // Search inside the captions of every video, off the UI thread.
     val captionHits by produceState(emptyList<Pair<SavedVideo, CueHit>>(), videos, folderFilter, audioOnly, term) {
@@ -243,7 +270,9 @@ fun LibraryScreen(
                 }
                 items(filtered, key = { "video:${it.id}" }) { video ->
                     Box(Modifier.animateItem()) {
-                    LibraryVideoRow(video, ar, folders, onPlay = { focus.clearFocus(); onPlay(video) },
+                    LibraryVideoRow(video, ar, folders, digest = digests[video.id], digestBusy = video.id in digestBusy,
+                        onAudio = { saveAudioOnly(video) }, onDigest = { app.videoNotes.request(video.id) },
+                        onPlay = { focus.clearFocus(); onPlay(video) },
                         onTranslate = { onTranslate(video) }, onReview = { onReview(video) }, onDub = { onDub(video) },
                         onRename = { editing = video; titleInput = video.title }, onDelete = { deleting = video },
                         onBackup = { archiveVideoId = video.id; archiveSheet = true },
@@ -345,7 +374,8 @@ private fun ResumeCover(video: SavedVideo, ar: Boolean, onPlay: () -> Unit) {
 }
 
 @Composable
-private fun LibraryVideoRow(video: SavedVideo, ar: Boolean, folders: List<LibraryFolder>, onPlay: () -> Unit,
+private fun LibraryVideoRow(video: SavedVideo, ar: Boolean, folders: List<LibraryFolder>, digest: VideoDigest?, digestBusy: Boolean,
+                            onAudio: () -> Unit, onDigest: () -> Unit, onPlay: () -> Unit,
                             onTranslate: () -> Unit, onReview: () -> Unit, onDub: () -> Unit,
                             onRename: () -> Unit, onDelete: () -> Unit, onShare: () -> Unit, onBackup: () -> Unit,
                             onMove: (String?) -> Unit) {
@@ -379,6 +409,14 @@ private fun LibraryVideoRow(video: SavedVideo, ar: Boolean, folders: List<Librar
                         if (video.subtitleFiles.isNotEmpty()) Icon(Icons.Outlined.ClosedCaption,
                             if (ar) "مع ترجمة" else "Has captions", Modifier.size(16.dp), tint = V2.Accent)
                     }
+                    if (digest != null) {
+                        Text(digest.summary.lines().first(), style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
+                            maxLines = 2, overflow = TextOverflow.Ellipsis, color = V2.TextDim)
+                        if (digest.tags.isNotEmpty()) Text(digest.tags.take(4).joinToString("  ") { "#$it" },
+                            style = MaterialTheme.typography.labelSmall.copy(textDirection = TextDirection.Content),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, color = V2.Accent)
+                    } else if (digestBusy) Text(if (ar) "بنكتب الملخص…" else "Writing the summary…",
+                        style = MaterialTheme.typography.labelSmall, color = V2.TextDim)
                 }
             }
             Box {
@@ -391,6 +429,11 @@ private fun LibraryVideoRow(video: SavedVideo, ar: Boolean, folders: List<Librar
                     DropdownMenuItem(text = { Text(if (ar) { if (video.hasDubbedAudio) "إعادة الدبلجة" else "دبلجة" }
                         else if (video.hasDubbedAudio) "Dub again" else "Arabic dub") },
                         leadingIcon = { Icon(Icons.Outlined.Waves, null) }, onClick = { menu = false; onDub() })
+                    if (video.hasSubtitles) DropdownMenuItem(text = { Text(if (ar) { if (digest == null) "اكتب ملخص وتاجات" else "حدّث الملخص والتاجات" }
+                        else if (digest == null) "Write summary and tags" else "Refresh summary and tags") },
+                        enabled = !digestBusy, onClick = { menu = false; onDigest() })
+                    if (!video.kind.isAudioFile) DropdownMenuItem(
+                        text = { Text(if (ar) "احفظ الصوت فقط (M4A)" else "Save sound only (M4A)") }, onClick = { menu = false; onAudio() })
                     DropdownMenuItem(text = { Text(if (ar) "مشاركة" else "Share") }, enabled = video.kind != MediaKind.HLS,
                         onClick = { menu = false; onShare() })
                     DropdownMenuItem(text = { Text(if (ar) "نسخة بالفيديو والترجمة" else "Back up with subtitles") },
