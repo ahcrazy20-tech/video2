@@ -1,7 +1,9 @@
 package com.ahcrazy.video2.core.net
 
 import com.ahcrazy.video2.core.model.SubCue
+import com.ahcrazy.video2.core.model.SubLang
 import com.ahcrazy.video2.core.model.TranslatorProvider
+import com.ahcrazy.video2.core.util.SubtitleText
 import com.ahcrazy.video2.data.AppSettings
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -24,11 +26,11 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
     data class Endpoint(val baseUrl: String, val defaultModel: String)
     companion object {
         val endpoints = mapOf(
-            "gemini" to Endpoint("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.0-flash"),
+            "gemini" to Endpoint("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash"),
             "groq" to Endpoint("https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
             "cerebras" to Endpoint("https://api.cerebras.ai/v1", "llama-3.3-70b"),
             "sambanova" to Endpoint("https://api.sambanova.ai/v1", "DeepSeek-V3.2"),
-            "nvidia" to Endpoint("https://integrate.api.nvidia.com/v1", "nvidia/nemotron-3-super-120b"),
+            "nvidia" to Endpoint("https://integrate.api.nvidia.com/v1", "nvidia/nemotron-3-super-120b-a12b"),
             "cohere" to Endpoint("https://api.cohere.ai/compatibility/v1", "command-a-03-2025"),
             "zai" to Endpoint("https://api.z.ai/api/paas/v4", "glm-4.7-flash"),
             "openrouter" to Endpoint("https://openrouter.ai/api/v1", "openai/gpt-oss-120b:free"),
@@ -38,23 +40,31 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
 
     fun chat(providerId: String, apiKey: String, system: String, user: String, model: String? = null): String {
         val ep = endpoints[providerId] ?: throw IllegalStateException("مزود غير معروف: $providerId")
-        val body = JSONObject().apply {
-            put("model", model ?: ep.defaultModel)
-            put("messages", JSONArray().apply {
-                put(JSONObject().put("role", "system").put("content", system))
-                put(JSONObject().put("role", "user").put("content", user))
-            })
-            put("temperature", 0.2)
+        val models = mutableListOf(model ?: ep.defaultModel)
+        // Not every Gemini key can use the newest model: fall back to an older one on 404.
+        if (providerId == "gemini" && model == null) models += "gemini-2.5-flash"
+        var failure = ""
+        for (name in models) {
+            val body = JSONObject().apply {
+                put("model", name)
+                put("messages", JSONArray().apply {
+                    put(JSONObject().put("role", "system").put("content", system))
+                    put(JSONObject().put("role", "user").put("content", user))
+                })
+                put("temperature", 0.2)
+            }
+            val req = Request.Builder().url("${ep.baseUrl}/chat/completions")
+                .header("Authorization", "Bearer $apiKey")
+                .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+            http.newCall(req).execute().use { res ->
+                val text = res.body?.string().orEmpty()
+                if (res.isSuccessful) return JSONObject(text).getJSONArray("choices").getJSONObject(0)
+                    .getJSONObject("message").getString("content")
+                failure = "HTTP ${res.code}: ${text.take(200)}"
+                if (res.code != 404) throw IllegalStateException(failure)
+            }
         }
-        val req = Request.Builder().url("${ep.baseUrl}/chat/completions")
-            .header("Authorization", "Bearer $apiKey")
-            .post(body.toString().toRequestBody("application/json".toMediaType())).build()
-        http.newCall(req).execute().use { res ->
-            val text = res.body?.string().orEmpty()
-            if (!res.isSuccessful) throw IllegalStateException("HTTP ${res.code}: ${text.take(200)}")
-            return JSONObject(text).getJSONArray("choices").getJSONObject(0)
-                .getJSONObject("message").getString("content")
-        }
+        throw IllegalStateException(failure)
     }
 
     /** Live free-model list for OpenRouter (public — mirrors iOS behaviour). */
@@ -67,48 +77,51 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
     }.getOrDefault(emptyList())
 }
 
+/** The reply could not be matched line by line to the subtitles that were sent. */
+class AlignmentException : IllegalStateException("رد المترجم ناقص أو سطوره مش مظبوطة")
+
 /** Contextual batch translation with automatic failover — port of TranslateService. */
 class TranslateClient(private val settings: AppSettings, private val chat: ChatClient = ChatClient()) {
-    fun translateBatch(cues: List<SubCue>, targetEnglishName: String, preferred: TranslatorProvider): List<String> {
+    private val http = OkHttpClient()
+
+    fun translateBatch(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider): List<String> {
         val order = if (preferred == TranslatorProvider.AUTO) TranslatorProvider.failoverOrder
             else listOf(preferred) + TranslatorProvider.failoverOrder.filter { it != preferred }
         var last: Exception? = null
-        for (p in order) {
-            try { return translateWith(p, cues, targetEnglishName) }
+        var misaligned = false
+        for (p in order.filter { it.supportedOnAndroid && (it.keyId == null || settings.hasKey(it.id)) }) {
+            try { return translateWith(p, cues, source, target) }
+            catch (e: AlignmentException) { misaligned = true; last = e }
             catch (e: Exception) { last = e }
         }
+        // Lets the caller retry with a smaller batch.
+        if (misaligned) throw AlignmentException()
         throw last ?: IllegalStateException("كل مزودي الترجمة فشلوا")
     }
 
-    private fun translateWith(p: TranslatorProvider, cues: List<SubCue>, target: String): List<String> {
-        if (p == TranslatorProvider.MYMEMORY) return myMemory(cues, target)
-        val keyId = p.keyId ?: throw IllegalStateException("لا يحتاج مفتاح")
-        val key = settings.getKey(keyId) ?: throw IllegalStateException("مفتاح ${p.titleAr} غير محفوظ")
-        val numbered = cues.mapIndexed { i, c -> "${i + 1}. ${c.original}" }.joinToString("\n")
+    private fun translateWith(p: TranslatorProvider, cues: List<SubCue>, source: SubLang, target: SubLang): List<String> {
+        if (p == TranslatorProvider.MYMEMORY) return myMemory(cues, source, target)
+        val key = settings.getKey(p.id) ?: throw IllegalStateException("مفتاح ${p.titleAr} غير محفوظ")
         val out = chat.chat(p.id, key,
-            system = "You are a professional subtitle translator. Translate each numbered line to $target. " +
-                "Keep the SAME numbering, one line per cue, no explanations, preserve tone and context across lines.",
-            user = numbered)
-        val lines = out.lines().map { it.replace(Regex("^\\d+[.)]\\s*"), "").trim() }
-        return cues.indices.map { lines.getOrNull(it)?.ifBlank { cues[it].original } ?: cues[it].original }
+            system = "You are a professional subtitle translator. Translate each numbered line to ${target.englishName}. " +
+                "Keep the SAME numbering, exactly one line per number, no explanations, preserve tone and context across lines.",
+            user = SubtitleText.numbered(cues.map { it.original }))
+        return SubtitleText.parseNumbered(out, cues.size) ?: throw AlignmentException()
     }
 
     /** MyMemory — no key at all, the always-available last resort (5K words/day). */
-    private fun myMemory(cues: List<SubCue>, target: String): List<String> {
-        val http = OkHttpClient()
+    private fun myMemory(cues: List<SubCue>, source: SubLang, target: SubLang): List<String> {
+        val from = source.bcp47 ?: "Autodetect"
         return cues.map { cue ->
-            runCatching {
-                val q = java.net.URLEncoder.encode(cue.original, "UTF-8")
-                val url = "https://api.mymemory.translated.net/get?q=$q&langpair=auto|${targetCode(target)}"
-                http.newCall(Request.Builder().url(url).build()).execute().use { res ->
-                    JSONObject(res.body!!.string()).getJSONObject("responseData").getString("translatedText")
-                }
-            }.getOrDefault(cue.original)
+            val q = java.net.URLEncoder.encode(cue.original, "UTF-8")
+            val url = "https://api.mymemory.translated.net/get?q=$q&langpair=$from%7C${target.code}"
+            http.newCall(Request.Builder().url(url).build()).execute().use { res ->
+                val json = JSONObject(res.body?.string().orEmpty())
+                if (!res.isSuccessful || json.optInt("responseStatus") != 200)
+                    throw IllegalStateException("MyMemory: " + json.optString("responseDetails", "HTTP ${res.code}").take(160))
+                json.getJSONObject("responseData").getString("translatedText")
+            }
         }
-    }
-    private fun targetCode(english: String) = when (english) {
-        "Arabic" -> "ar"; "English" -> "en"; "Hindi" -> "hi"; "Urdu" -> "ur"; "French" -> "fr"
-        "Turkish" -> "tr"; "German" -> "de"; "Spanish" -> "es"; "Russian" -> "ru"; "Persian" -> "fa"; else -> "id"
     }
 }
 

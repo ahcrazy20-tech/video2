@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
@@ -79,6 +80,7 @@ import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.core.model.SubCue
 import com.ahcrazy.video2.core.util.MagicDuration
 import com.ahcrazy.video2.core.util.SrtCodec
+import com.ahcrazy.video2.core.util.SubtitleText
 import com.ahcrazy.video2.ui.theme.V2
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -96,7 +98,7 @@ enum class SubMode(val ar: String, val en: String) {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlayerScreen(video: SavedVideo?, streamUrl: String?, streamTitle: String?, ar: Boolean, onBack: () -> Unit) {
+fun PlayerScreen(video: SavedVideo?, streamUrl: String?, streamTitle: String?, ar: Boolean, startAtSec: Double? = null, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val activity = ctx as Activity
     val app = activity.app()
@@ -108,7 +110,8 @@ fun PlayerScreen(video: SavedVideo?, streamUrl: String?, streamTitle: String?, a
         ExoPlayer.Builder(ctx).build().apply {
             if (uri != null) {
                 setMediaItem(MediaItem.fromUri(uri))
-                if (video != null && video.lastPositionSec > 5) seekTo((video.lastPositionSec * 1000).toLong())
+                if (startAtSec != null) seekTo((startAtSec * 1000).toLong())
+                else if (video != null && video.lastPositionSec > 5) seekTo((video.lastPositionSec * 1000).toLong())
                 prepare(); playWhenReady = true
             }
         }
@@ -130,11 +133,9 @@ fun PlayerScreen(video: SavedVideo?, streamUrl: String?, streamTitle: String?, a
     var toast by remember { mutableStateOf<String?>(null) }
 
     val cues = remember(video?.id, video?.subtitleFiles) {
-        val orig = video?.subtitleFiles?.get("orig")?.let { SrtCodec.parse(File(it)) } ?: emptyList()
-        val tran = video?.subtitleFiles?.get("target")?.let { SrtCodec.parse(File(it)) } ?: emptyList()
-        orig.mapIndexed { i, c -> c.copy(translated = tran.getOrNull(i)?.original ?: c.translated) }
-            .ifEmpty { tran }
+        video?.let { SubtitleText.load(it.subtitleFiles) } ?: emptyList()
     }
+    var showAssistant by remember { mutableStateOf(false) }
     // Dubbed audio side-player (synced, original muted)
     val dubPlayer = remember(video?.dubbedAudioPath) {
         video?.dubbedAudioPath?.let { path ->
@@ -199,6 +200,9 @@ fun PlayerScreen(video: SavedVideo?, streamUrl: String?, streamTitle: String?, a
                 Column(Modifier.weight(1f)) {
                     Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     Text(video?.kind?.titleAr ?: "بث مباشر", color = V2.TextDim, fontSize = 11.sp)
+                }
+                if (video != null && cues.isNotEmpty()) IconButton(onClick = { showAssistant = true }) {
+                    Icon(Icons.Filled.AutoAwesome, null, tint = V2.Gold)
                 }
                 IconButton(onClick = { activity.enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().build()) }) {
                     Icon(Icons.Filled.PictureInPictureAlt, null, tint = Color.White)
@@ -310,6 +314,10 @@ fun PlayerScreen(video: SavedVideo?, streamUrl: String?, streamTitle: String?, a
             Spacer(Modifier.height(20.dp))
         }
     }
+
+    if (showAssistant && video != null) AssistantSheet(video.id, cues, ar,
+        onSeek = { player.seekTo((it * 1000).toLong()); showAssistant = false },
+        onDismiss = { showAssistant = false })
 
     if (showSearch) ModalBottomSheet(onDismissRequest = { showSearch = false }) {
         var q by remember { mutableStateOf("") }

@@ -1,9 +1,6 @@
 package com.ahcrazy.video2.data
 
 import android.content.Context
-import android.media.MediaExtractor
-import android.media.MediaFormat
-import android.media.MediaMuxer
 import com.ahcrazy.video2.core.model.RefinerProvider
 import com.ahcrazy.video2.core.model.STTProvider
 import com.ahcrazy.video2.core.model.SubCue
@@ -11,20 +8,24 @@ import com.ahcrazy.video2.core.model.SubLang
 import com.ahcrazy.video2.core.model.TranslationJob
 import com.ahcrazy.video2.core.model.TranslationPhase
 import com.ahcrazy.video2.core.model.TranslatorProvider
+import com.ahcrazy.video2.core.net.AlignmentException
 import com.ahcrazy.video2.core.net.ChatClient
 import com.ahcrazy.video2.core.net.SttClient
 import com.ahcrazy.video2.core.net.TranslateClient
 import com.ahcrazy.video2.core.util.SrtCodec
+import com.ahcrazy.video2.core.util.SubtitleText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.nio.ByteBuffer
 import java.util.UUID
 
 /**
@@ -43,6 +44,7 @@ class TranslationManager(
     private val translator = TranslateClient(settings, chat)
     private val stt = SttClient(settings)
 
+    private val active = mutableMapOf<String, Job>()
     private val _jobs = MutableStateFlow<List<TranslationJob>>(emptyList())
     val jobs: StateFlow<List<TranslationJob>> = _jobs
     init { loadJobs() }
@@ -57,74 +59,121 @@ class TranslationManager(
         return job
     }
 
-    fun cancel(id: String) = patch(id) { it.copy(phase = TranslationPhase.CANCELLED) }
-    fun delete(id: String) { _jobs.value = _jobs.value.filter { it.id != id }; persistJobs() }
+    @Synchronized fun cancel(id: String) {
+        active.remove(id)?.cancel()
+        patch(id) { it.copy(phase = TranslationPhase.CANCELLED) }
+    }
+
+    @Synchronized fun delete(id: String) {
+        active.remove(id)?.cancel()
+        _jobs.value = _jobs.value.filter { it.id != id }; persistJobs()
+    }
+
     fun resume(id: String) { val j = _jobs.value.firstOrNull { it.id == id } ?: return; run(j) }
 
-    private fun run(job: TranslationJob) {
-        scope.launch {
+    /** Updates a job only while its coroutine is still wanted, so a cancelled run cannot overwrite the status. */
+    private fun CoroutineScope.update(id: String, f: (TranslationJob) -> TranslationJob) =
+        synchronized(this@TranslationManager) { ensureActive(); patch(id, f) }
+
+    @Synchronized private fun run(job: TranslationJob) {
+        if (active[job.id]?.isActive == true) return
+        active[job.id] = scope.launch {
             val dir = File(root, job.id).apply { mkdirs() }
             try {
                 val video = library.byId(job.videoId) ?: throw IllegalStateException("الفيديو اتحذف")
+                update(job.id) { it.copy(message = null) }
                 // 1) Transcript reuse or STT
-                var cues: List<SubCue>
                 val transcriptFile = File(dir, "cues-original.json")
-                if (transcriptFile.exists()) {
-                    cues = readCues(transcriptFile)
-                    patch(job.id) { it.copy(phase = TranslationPhase.REFINING, progress = 0.45, cueCount = cues.size) }
-                } else {
-                    patch(job.id) { it.copy(phase = TranslationPhase.EXTRACTING, progress = 0.05) }
-                    val audio = extractAudio(File(video.localPath), File(dir, "audio.m4a"))
-                    patch(job.id) { it.copy(phase = TranslationPhase.TRANSCRIBING, progress = 0.2) }
-                    cues = when (STTProvider.of(job.sttProvider)) {
-                        STTProvider.GROQ, STTProvider.AUTO -> stt.transcribeGroq(audio, job.sourceLang)
-                        else -> stt.transcribeGroq(audio, job.sourceLang) // Groq fast-path; other providers plug into SttClient
-                    }
-                    if (cues.isEmpty()) throw IllegalStateException("التفريغ رجع فاضي — راجع المفتاح أو جرّب مزود تاني")
-                    writeCues(transcriptFile, cues)
-                    audio.delete()
-                }
+                var cues: List<SubCue> = if (transcriptFile.exists()) readCues(transcriptFile) else
+                    transcribe(job, File(video.localPath), dir).also { writeCues(transcriptFile, it) }
                 // 2) AI refinement (proofreading) — skippable
                 val refinedFile = File(dir, "cues-refined.json")
-                if (RefinerProvider.of(job.refinerProvider) != RefinerProvider.OFF && !refinedFile.exists()) {
-                    patch(job.id) { it.copy(phase = TranslationPhase.REFINING, progress = 0.55, cueCount = cues.size) }
-                    cues = refine(cues, job)
-                    writeCues(refinedFile, cues)
+                if (RefinerProvider.of(job.refinerProvider) != RefinerProvider.OFF) {
+                    cues = if (refinedFile.exists()) readCues(refinedFile) else {
+                        update(job.id) { it.copy(phase = TranslationPhase.REFINING, progress = 0.55, cueCount = cues.size) }
+                        refine(cues, job).also { ensureActive(); writeCues(refinedFile, it) }
+                    }
                 }
                 // 3) Contextual batch translation with failover, checkpoint per batch
-                patch(job.id) { it.copy(phase = TranslationPhase.TRANSLATING, progress = 0.65, cueCount = cues.size) }
+                update(job.id) { it.copy(phase = TranslationPhase.TRANSLATING, progress = 0.65, cueCount = cues.size) }
+                val source = SubLang.of(job.sourceLang)
                 val target = SubLang.of(job.targetLang)
+                val provider = TranslatorProvider.of(job.translatorProvider)
                 val checkpoint = File(dir, "cues-translated-${target.code}.json")
-                val done = if (checkpoint.exists()) readCues(checkpoint).associateBy { it.index } else emptyMap()
-                val batchSize = 30
-                cues.chunked(batchSize).forEachIndexed { bi, batch ->
-                    val pending = batch.filter { it.index !in done || done[it.index]?.translated.isNullOrBlank() }
-                    if (pending.isNotEmpty()) {
-                        val translated = translator.translateBatch(pending, target.englishName, TranslatorProvider.of(job.translatorProvider))
-                        pending.forEachIndexed { i, c -> c.translated = translated.getOrElse(i) { c.original } }
-                    }
-                    val merged = cues.map { c -> done[c.index]?.takeIf { it.translated.isNotBlank() } ?: c }
-                    writeCues(checkpoint, merged)
-                    patch(job.id) { it.copy(progress = 0.65 + 0.3 * (bi + 1) * batchSize / cues.size.coerceAtLeast(1)) }
+                if (checkpoint.exists()) {
+                    val saved = readCues(checkpoint).associateBy { it.index }
+                    cues = cues.map { c -> c.copy(translated = saved[c.index]?.translated ?: "") }
                 }
-                cues = readCues(checkpoint)
+                var finished = 0
+                for (batch in cues.chunked(30)) {
+                    val pending = batch.filter { it.translated.isBlank() }
+                    if (pending.isNotEmpty()) {
+                        translate(pending, source, target, provider)
+                        ensureActive()
+                        writeCues(checkpoint, cues)
+                    }
+                    finished += batch.size
+                    update(job.id) { it.copy(progress = 0.65 + 0.3 * finished / cues.size.coerceAtLeast(1)) }
+                }
+                writeCues(checkpoint, cues)
                 // 4) Three SRT outputs registered on the video
-                patch(job.id) { it.copy(phase = TranslationPhase.SAVING, progress = 0.97) }
+                update(job.id) { it.copy(phase = TranslationPhase.SAVING, progress = 0.97) }
                 val subDir = File(library.subtitlesDir, video.id).apply { mkdirs() }
                 val orig = File(subDir, "orig.srt").apply { writeText(SrtCodec.write(cues, "original")) }
                 val tran = File(subDir, "target.srt").apply { writeText(SrtCodec.write(cues, "translated")) }
                 val bili = File(subDir, "bilingual.srt").apply { writeText(SrtCodec.write(cues, "bilingual")) }
-                library.update(video.copy(
+                // Re-read the video so changes made while the job ran are kept.
+                val latest = library.byId(video.id) ?: throw IllegalStateException("الفيديو اتحذف")
+                library.update(latest.copy(
                     subtitleFiles = mapOf("orig" to orig.absolutePath, "target" to tran.absolutePath, "bilingual" to bili.absolutePath),
                     subtitleTargetLang = target.code))
-                patch(job.id) { it.copy(phase = TranslationPhase.DONE, progress = 1.0, cueCount = cues.size, message = null) }
+                update(job.id) { it.copy(phase = TranslationPhase.DONE, progress = 1.0, cueCount = cues.size, message = null) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                patch(job.id) { it.copy(phase = TranslationPhase.FAILED, message = e.message ?: "فشلت المهمة") }
+                update(job.id) { it.copy(phase = TranslationPhase.FAILED, message = e.message ?: "فشلت المهمة") }
             }
         }
     }
 
-    private fun refine(cues: List<SubCue>, job: TranslationJob): List<SubCue> {
+    /** Transcribes the audio part by part; every finished part is saved so a retry skips it. */
+    private fun CoroutineScope.transcribe(job: TranslationJob, video: File, dir: File): List<SubCue> {
+        update(job.id) { it.copy(phase = TranslationPhase.EXTRACTING, progress = 0.05) }
+        val audioDir = File(dir, "audio")
+        val parts = AudioExtractor.extract(video, audioDir) { ensureActive() }
+        val all = mutableListOf<SubCue>()
+        parts.forEachIndexed { i, part ->
+            update(job.id) { it.copy(phase = TranslationPhase.TRANSCRIBING, progress = 0.1 + 0.4 * i / parts.size,
+                message = if (parts.size > 1) "جزء ${i + 1} من ${parts.size}" else null) }
+            val saved = File(dir, "stt-part-$i.json")
+            val cues = if (saved.exists()) readCues(saved) else
+                stt.transcribeGroq(part.file, job.sourceLang).also { ensureActive(); writeCues(saved, it) }
+            cues.filter { it.original.isNotBlank() }.forEach { c ->
+                all += SubCue(all.size, c.startSec + part.offsetSec, c.endSec + part.offsetSec,
+                    original = SubtitleText.oneLine(c.original))
+            }
+        }
+        if (all.isEmpty()) throw IllegalStateException("التفريغ رجع فاضي — راجع المفتاح أو جرّب فيديو تاني")
+        audioDir.deleteRecursively()
+        update(job.id) { it.copy(message = null) }
+        return all
+    }
+
+    /** Fills in translations; a reply that does not line up is retried in two smaller halves. */
+    private fun CoroutineScope.translate(cues: List<SubCue>, source: SubLang, target: SubLang, provider: TranslatorProvider) {
+        ensureActive()
+        try {
+            val out = translator.translateBatch(cues, source, target, provider)
+            cues.forEachIndexed { i, c -> c.translated = out[i] }
+        } catch (e: AlignmentException) {
+            if (cues.size == 1) throw e
+            val half = cues.size / 2
+            translate(cues.subList(0, half), source, target, provider)
+            translate(cues.subList(half, cues.size), source, target, provider)
+        }
+    }
+
+    private fun CoroutineScope.refine(cues: List<SubCue>, job: TranslationJob): List<SubCue> {
         val p = RefinerProvider.of(job.refinerProvider)
         val providerId = when (p) {
             RefinerProvider.AUTO -> listOf("gemini", "groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter")
@@ -134,41 +183,16 @@ class TranslationManager(
         }
         val key = settings.getKey(providerId) ?: return cues
         return cues.chunked(30).flatMap { batch ->
+            ensureActive()
             runCatching {
-                val numbered = batch.mapIndexed { i, c -> "${i + 1}. ${c.original}" }.joinToString("\n")
                 val out = chat.chat(providerId, key,
                     "You proofread speech-to-text subtitles: fix recognition errors and homophones, complete cut-off words, " +
-                        "remove hallucinations/repetitions, keep the SAME numbering, one line per cue, no explanations.", numbered)
-                val lines = out.lines().map { it.replace(Regex("^\\d+[.)]\\s*"), "").trim() }
-                batch.mapIndexed { i, c -> c.copy(original = lines.getOrNull(i)?.ifBlank { c.original } ?: c.original) }
+                        "keep the SAME numbering and language, exactly one line per number, no explanations.",
+                    SubtitleText.numbered(batch.map { it.original }))
+                // An incomplete reply keeps the original lines.
+                SubtitleText.parseNumbered(out, batch.size)?.let { lines -> batch.mapIndexed { i, c -> c.copy(original = lines[i]) } } ?: batch
             }.getOrDefault(batch)
         }
-    }
-
-    /** Extract the audio track to mono-ready m4a with MediaExtractor/Muxer (no FFmpeg needed). */
-    private fun extractAudio(input: File, output: File): File {
-        if (output.exists() && output.length() > 0) return output
-        val ex = MediaExtractor(); ex.setDataSource(input.absolutePath)
-        var track = -1
-        for (i in 0 until ex.trackCount) {
-            if (ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) { track = i; break }
-        }
-        if (track < 0) { // video-only file: take first track anyway (muxer will fail loudly upstream)
-            ex.release(); throw IllegalStateException("الملف مفيهوش مسار صوت قابل للاستخراج")
-        }
-        ex.selectTrack(track)
-        val format = ex.getTrackFormat(track)
-        val muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        val outTrack = muxer.addTrack(format); muxer.start()
-        val buffer = ByteBuffer.allocate(512 * 1024); val info = android.media.MediaCodec.BufferInfo()
-        while (true) {
-            val size = ex.readSampleData(buffer, 0); if (size < 0) break
-            info.offset = 0; info.size = size; info.presentationTimeUs = ex.sampleTime
-            info.flags = if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-            muxer.writeSampleData(outTrack, buffer, info); ex.advance()
-        }
-        muxer.stop(); muxer.release(); ex.release()
-        return output
     }
 
     fun cuesFor(jobId: String): List<SubCue> {
@@ -226,7 +250,7 @@ class TranslationManager(
                     o.optString("sourceLang", "auto"), o.optString("targetLang", "ar"),
                     o.optString("stt", "auto"), o.optString("refiner", "auto"), o.optString("translator", "auto"),
                     runCatching { TranslationPhase.valueOf(o.getString("phase")) }.getOrDefault(TranslationPhase.QUEUED)
-                        .let { if (it in setOf(TranslationPhase.EXTRACTING, TranslationPhase.TRANSCRIBING, TranslationPhase.REFINING, TranslationPhase.TRANSLATING)) TranslationPhase.PAUSED else it },
+                        .let { if (it in setOf(TranslationPhase.DONE, TranslationPhase.FAILED, TranslationPhase.CANCELLED)) it else TranslationPhase.PAUSED },
                     o.optDouble("progress"), o.optInt("cueCount"), if (o.isNull("message")) null else o.optString("message"), o.optLong("createdAt"))
             }
         }

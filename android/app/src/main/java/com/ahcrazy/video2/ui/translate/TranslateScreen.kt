@@ -75,8 +75,8 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
             Column {
                 Text(if (ar) "إزاي بتشتغل؟" else "How it works", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 listOf(
-                    "1 · استخراج الصوت من الفيديو وتقطيعه أجزاء 15 دقيقة",
-                    "2 · تفريغ الكلام بتوقيتات (Groq Whisper / Gemini / AssemblyAI…)",
+                    "1 · استخراج الصوت من الفيديو وتقطيعه أجزاء 10 دقايق",
+                    "2 · تفريغ الكلام بتوقيتات (Groq Whisper)",
                     "3 · مراجعة وتدقيق النصوص بالذكاء الاصطناعي وتصحيح أخطاء السمع",
                     "4 · ترجمة سياقية بالدفعات — ولو حصة أي مزود خلصت بنبدل للي بعده تلقائي",
                     "5 · كل خطوة بتتحفظ لحظيًا — القفل أو قطع النت بيكمل من نفس النقطة"
@@ -158,9 +158,9 @@ private fun NewTranslationSheet(ar: Boolean, videos: List<SavedVideo>, preselect
                 PickerRow(if (ar) "لغة المصدر" else "Source", source, SubLang.entries, { if (ar) it.nameAr else it.englishName }) { source = it }
                 PickerRow(if (ar) "لغة الهدف" else "Target", target, SubLang.entries.filter { it != SubLang.AUTO }, { if (ar) it.nameAr else it.englishName }) { target = it }
                 SectionTitle(if (ar) "المزودون" else "Providers")
-                PickerRow(if (ar) "التفريغ الصوتي" else "Transcription", stt, STTProvider.entries, { if (ar) it.titleAr else it.titleEn }) { stt = it }
+                PickerRow(if (ar) "التفريغ الصوتي" else "Transcription", stt, STTProvider.entries.filter { it.supportedOnAndroid }, { if (ar) it.titleAr else it.titleEn }) { stt = it }
                 PickerRow(if (ar) "مراجعة وتدقيق النصوص" else "Proofreading", refiner, RefinerProvider.entries, { if (ar) it.titleAr else it.titleEn }) { refiner = it }
-                PickerRow(if (ar) "الترجمة النصية" else "Translation", translator, TranslatorProvider.entries, { if (ar) it.titleAr else it.titleEn }) { translator = it }
+                PickerRow(if (ar) "الترجمة النصية" else "Translation", translator, TranslatorProvider.entries.filter { it.supportedOnAndroid }, { if (ar) it.titleAr else it.titleEn }) { translator = it }
                 Text(if (ar) "المفاتيح من الإعدادات — MyMemory بيشتغل من غير مفتاح كملاذ أخير." else "Keys live in Settings — MyMemory works keyless as a last resort.", fontSize = 11.sp, color = V2.TextDim)
                 Spacer(Modifier.height(14.dp))
                 Button(onClick = { onStart(videoId, source, target, stt, refiner, translator) }, Modifier.fillMaxWidth()) {

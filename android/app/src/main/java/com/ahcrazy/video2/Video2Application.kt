@@ -14,6 +14,7 @@ class Video2Application : Application() {
     lateinit var downloads: DownloadManager
     lateinit var translations: TranslationManager
     lateinit var magic: MagicSearchRepository
+    lateinit var assistant: com.ahcrazy.video2.data.VideoAssistant
 
     override fun onCreate() {
         super.onCreate()
@@ -22,6 +23,7 @@ class Video2Application : Application() {
         downloads = DownloadManager(this, library)
         translations = TranslationManager(this, library, settings)
         magic = MagicSearchRepository()
+        assistant = com.ahcrazy.video2.data.VideoAssistant(this, settings)
     }
 }
 fun android.app.Activity.app(): Video2Application = application as Video2Application

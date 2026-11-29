@@ -27,6 +27,8 @@ enum class STTProvider(val id: String, val titleAr: String, val titleEn: String)
     GEMINI_TRANSCRIBE("gemini", "Gemini Transcribe (85+ لغة)", "Gemini Transcribe"),
     ELEVENLABS_SCRIBE("elevenlabs", "ElevenLabs Scribe (99 لغة)", "ElevenLabs Scribe");
     val keyId: String? get() = if (this == AUTO) null else id
+    /** Only these are implemented in the Android app so far. */
+    val supportedOnAndroid: Boolean get() = this == AUTO || this == GROQ
     companion object { fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO }
 }
 
@@ -58,6 +60,8 @@ enum class TranslatorProvider(val id: String, val titleAr: String, val titleEn: 
     LARA("lara", "Lara Translate (متخصص)", "Lara Translate"),
     MYMEMORY("mymemory", "MyMemory (بدون مفتاح — 5K كلمة/يوم)", "MyMemory (no key)");
     val keyId: String? get() = when (this) { AUTO, MYMEMORY -> null; else -> id }
+    /** DeepL and Lara have no Android client yet. */
+    val supportedOnAndroid: Boolean get() = this != DEEPL && this != LARA
     companion object {
         /** Exact failover order of the iOS app. */
         val failoverOrder = listOf(GEMINI, GROQ, NVIDIA, CEREBRAS, SAMBANOVA, COHERE, ZAI, DEEPL, OPENROUTER, LARA, MYMEMORY)

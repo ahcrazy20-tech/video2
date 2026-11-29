@@ -74,6 +74,7 @@ fun Video2Root() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var locked by remember { mutableStateOf(app.settings.hasAppPassword()) }
     var playingVideo by remember { mutableStateOf<SavedVideo?>(null) }
+    var startAtSec by remember { mutableStateOf<Double?>(null) }
     var playingStream by remember { mutableStateOf<Pair<String, String>?>(null) }
     var browserUrl by remember { mutableStateOf<String?>(null) }
     var translatePreselect by remember { mutableStateOf<SavedVideo?>(null) }
@@ -95,8 +96,8 @@ fun Video2Root() {
         Box(Modifier.fillMaxSize().background(V2.Bg)) {
             when {
                 playingVideo != null || playingStream != null -> PlayerScreen(
-                    video = playingVideo, streamUrl = playingStream?.first, streamTitle = playingStream?.second, ar = ar,
-                    onBack = { playingVideo = null; playingStream = null })
+                    video = playingVideo, streamUrl = playingStream?.first, streamTitle = playingStream?.second, ar = ar, startAtSec = startAtSec,
+                    onBack = { playingVideo = null; playingStream = null; startAtSec = null })
                 reviewJob != null -> SubtitleReviewScreen(reviewJob!!, ar) { reviewJob = null }
                 showConvert -> ConversionScreen(ar) { showConvert = false }
                 else -> {
@@ -108,6 +109,7 @@ fun Video2Root() {
                         TabHost(visible = tab == 1) {
                             LibraryScreen(ar,
                                 onPlay = { playingVideo = it },
+                                onPlayAt = { v, sec -> startAtSec = sec; playingVideo = v },
                                 onTranslate = { translatePreselect = it; tab = 2 },
                                 onReview = { v ->
                                     app.translations.jobs.value.firstOrNull { it.videoId == v.id }?.let { reviewJob = it }

@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -43,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,12 +64,16 @@ import coil.compose.AsyncImage
 import com.ahcrazy.video2.app
 import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.core.util.L10n
+import com.ahcrazy.video2.core.util.CueHit
 import com.ahcrazy.video2.core.util.MagicDuration
+import com.ahcrazy.video2.core.util.SubtitleText
 import com.ahcrazy.video2.ui.components.ChipPreview
 import com.ahcrazy.video2.ui.components.EmptyState
 import com.ahcrazy.video2.ui.components.GlassCard
 import com.ahcrazy.video2.ui.theme.V2
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -74,7 +81,8 @@ import java.io.File
 @Composable
 fun LibraryScreen(
     ar: Boolean, onPlay: (SavedVideo) -> Unit, onTranslate: (SavedVideo) -> Unit,
-    onReview: (SavedVideo) -> Unit, onDub: (SavedVideo) -> Unit, onConvert: () -> Unit
+    onReview: (SavedVideo) -> Unit, onDub: (SavedVideo) -> Unit, onConvert: () -> Unit,
+    onPlayAt: (SavedVideo, Double) -> Unit
 ) {
     val ctx = LocalContext.current
     val app = (ctx as android.app.Activity).app()
@@ -111,6 +119,23 @@ fun LibraryScreen(
             (query.isBlank() || it.title.contains(query, true))
     }
     val continueWatching = videos.filter { it.lastPositionSec > 15 }
+    // Search inside the subtitles of every video, off the UI thread.
+    var subtitleHits by remember { mutableStateOf<List<Pair<SavedVideo, CueHit>>>(emptyList()) }
+    LaunchedEffect(query, folderFilter, videos) {
+        subtitleHits = emptyList()
+        if (query.trim().length < 2) return@LaunchedEffect
+        delay(300)
+        subtitleHits = withContext(Dispatchers.IO) {
+            videos.asSequence()
+                .filter { folderFilter == null || it.folderId == folderFilter }
+                .flatMap { v ->
+                    ensureActive()
+                    runCatching { SubtitleText.search(SubtitleText.load(v.subtitleFiles), query, 10) }
+                        .getOrDefault(emptyList()).asSequence().map { v to it }
+                }
+                .take(100).toList()
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(V2.Bg).padding(horizontal = 14.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -146,6 +171,18 @@ fun LibraryScreen(
                                 Text("▶ ${if (ar) "استئناف من" else "Resume at"} ${MagicDuration.format(v.lastPositionSec)}", fontSize = 11.sp, color = V2.Gold)
                                 LinearProgressIndicator(progress = { v.resumeFraction }, Modifier.fillMaxWidth().padding(top = 6.dp), color = V2.Gold)
                             }
+                        }
+                    }
+                }
+            }
+            if (subtitleHits.isNotEmpty()) {
+                Text(if (ar) "داخل الترجمة" else "Inside subtitles", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp).padding(top = 6.dp)) {
+                    items(subtitleHits.size) { i ->
+                        val (v, hit) = subtitleHits[i]
+                        Column(Modifier.fillMaxWidth().clickable { onPlayAt(v, hit.cue.startSec) }.padding(vertical = 6.dp)) {
+                            Text("▶ ${SubtitleText.stamp(hit.cue.startSec)} · ${v.title}", fontSize = 11.sp, color = V2.Gold, maxLines = 1)
+                            Text(hit.text, fontSize = 12.sp, maxLines = 2)
                         }
                     }
                 }
