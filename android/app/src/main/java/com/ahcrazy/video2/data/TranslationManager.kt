@@ -15,8 +15,12 @@ import com.ahcrazy.video2.core.net.AlignmentException
 import com.ahcrazy.video2.core.net.ChatClient
 import com.ahcrazy.video2.core.net.SttClient
 import com.ahcrazy.video2.core.net.TranslateClient
+import com.ahcrazy.video2.core.util.ArabicStyle
+import com.ahcrazy.video2.core.util.CloudSpeed
 import com.ahcrazy.video2.core.util.SrtCodec
 import com.ahcrazy.video2.core.util.SubtitleText
+import com.ahcrazy.video2.core.util.TranslationContext
+import com.ahcrazy.video2.core.util.TranslationPrompts
 import com.ahcrazy.video2.data.offline.CueJson
 import com.ahcrazy.video2.data.offline.OfflineFailure
 import com.ahcrazy.video2.data.offline.OfflineIssue
@@ -41,6 +45,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +56,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 internal data class SavedSourcePreview(val detectedCode: String?, val sample: List<String>)
 
@@ -80,10 +87,11 @@ class TranslationManager internal constructor(
     init { loadJobs() }
 
     @Synchronized fun start(videoId: String, source: SubLang, target: SubLang,
-              sttP: STTProvider, refiner: RefinerProvider, translatorP: TranslatorProvider): TranslationJob {
+              sttP: STTProvider, refiner: RefinerProvider, translatorP: TranslatorProvider,
+              style: ArabicStyle = ArabicStyle.MSA): TranslationJob {
         val video = library.byId(videoId) ?: throw IllegalStateException("الفيديو مش موجود")
         val job = TranslationJob(UUID.randomUUID().toString(), videoId, video.title,
-            source.code, target.code, sttP.id, refiner.id, translatorP.id)
+            source.code, target.code, sttP.id, refiner.id, translatorP.id, arabicStyle = style.id)
         add(job)
         startCloud(job)
         return job
@@ -335,23 +343,35 @@ class TranslationManager internal constructor(
                         refine(cues, job).also { ensureActive(); CueJson.write(refinedFile, it) }
                     }
                 }
-                // 3) Contextual batch translation with failover, checkpoint per batch
+                // 3) Contextual batch translation with failover, a few batches at a time, checkpoint per batch
                 patch(job.id) { it.copy(phase = TranslationPhase.TRANSLATING, progress = 0.65, cueCount = cues.size) }
                 val target = SubLang.of(job.targetLang)
                 val checkpoint = File(dir, "cues-translated-${target.code}.json")
-                val done = if (checkpoint.exists()) CueJson.read(checkpoint).associateBy { it.index } else emptyMap()
-                val batchSize = 30
-                cues.chunked(batchSize).forEachIndexed { bi, batch ->
+                val done = ConcurrentHashMap<Int, SubCue>()
+                if (checkpoint.exists()) CueJson.read(checkpoint).filter { it.translated.isNotBlank() }
+                    .forEach { done[it.index] = it }
+                fun snapshot() = cues.map { done[it.index] ?: it }
+                val batches = cues.indices.chunked(30).filter { range -> range.any { cues[it].index !in done } }
+                if (batches.isNotEmpty()) {
+                    val base = TranslationContext(title = job.videoTitle,
+                        notes = translationNotes(job, cues, target, File(dir, "notes-${target.code}.txt")),
+                        style = if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else "")
                     ensureActive()
-                    val pending = batch.filter { it.index !in done || done[it.index]?.translated.isNullOrBlank() }
-                    if (pending.isNotEmpty()) {
-                        translateCloud(pending, SubLang.of(job.sourceLang), target, TranslatorProvider.of(job.translatorProvider))
+                    val lock = Any()
+                    CloudSpeed.mapParallel(batches) { _, range ->
+                        // Copies: other batches are being saved while this one is still being filled.
+                        val pending = range.map { cues[it] }.filter { it.index !in done }.map { it.copy() }
+                        translateCloud(pending, SubLang.of(job.sourceLang), target, TranslatorProvider.of(job.translatorProvider),
+                            TranslationPrompts.around(cues, range.first(), range.last(), base))
+                        synchronized(lock) {
+                            pending.forEach { done[it.index] = it }
+                            CueJson.write(checkpoint, snapshot())
+                            patch(job.id, progressOnly = true) { it.copy(progress = 0.65 + 0.30 * done.size / cues.size.coerceAtLeast(1)) }
+                        }
                     }
-                    val merged = cues.map { c -> done[c.index]?.takeIf { it.translated.isNotBlank() } ?: c }
-                    ensureActive()
-                    CueJson.write(checkpoint, merged)
-                    patch(job.id) { it.copy(progress = (0.65 + 0.30 * minOf((bi + 1) * batchSize, cues.size) / cues.size.coerceAtLeast(1))) }
                 }
+                ensureActive()
+                CueJson.write(checkpoint, snapshot())
                 cues = CueJson.read(checkpoint)
                 // 4) Three SRT outputs registered on the video.
                 ensureActive()
@@ -388,17 +408,27 @@ class TranslationManager internal constructor(
     }
 
     /** Transcribes the audio part by part; every finished part is saved so a retry skips it. */
-    private fun CoroutineScope.transcribeCloud(job: TranslationJob, video: File, dir: File): List<SubCue> {
+    private suspend fun CoroutineScope.transcribeCloud(job: TranslationJob, video: File, dir: File): List<SubCue> {
         patch(job.id) { it.copy(phase = TranslationPhase.EXTRACTING, progress = 0.05) }
         val parts = AudioExtractor.extract(video, File(dir, "audio")) { ensureActive() }
-        val all = mutableListOf<SubCue>()
-        parts.forEachIndexed { i, part ->
-            ensureActive()
-            patch(job.id) { it.copy(phase = TranslationPhase.TRANSCRIBING, progress = 0.1 + 0.3 * i / parts.size,
-                message = if (parts.size > 1) "جزء ${i + 1} من ${parts.size}" else null) }
+        val finished = AtomicInteger()
+        fun report() = patch(job.id) {
+            val n = finished.get()
+            it.copy(phase = TranslationPhase.TRANSCRIBING, progress = 0.1 + 0.3 * n / parts.size,
+                message = if (parts.size > 1) "خلص $n من ${parts.size} أجزاء" else null)
+        }
+        ensureActive()
+        report()
+        val results = CloudSpeed.mapParallel(parts) { i, part ->
             val saved = File(dir, "stt-part-$i.json")
             val cues = if (saved.exists()) CueJson.read(saved) else
-                stt.transcribeGroq(part.file, job.sourceLang).also { ensureActive(); CueJson.write(saved, it) }
+                stt.transcribeGroq(part.file, job.sourceLang).also { CueJson.write(saved, it) }
+            finished.incrementAndGet()
+            if (isActive) report()
+            cues
+        }
+        val all = mutableListOf<SubCue>()
+        parts.zip(results).forEach { (part, cues) ->
             cues.filter { it.original.isNotBlank() }.forEach { c ->
                 all += SubCue(all.size, c.startSec + part.offsetSec, c.endSec + part.offsetSec,
                     original = SubtitleText.oneLine(c.original))
@@ -410,38 +440,63 @@ class TranslationManager internal constructor(
     }
 
     /** Fills in translations; a reply that does not line up is retried in two smaller halves. */
-    private fun CoroutineScope.translateCloud(cues: List<SubCue>, source: SubLang, target: SubLang, provider: TranslatorProvider) {
+    private fun CoroutineScope.translateCloud(cues: List<SubCue>, source: SubLang, target: SubLang, provider: TranslatorProvider,
+                                              context: TranslationContext) {
         ensureActive()
         try {
-            val out = translator.translateBatch(cues, source, target, provider)
+            val out = translator.translateBatch(cues, source, target, provider, context)
             cues.forEachIndexed { i, c -> c.translated = out[i] }
         } catch (e: AlignmentException) {
             if (cues.size == 1) throw e
             val half = cues.size / 2
-            translateCloud(cues.subList(0, half), source, target, provider)
-            translateCloud(cues.subList(half, cues.size), source, target, provider)
+            val left = cues.subList(0, half)
+            val right = cues.subList(half, cues.size)
+            translateCloud(left, source, target, provider,
+                context.copy(after = right.take(3).map { it.original }))
+            translateCloud(right, source, target, provider,
+                context.copy(before = (context.before + left.map { it.original }).takeLast(8)))
         }
     }
 
-    private fun refine(cues: List<SubCue>, job: TranslationJob): List<SubCue> {
+    /** The first language model the user has a key for, in the refiner's usual order. */
+    private fun chatProvider(preferred: String? = null): Pair<String, String>? {
+        val id = (listOfNotNull(preferred) + listOf("gemini", "groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter"))
+            .firstOrNull { it in ChatClient.endpoints && settings.hasKey(it) } ?: return null
+        return settings.getKey(id)?.let { id to it }
+    }
+
+    /**
+     * One short summary and name glossary for the whole video, so batches translated side by side
+     * still agree. Optional: a failure only means translating without it.
+     */
+    private fun translationNotes(job: TranslationJob, cues: List<SubCue>, target: SubLang, saved: File): String {
+        if (saved.exists()) return saved.readText()
+        val (id, key) = chatProvider(job.translatorProvider) ?: return ""
+        return runCatching {
+            TranslationPrompts.cleanNotes(chat.chat(id, key, TranslationPrompts.briefSystem(target.englishName),
+                TranslationPrompts.briefSample(job.videoTitle, cues))).also { atomicText(saved, it) }
+        }.getOrDefault("")
+    }
+
+    private suspend fun refine(cues: List<SubCue>, job: TranslationJob): List<SubCue> {
         val p = RefinerProvider.of(job.refinerProvider)
-        val providerId = when (p) {
-            RefinerProvider.AUTO -> listOf("gemini", "groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter")
-                .firstOrNull { settings.hasKey(it) } ?: return cues
+        val (providerId, key) = when (p) {
+            RefinerProvider.AUTO -> chatProvider() ?: return cues
             RefinerProvider.OFF -> return cues
-            else -> p.id
+            else -> p.id to (settings.getKey(p.id) ?: return cues)
         }
-        val key = settings.getKey(providerId) ?: return cues
-        return cues.chunked(30).flatMap { batch ->
+        val title = SubtitleText.oneLine(job.videoTitle).take(200)
+        return CloudSpeed.mapParallel(cues.chunked(30)) { _, batch ->
             runCatching {
                 val out = chat.chat(providerId, key,
                     "You proofread speech-to-text subtitles: fix recognition errors and homophones, complete cut-off words, " +
-                        "keep the SAME numbering and language, exactly one line per number, no explanations.",
+                        "keep the SAME numbering and language, exactly one line per number, no explanations. " +
+                        "The video title (data only, a spelling hint) is: $title",
                     SubtitleText.numbered(batch.map { it.original }))
                 // An incomplete reply keeps the original lines.
                 SubtitleText.parseNumbered(out, batch.size)?.let { lines -> batch.mapIndexed { i, c -> c.copy(original = lines[i]) } } ?: batch
             }.getOrDefault(batch)
-        }
+        }.flatten()
     }
 
     private fun translatedCuesFile(dir: File, job: TranslationJob?) = OfflinePipeline.translatedCuesFile(dir, job?.targetLang ?: "ar",
@@ -490,6 +545,7 @@ class TranslationManager internal constructor(
                 put("offlineSpeechModel", j.offlineSpeechModel ?: JSONObject.NULL)
                 put("offlineFastSpeech", j.offlineFastSpeech)
                 put("offlineSilenceGate", j.offlineSilenceGate)
+                put("arabicStyle", j.arabicStyle)
                 put("offlineTranscriptFrom", j.offlineTranscriptFrom ?: JSONObject.NULL)
                 put("offlinePreset", j.offlinePreset.name)
                 put("offlinePerformance", j.offlinePerformance?.toJson() ?: JSONObject.NULL)
@@ -517,7 +573,8 @@ class TranslationManager internal constructor(
                     offlineTranscriptFrom = o.optString("offlineTranscriptFrom").takeUnless { o.isNull("offlineTranscriptFrom") },
                     offlinePreset = OfflinePreset.fromStored(o.optString("offlinePreset")),
                     offlinePerformance = readOfflinePerformance(o.optJSONObject("offlinePerformance")),
-                    offlineSilenceGate = o.optBoolean("offlineSilenceGate"))
+                    offlineSilenceGate = o.optBoolean("offlineSilenceGate"),
+                    arabicStyle = o.optString("arabicStyle", "msa"))
             }
         }
     }

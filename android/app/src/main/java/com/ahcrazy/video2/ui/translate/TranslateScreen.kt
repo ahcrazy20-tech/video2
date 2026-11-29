@@ -1,6 +1,7 @@
 package com.ahcrazy.video2.ui.translate
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -60,6 +61,7 @@ import com.ahcrazy.video2.core.model.TranslationJob
 import com.ahcrazy.video2.core.model.TranslationMode
 import com.ahcrazy.video2.core.model.TranslationPhase
 import com.ahcrazy.video2.core.model.TranslatorProvider
+import com.ahcrazy.video2.core.util.ArabicStyle
 import com.ahcrazy.video2.core.util.SrtCodec
 import com.ahcrazy.video2.data.offline.OfflineIssue
 import com.ahcrazy.video2.data.offline.OfflineModel
@@ -262,13 +264,21 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
     var videoId by remember(preselected) { mutableStateOf(preselected?.id ?: videos.firstOrNull()?.id ?: "") }
     var source by remember { mutableStateOf(if (retryMoonshine != null) SubLang.EN else SubLang.AUTO) }
     var target by remember { mutableStateOf(SubLang.of(retryMoonshine?.targetLang).takeUnless { it == SubLang.AUTO } ?: SubLang.AR) }
-    var mode by remember { mutableStateOf(TranslationMode.ON_DEVICE) }
-    var speech by remember { mutableStateOf(if (retryMoonshine != null) app.offlineModels.rapidWhisper else app.offlineModels.defaultSpeech) }
-    var fastSpeech by remember { mutableStateOf(false) }
-    var gateRequested by rememberSaveable { mutableStateOf(false) }
-    var preset by rememberSaveable { mutableStateOf(OfflinePreset.CPU) }
+    val last = remember(app) { app.getSharedPreferences("translate-choices", Context.MODE_PRIVATE) }
+    // A saved model is only restored while it is still installed and usable on this device.
+    fun saved(models: List<OfflineModel>, key: String) = models.firstOrNull { it.id == last.getString(key, null) }
+        ?.takeIf { app.offlineModels.ready(it) && app.offlineModels.compatible(it) }
+    var mode by remember { mutableStateOf(TranslationMode.entries.firstOrNull { it.name == last.getString("mode", null) }
+        ?: TranslationMode.ON_DEVICE) }
+    var speech by remember { mutableStateOf(if (retryMoonshine != null) app.offlineModels.rapidWhisper
+        else saved(OfflineModel.speechModels.filter { !it.isMoonshine }, "speech") ?: app.offlineModels.defaultSpeech) }
+    var fastSpeech by remember { mutableStateOf(last.getBoolean("fast", false)) }
+    var gateRequested by rememberSaveable { mutableStateOf(last.getBoolean("gate", false)) }
+    var preset by rememberSaveable { mutableStateOf(OfflinePreset.fromStored(last.getString("preset", null))) }
+    var arabicStyle by remember { mutableStateOf(ArabicStyle.of(last.getString("arabicStyle", null))) }
     var localTranslator by remember {
-        mutableStateOf(OfflineModel.translatorForJob(retryMoonshine?.offlineModel) ?: app.offlineModels.defaultTranslator)
+        mutableStateOf(OfflineModel.translatorForJob(retryMoonshine?.offlineModel)
+            ?: saved(OfflineModel.translators.filter { !it.isFirefox }, "translator") ?: app.offlineModels.defaultTranslator)
     }
     var stt by remember { mutableStateOf(STTProvider.AUTO) }
     var refiner by remember { mutableStateOf(RefinerProvider.AUTO) }
@@ -431,6 +441,11 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
                     PickerRow(if (ar) "التفريغ الصوتي" else "Transcription", stt, STTProvider.entries.filter { it.supportedOnAndroid }, { if (ar) it.titleAr else it.titleEn }) { stt = it }
                     PickerRow(if (ar) "مراجعة وتدقيق النصوص" else "Proofreading", refiner, RefinerProvider.entries, { if (ar) it.titleAr else it.titleEn }) { refiner = it }
                     PickerRow(if (ar) "الترجمة النصية" else "Translation", translator, TranslatorProvider.entries.filter { it.supportedOnAndroid }, { if (ar) it.titleAr else it.titleEn }) { translator = it }
+                    if (target == SubLang.AR) PickerRow(if (ar) "أسلوب العربي" else "Arabic style", arabicStyle, ArabicStyle.entries,
+                        { if (ar) it.titleAr else it.titleEn }) { arabicStyle = it }
+                    Text(if (ar) "الترجمة بتاخد عنوان الفيديو وملخصه وأسماء الشخصيات والكلام اللي قبل وبعد كل دفعة. للسرعة اختار «إيقاف المراجعة». أسلوب اللهجة مش بيتطبق على MyMemory."
+                        else "Translation uses the title, a summary with names, and nearby dialogue. Turn proofreading off for more speed. MyMemory ignores context and dialect.",
+                        fontSize = 11.sp, color = V2.TextDim)
                     Text(if (ar) "الوضع السحابي يرسل الصوت والنصوص للمزودين. المفاتيح في الإعدادات." else
                         "Cloud mode sends audio and text to providers. API keys are in Settings.", fontSize = 11.sp, color = V2.TextDim)
                 }
@@ -439,10 +454,14 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
                 val ready = pack.all { models[it]?.installed == true }
                 val compatible = remember(app, pack) { pack.all(app.offlineModels::compatible) }
                 Button(onClick = {
+                    last.edit().putString("mode", mode.name).putString("speech", speech.id)
+                        .putString("translator", localTranslator.id).putBoolean("fast", fastSpeech)
+                        .putBoolean("gate", gateRequested).putString("preset", preset.name)
+                        .putString("arabicStyle", arabicStyle.id).apply()
                     if (offline) {
                         if (app.translations.startOffline(video.id, source, target, speech, localTranslator, fastSpeech, effective, silenceGate)) onDismiss()
                     } else {
-                        app.translations.start(video.id, source, target, stt, refiner, translator)
+                        app.translations.start(video.id, source, target, stt, refiner, translator, arabicStyle)
                         onDismiss()
                     }
                 }, modifier = Modifier.fillMaxWidth(), enabled = !offline || (ready && work == null && !manifest && compatible && pairSupported)) {

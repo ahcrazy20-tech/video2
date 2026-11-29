@@ -3,6 +3,10 @@ package com.ahcrazy.video2.core.net
 import com.ahcrazy.video2.core.model.SubCue
 import com.ahcrazy.video2.core.model.SubLang
 import com.ahcrazy.video2.core.model.TranslatorProvider
+import com.ahcrazy.video2.core.util.CloudSpeed
+import com.ahcrazy.video2.core.util.RateLimitException
+import com.ahcrazy.video2.core.util.TranslationContext
+import com.ahcrazy.video2.core.util.TranslationPrompts
 import com.ahcrazy.video2.core.util.SubtitleText
 import com.ahcrazy.video2.data.AppSettings
 import okhttp3.MediaType.Companion.toMediaType
@@ -56,13 +60,19 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
             val req = Request.Builder().url("${ep.baseUrl}/chat/completions")
                 .header("Authorization", "Bearer $apiKey")
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
-            http.newCall(req).execute().use { res ->
-                val text = res.body?.string().orEmpty()
-                if (res.isSuccessful) return JSONObject(text).getJSONArray("choices").getJSONObject(0)
-                    .getJSONObject("message").getString("content")
-                failure = "HTTP ${res.code}: ${text.take(200)}"
-                if (res.code != 404) throw IllegalStateException(failure)
+            val reply = CloudSpeed.retryRateLimit {
+                http.newCall(req).execute().use { res ->
+                    val text = res.body?.string().orEmpty()
+                    if (res.isSuccessful) return@use JSONObject(text).getJSONArray("choices").getJSONObject(0)
+                        .getJSONObject("message").getString("content")
+                    failure = "HTTP ${res.code}: ${text.take(200)}"
+                    if (res.code == 429 || res.code == 503)
+                        throw RateLimitException(failure, CloudSpeed.retryAfterMs(res.header("Retry-After")))
+                    if (res.code != 404) throw IllegalStateException(failure)
+                    null
+                }
             }
+            if (reply != null) return reply
         }
         throw IllegalStateException(failure)
     }
@@ -84,13 +94,14 @@ class AlignmentException : IllegalStateException("رد المترجم ناقص �
 class TranslateClient(private val settings: AppSettings, private val chat: ChatClient = ChatClient()) {
     private val http = OkHttpClient()
 
-    fun translateBatch(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider): List<String> {
+    fun translateBatch(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider,
+                       context: TranslationContext = TranslationContext()): List<String> {
         val order = if (preferred == TranslatorProvider.AUTO) TranslatorProvider.failoverOrder
             else listOf(preferred) + TranslatorProvider.failoverOrder.filter { it != preferred }
         var last: Exception? = null
         var misaligned = false
         for (p in order.filter { it.supportedOnAndroid && (it.keyId == null || settings.hasKey(it.id)) }) {
-            try { return translateWith(p, cues, source, target) }
+            try { return translateWith(p, cues, source, target, context) }
             catch (e: AlignmentException) { misaligned = true; last = e }
             catch (e: Exception) { last = e }
         }
@@ -99,12 +110,13 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
         throw last ?: IllegalStateException("كل مزودي الترجمة فشلوا")
     }
 
-    private fun translateWith(p: TranslatorProvider, cues: List<SubCue>, source: SubLang, target: SubLang): List<String> {
+    private fun translateWith(p: TranslatorProvider, cues: List<SubCue>, source: SubLang, target: SubLang,
+                              context: TranslationContext): List<String> {
         if (p == TranslatorProvider.MYMEMORY) return myMemory(cues, source, target)
         val key = settings.getKey(p.id) ?: throw IllegalStateException("مفتاح ${p.titleAr} غير محفوظ")
         val out = chat.chat(p.id, key,
-            system = "You are a professional subtitle translator. Translate each numbered line to ${target.englishName}. " +
-                "Keep the SAME numbering, exactly one line per number, no explanations, preserve tone and context across lines.",
+            system = TranslationPrompts.translatorSystem(target.englishName,
+                source.takeUnless { it == SubLang.AUTO }?.englishName, context),
             user = SubtitleText.numbered(cues.map { it.original }))
         return SubtitleText.parseNumbered(out, cues.size) ?: throw AlignmentException()
     }
@@ -129,7 +141,10 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
 class SttClient(private val settings: AppSettings, private val http: OkHttpClient = OkHttpClient.Builder()
     .connectTimeout(30, TimeUnit.SECONDS).readTimeout(300, TimeUnit.SECONDS).build()) {
 
-    fun transcribeGroq(audio: File, langCode: String?): List<SubCue> {
+    fun transcribeGroq(audio: File, langCode: String?): List<SubCue> =
+        CloudSpeed.retryRateLimit { requestGroq(audio, langCode) }
+
+    private fun requestGroq(audio: File, langCode: String?): List<SubCue> {
         val key = settings.getKey("groq") ?: throw IllegalStateException("مفتاح Groq غير محفوظ")
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("file", audio.name, audio.asRequestBody("audio/m4a".toMediaType()))
@@ -141,6 +156,8 @@ class SttClient(private val settings: AppSettings, private val http: OkHttpClien
             .header("Authorization", "Bearer $key").post(body).build()
         http.newCall(req).execute().use { res ->
             val text = res.body?.string().orEmpty()
+            if (res.code == 429 || res.code == 503) throw RateLimitException("Groq STT HTTP ${res.code}: ${text.take(200)}",
+                CloudSpeed.retryAfterMs(res.header("Retry-After")))
             if (!res.isSuccessful) throw IllegalStateException("Groq STT HTTP ${res.code}: ${text.take(200)}")
             val segs = JSONObject(text).optJSONArray("segments") ?: return emptyList()
             return (0 until segs.length()).map { i ->

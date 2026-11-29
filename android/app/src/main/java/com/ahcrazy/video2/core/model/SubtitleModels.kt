@@ -113,5 +113,6 @@ data class TranslationJob(
     val offlineSpeechModel: String? = null, val offlineFastSpeech: Boolean = false,
     val offlineTranscriptFrom: String? = null,
     val offlinePreset: OfflinePreset = OfflinePreset.CPU, val offlinePerformance: OfflinePerformance? = null,
-    val offlineSilenceGate: Boolean = false
+    val offlineSilenceGate: Boolean = false,
+    val arabicStyle: String = "msa"
 )
