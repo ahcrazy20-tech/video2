@@ -44,6 +44,7 @@ import com.ahcrazy.video2.data.dubbing.GeminiTask
 import com.ahcrazy.video2.ui.dubbing.dubMessage
 import com.ahcrazy.video2.ui.theme.V2
 import com.ahcrazy.video2.ui.theme.glassSurface
+import com.ahcrazy.video2.ui.theme.pressScale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -75,7 +76,7 @@ private fun keyTitle(ar: Boolean) = if (ar) "مفاتيح الـAPI" else "API k
 
 @Composable
 internal fun ApiKeysEntry(ar: Boolean, onOpen: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(top = 18.dp).glassSurface(RoundedCornerShape(19.dp))
+    Row(Modifier.fillMaxWidth().padding(top = 18.dp).pressScale().glassSurface(RoundedCornerShape(19.dp))
         .testTag("settings.apiKeys.open").clickable(role = Role.Button, onClick = onOpen).padding(14.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(Icons.Outlined.VpnKey, null, tint = V2.Accent)
@@ -241,7 +242,7 @@ internal fun ApiKeysScreen(
                         Text(if (ar) "مفيش مزود بالاسم ده" else "No matching provider", Modifier.padding(vertical = 14.dp), color = V2.TextDim)
                     }
                     items(matches, key = { it.id }) { selected ->
-                        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("settings.apiKeys.provider.${selected.id}")
+                        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).pressScale(.985f).testTag("settings.apiKeys.provider.${selected.id}")
                             .clickable(role = Role.Button) { focus.clearFocus(); provider = selected; status = null }
                             .padding(horizontal = 6.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
