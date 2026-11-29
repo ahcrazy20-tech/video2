@@ -39,7 +39,7 @@ class ModelCooldowns(private val now: () -> Long = System::currentTimeMillis) {
         until[key] = now() + ms
     }
 
-    fun isCooling(key: String): Boolean = (until[key] ?: return false) > now()
+    fun isCooling(key: String): Boolean = (until[key] ?: 0L) > now()
 
     /** Candidates that are not cooling; if all are cooling, the one that recovers first. */
     fun available(keys: List<String>): List<String> {
