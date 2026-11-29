@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -36,7 +37,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -57,7 +57,10 @@ import com.ahcrazy.video2.data.LibraryStore
 import com.ahcrazy.video2.data.backup.LibraryTransfer
 import com.ahcrazy.video2.ui.components.EmptyState
 import com.ahcrazy.video2.ui.player.sharePlayerFile
+import com.ahcrazy.video2.ui.theme.ScreenTitle
 import com.ahcrazy.video2.ui.theme.V2
+import com.ahcrazy.video2.ui.theme.appear
+import com.ahcrazy.video2.ui.theme.pressScale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -156,15 +159,14 @@ fun LibraryScreen(
     val featured = remember(videos, folderFilter, audioOnly, term) {
         if (term.isEmpty() && folderFilter == null && !audioOnly) libraryResumeCandidate(videos) else null
     }
-    val backdrop = Brush.verticalGradient(0f to lerp(V2.Bg, V2.Card, .8f), .42f to V2.Bg, 1f to V2.Bg)
 
-    Box(Modifier.fillMaxSize().background(backdrop)) {
+    // No backdrop of its own: the app's themed sky shows through.
+    Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.align(Alignment.TopCenter).widthIn(max = 740.dp).fillMaxSize().testTag("library.feed"),
             contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 22.dp)) {
             item("heading") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (ar) "المكتبة" else "Library", style = MaterialTheme.typography.headlineMedium,
-                        modifier = Modifier.weight(1f))
+                    ScreenTitle(if (ar) "المكتبة" else "Library", Modifier.weight(1f))
                     Box {
                         IconButton(onClick = { menu = true }) {
                             Icon(Icons.Filled.MoreVert, if (ar) "خيارات المكتبة" else "Library options", tint = V2.TextDim)
@@ -240,6 +242,7 @@ fun LibraryScreen(
                         if (ar) "جرّب كلمة تانية أو اختار «الكل»." else "Try another search or select All.")
                 }
                 items(filtered, key = { "video:${it.id}" }) { video ->
+                    Box(Modifier.animateItem()) {
                     LibraryVideoRow(video, ar, folders, onPlay = { focus.clearFocus(); onPlay(video) },
                         onTranslate = { onTranslate(video) }, onReview = { onReview(video) }, onDub = { onDub(video) },
                         onRename = { editing = video; titleInput = video.title }, onDelete = { deleting = video },
@@ -247,6 +250,7 @@ fun LibraryScreen(
                         onShare = {
                             if (!sharePlayerFile(ctx, video)) warn(if (ar) "المشاركة مش متاحة للملف ده" else "Couldn't share this file")
                         }, onMove = { id -> editLibrary { library.setFolder(video, id) } })
+                    }
                 }
                 if (captionHits.isNotEmpty()) {
                     item("captions-title") {
@@ -315,7 +319,8 @@ private fun ResumeCover(video: SavedVideo, ar: Boolean, onPlay: () -> Unit) {
         if (duration.isFinite() && duration > 0) (video.lastPositionSec / duration).toFloat().coerceIn(0f, 1f) else null
     }
     val shape = RoundedCornerShape(24.dp)
-    Box(Modifier.fillMaxWidth().heightIn(max = 320.dp).aspectRatio(16f / 9f).clip(shape)
+    Box(Modifier.fillMaxWidth().heightIn(max = 320.dp).aspectRatio(16f / 9f).appear().pressScale().clip(shape)
+        .border(1.dp, Brush.linearGradient(listOf(V2.Accent.copy(alpha = .75f), Color.White.copy(alpha = .08f), V2.Accent.copy(alpha = .3f))), shape)
         .testTag("library.resume").clickable(role = Role.Button,
             onClickLabel = if (ar) "كمّل المشاهدة" else "Resume playback", onClick = onPlay)) {
         LibraryCover(video, art, Modifier.matchParentSize())
@@ -332,7 +337,7 @@ private fun ResumeCover(video: SavedVideo, ar: Boolean, onPlay: () -> Unit) {
                     Modifier.widthIn(max = 240.dp).fillMaxWidth().height(3.dp).clip(CircleShape),
                     color = V2.Accent, trackColor = Color.White.copy(alpha = .22f))
             }
-            Surface(Modifier.size(48.dp), shape = CircleShape, color = Color(0xA3293A59), border = BorderStroke(1.dp, Color(0x45FFFFFF))) {
+            Surface(Modifier.size(48.dp), shape = CircleShape, color = V2.Action.copy(alpha = .82f), border = BorderStroke(1.dp, Color(0x73FFFFFF))) {
                 Box(contentAlignment = Alignment.Center) { Icon(Icons.Filled.PlayArrow, null, tint = Color.White) }
             }
         }
@@ -351,10 +356,19 @@ private fun LibraryVideoRow(video: SavedVideo, ar: Boolean, folders: List<Librar
     Column {
         Row(Modifier.fillMaxWidth().heightIn(min = 70.dp).testTag("library.video.${video.id}"),
             verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).clip(RoundedCornerShape(13.dp)).clickable(role = Role.Button,
+            Row(Modifier.weight(1f).pressScale(.98f).clip(RoundedCornerShape(13.dp)).clickable(role = Role.Button,
                 onClickLabel = L10n.t(lang, "lib.play"), onClick = onPlay).padding(vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                LibraryCover(video, art, Modifier.width(96.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)))
+                Box(Modifier.width(96.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp))) {
+                    LibraryCover(video, art, Modifier.matchParentSize())
+                    // How far this file has been watched.
+                    val watched = duration?.takeIf { video.lastPositionSec > 5 }
+                        ?.let { (video.lastPositionSec / it).toFloat().coerceIn(0f, 1f) }
+                    if (watched != null) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp)
+                        .background(Color.Black.copy(alpha = .55f))) {
+                        Box(Modifier.fillMaxWidth(watched).fillMaxHeight().background(V2.Accent))
+                    }
+                }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(video.title, style = MaterialTheme.typography.titleMedium.copy(textDirection = TextDirection.Content),
                         maxLines = 2, overflow = TextOverflow.Ellipsis)

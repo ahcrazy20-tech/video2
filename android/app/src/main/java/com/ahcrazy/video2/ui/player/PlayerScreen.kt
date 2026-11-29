@@ -14,16 +14,23 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -31,6 +38,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.PictureInPictureModeChangedInfo
@@ -380,9 +388,15 @@ fun PlayerScreen(
     BackHandler(!pip && locked) { locked = false; visible = true }
     val chrome = !pip && !locked && visible
     val toggleChrome by rememberUpdatedState<() -> Unit>({ if (!locked && !pip) { visible = !visible; activityTick++ } })
+    // The counter restarts the ripple when the same side is tapped again.
+    var ripple by remember(player) { mutableStateOf<Pair<Boolean, Int>?>(null) }
     val gestureJump by rememberUpdatedState<(Long) -> Unit>({ offset ->
-        if (!locked && !pip && playback.seekable && playback.error == null) { jump(offset); visible = true }
+        if (!locked && !pip && playback.seekable && playback.error == null) {
+            jump(offset); visible = true
+            ripple = (offset > 0) to ((ripple?.second ?: 0) + 1)
+        }
     })
+    LaunchedEffect(ripple) { if (ripple != null) { delay(650); ripple = null } }
     val clock = scrub?.let { (it * playback.duration).toLong() } ?: position
     val at = SubtitleOffset.cueSeconds(position, offsetMs)
     val mode = video?.let { if (ar) "ملف محفوظ" else "Saved file" }
@@ -406,6 +420,7 @@ fun PlayerScreen(
                 toggleChrome(); true
             }
         })
+        if (!pip) ripple?.let { (forward, count) -> key(count) { SeekRipple(forward) } }
     }, header = {
         PlayerHeader(ar, title, format, mode, onBack, onTools = { panel = Panel.TOOLS })
     }, center = {
@@ -422,13 +437,14 @@ fun PlayerScreen(
             }
             playback.buffering && !chrome -> CircularProgressIndicator(Modifier.size(36.dp), color = V2.Accent, strokeWidth = 2.dp)
         }
-        if (chrome && segment.startMs != null) AssistChip(onClick = { segment = RepeatSegment() },
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = 48.dp),
-            label = {
-                val from = MagicDuration.format(segment.startMs!! / 1_000.0)
-                val to = segment.endMs?.let { MagicDuration.format(it / 1_000.0) } ?: "…"
-                Text("A $from – B $to  ✕", color = Color.White)
-            }, colors = AssistChipDefaults.assistChipColors(containerColor = V2.Card))
+        val marked = segment
+        marked.startMs?.takeIf { chrome }?.let { start ->
+            val from = MagicDuration.format(start / 1_000.0)
+            val to = marked.endMs?.let { MagicDuration.format(it / 1_000.0) } ?: "…"
+            AssistChip(onClick = { segment = RepeatSegment() }, modifier = Modifier.align(Alignment.TopEnd).padding(top = 48.dp),
+                label = { Text("A $from – B $to  ✕", color = Color.White, style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)) },
+                colors = AssistChipDefaults.assistChipColors(containerColor = V2.Card))
+        }
         if (!pip) notice?.let { message ->
             Surface(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 color = V2.Card, shape = RoundedCornerShape(14.dp)) {
@@ -538,5 +554,22 @@ fun PlayerScreen(
             AssistantDialog(saved.id, cues, ar, dismiss) { seconds -> seek(SubtitleOffset.videoMs(seconds, offsetMs)); dismiss() }
         }
         null -> Unit
+    }
+}
+
+/** A short flash on the tapped side confirming a ten second jump. */
+@Composable
+private fun BoxScope.SeekRipple(forward: Boolean) {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { progress.animateTo(1f, tween(600, easing = LinearOutSlowInEasing)) }
+    // Physical sides, matching where the finger tapped in both reading directions.
+    Box(Modifier.align(if (forward) AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft)
+        .padding(horizontal = 28.dp).size(96.dp).graphicsLayer {
+            val value = progress.value
+            scaleX = .65f + .55f * value
+            scaleY = .65f + .55f * value
+            alpha = 1f - value * value
+        }.background(Color.White.copy(alpha = .22f), CircleShape), contentAlignment = Alignment.Center) {
+        Text(if (forward) "+10" else "−10", color = Color.White, style = MaterialTheme.typography.titleLarge.copy(textDirection = TextDirection.Ltr))
     }
 }

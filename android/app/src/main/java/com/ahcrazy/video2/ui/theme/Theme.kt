@@ -13,6 +13,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -59,12 +61,31 @@ object V2 {
     val Divider = Color(0x2EBACBEB)
 }
 
-/** Static color gradients approximate lit glass without animating or blurring the screen. */
+/** Fixed star positions as fractions of the screen, so they never jump between frames. */
+private val stars = java.util.Random(7).let { random ->
+    List(90) { floatArrayOf(random.nextFloat(), random.nextFloat(), random.nextFloat()) }
+}
+
+/** Static gradients, two soft glows and stars. Nothing animates or blurs, so it costs no battery. */
 @Composable
 fun Modifier.galaxyBackground(): Modifier {
     val p = LocalPalette.current
     val brush = remember(p) { Brush.verticalGradient(0f to p.top, 0.56f to p.bg, 1f to p.bg) }
-    return if (p.glass) background(brush) else background(p.bg)
+    return if (!p.glass) background(p.bg) else background(brush).drawWithCache {
+        fun glow(color: Color, x: Float, y: Float, radius: Float) = Triple(
+            Brush.radialGradient(listOf(color, Color.Transparent), Offset(size.width * x, size.height * y), radius),
+            Offset(size.width * x, size.height * y), radius)
+        val reach = size.maxDimension.coerceAtLeast(1f)
+        val glows = listOf(glow(p.accent.copy(alpha = .13f), .92f, .06f, reach * .38f),
+            glow(p.button.copy(alpha = .16f), .05f, .62f, reach * .45f))
+        onDrawBehind {
+            glows.forEach { (shade, centre, radius) -> drawCircle(shade, radius, centre) }
+            stars.forEach { (x, y, size01) ->
+                drawCircle(Color.White.copy(alpha = .10f + size01 * .30f), (.5f + size01).dp.toPx() * .8f,
+                    Offset(x * size.width, y * size.height))
+            }
+        }
+    }
 }
 
 @Composable

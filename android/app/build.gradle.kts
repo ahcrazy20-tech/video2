@@ -28,8 +28,8 @@ android {
         applicationId = "com.ahcrazy.video2"
         minSdk = 26
         targetSdk = 34
-        versionCode = 27
-        versionName = "2.9.0"
+        versionCode = 28
+        versionName = "2.10.0"
         // Keep the same ABI as the existing offline APK. The Moonshine AAR also
         // ships other ABIs, but they don't have the rest of Kadr's local runtimes.
         ndk { abiFilters += "arm64-v8a" }

@@ -1,5 +1,9 @@
 package com.ahcrazy.video2.ui.player
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -54,22 +58,24 @@ internal fun PlayerFrame(
 ) {
     Box(Modifier.fillMaxSize().background(Color.Black).testTag("player.root")) {
         Box(Modifier.matchParentSize().testTag("player.video"), content = video)
-        if (chromeVisible) {
-            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(105.dp)
-                .background(Brush.verticalGradient(listOf(CinemaShade, Color.Transparent))))
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(165.dp)
-                .background(Brush.verticalGradient(0f to Color.Transparent, .55f to Color(0xA6060A14), 1f to CinemaShade)))
+        AnimatedVisibility(chromeVisible, Modifier.matchParentSize(), enter = fadeIn(tween(180)), exit = fadeOut(tween(260))) {
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(105.dp)
+                    .background(Brush.verticalGradient(listOf(CinemaShade, Color.Transparent))))
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(165.dp)
+                    .background(Brush.verticalGradient(0f to Color.Transparent, .55f to Color(0xA6060A14), 1f to CinemaShade)))
+            }
         }
         Column(Modifier.fillMaxSize().windowInsetsPadding(insets).padding(horizontal = 10.dp, vertical = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
-            if (chromeVisible) header()
+            AnimatedVisibility(chromeVisible, enter = fadeIn(tween(180)), exit = fadeOut(tween(260))) { header() }
             // Reserve the chrome before measuring captions, including on a short landscape phone.
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center, content = center)
                 Box(Modifier.align(if (captionPosition == CaptionPosition.TOP) Alignment.TopCenter else Alignment.BottomCenter)
                     .then(if (captionPosition == CaptionPosition.RAISED) Modifier.padding(bottom = 56.dp) else Modifier)) { captions() }
             }
-            if (chromeVisible) deck()
+            AnimatedVisibility(chromeVisible, enter = fadeIn(tween(180)), exit = fadeOut(tween(260))) { deck() }
         }
     }
 }

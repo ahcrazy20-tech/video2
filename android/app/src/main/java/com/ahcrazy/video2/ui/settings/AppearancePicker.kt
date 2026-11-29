@@ -37,7 +37,8 @@ internal fun AppearancePicker(ar: Boolean, selected: Video2Appearance, onSelect:
     GlassCard(Modifier.fillMaxWidth(), emphasized = true) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(if (ar) "زجاج المجرة" else "Galaxy glass", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            Text(if (ar) "تدرجات هادية وحواف زجاجية من غير تمويه متحرّك." else "Soft gradients and glass highlights, without moving blur.",
+            Text(if (ar) "سماء بنجوم وتوهج هادي وحواف زجاجية. «كلاسيك» لون سادة." else
+                "A quiet starry sky, soft glows and glass edges. Classic stays flat.",
                 color = V2.TextDim, fontSize = 12.sp)
             Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 Video2Appearance.entries.forEach { theme ->

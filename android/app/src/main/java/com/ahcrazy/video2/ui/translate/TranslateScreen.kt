@@ -74,6 +74,8 @@ import com.ahcrazy.video2.ui.components.EmptyState
 import com.ahcrazy.video2.ui.components.GlassCard
 import com.ahcrazy.video2.ui.components.PickerRow
 import com.ahcrazy.video2.ui.components.SectionTitle
+import com.ahcrazy.video2.ui.theme.GlowProgress
+import com.ahcrazy.video2.ui.theme.ScreenTitle
 import com.ahcrazy.video2.ui.theme.V2
 import java.util.Locale
 
@@ -102,7 +104,7 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
     Column(Modifier.fillMaxSize().padding(14.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(if (ar) "الترجمة والدبلجة" else "Translate & Dub", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                ScreenTitle(if (ar) "الترجمة والدبلجة" else "Translate & Dub")
                 Text(if (ar) "تفريغ صوتي وترجمة للفيديوهات المحفوظة · ٣ ملفات SRT" else "Transcription and translation for saved videos · 3 SRT files", fontSize = 11.sp, color = V2.TextDim)
             }
             FloatingActionButton(onClick = { retryMoonshineId = null; showNew = true }, containerColor = V2.Action, modifier = Modifier.padding(4.dp)) {
@@ -140,7 +142,8 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
                 val retired = offline && job.offlineModel == RETIRED_TRANSLATOR_ID
                 val running = job.phase !in setOf(TranslationPhase.FAILED, TranslationPhase.PAUSED, TranslationPhase.CANCELLED, TranslationPhase.DONE)
                 val stopping = offline && localWork?.key == job.id && localWork?.stopping == true
-                GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp).clickable(enabled = job.phase == TranslationPhase.DONE) { onReviewJob(job) }) {
+                GlassCard(Modifier.fillMaxWidth().animateItem().padding(bottom = 10.dp)
+                    .clickable(enabled = job.phase == TranslationPhase.DONE) { onReviewJob(job) }) {
                     Column {
                         Text(job.videoTitle, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
                         val engine = if (offline) {
@@ -164,8 +167,8 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
                             Text("${(job.progress * 100).toInt()}%", fontSize = 11.sp, color = V2.TextDim)
                             if (job.cueCount > 0) Text(" · ${job.cueCount} " + if (ar) "سطر" else "lines", fontSize = 11.sp, color = V2.TextDim)
                         }
-                        if (job.phase !in setOf(TranslationPhase.DONE)) LinearProgressIndicator(
-                            progress = { job.progress.toFloat() }, Modifier.fillMaxWidth().padding(top = 7.dp), color = V2.Accent)
+                        if (job.phase != TranslationPhase.DONE) GlowProgress(job.progress.toFloat(),
+                            Modifier.fillMaxWidth().padding(top = 7.dp))
                         if (running && !stopping) remainingText(job, ar, android.os.SystemClock.elapsedRealtime())?.let {
                             Text(it, fontSize = 11.sp, color = V2.TextDim, modifier = Modifier.padding(top = 4.dp))
                         }

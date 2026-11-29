@@ -46,7 +46,7 @@ internal class SpeedTest(private val context: Context, private val models: Offli
 
     private val prefs by lazy { context.getSharedPreferences("speed-test", Context.MODE_PRIVATE) }
     private val _state by lazy { MutableStateFlow(SpeedState(load())) }
-    val state get() = _state.asStateFlow()
+    val state by lazy { _state.asStateFlow() }
 
     // Survives a process crash inside a GPU driver, so the next test skips the GPU.
     private val gpuMarker get() = File(context.filesDir, "speed-test-vulkan-active")
@@ -66,11 +66,11 @@ internal class SpeedTest(private val context: Context, private val models: Offli
                 issue = if (OfflineWork.cancelled(error)) null else (error as? OfflineFailure)?.issue
                     ?: if (error is OutOfMemoryError) OfflineIssue.MEMORY else OfflineIssue.TRANSCRIPTION,
                 cancelled = OfflineWork.cancelled(error))
-        }) { signal, notify -> run(video, speech, translators, signal, notify) }
+        }) { signal, notify -> execute(video, speech, translators, signal, notify) }
         return accepted
     }
 
-    private fun run(video: SavedVideo, speech: OfflineModel, translators: List<OfflineModel>, signal: CancellationSignal,
+    private fun execute(video: SavedVideo, speech: OfflineModel, translators: List<OfflineModel>, signal: CancellationSignal,
                     notify: (Double) -> Unit) {
         val previous = _state.value.report
         fun step(name: String, progress: Double) {
