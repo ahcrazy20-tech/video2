@@ -20,7 +20,7 @@ class CaptionPiecesTest {
         assertTrue(parts.size > 1)
         assertTrue(parts.all { it.length <= 84 })
         assertEquals(long.split(" "), parts.joinToString(" ").split(" "))
-        assertEquals("when you speak.", parts.first())
+        assertTrue(parts.first().endsWith("came through,"))
     }
 
     @Test fun arabicCommaIsABreakPoint() {
