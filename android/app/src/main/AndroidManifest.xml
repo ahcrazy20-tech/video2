@@ -54,7 +54,39 @@
                 <data android:mimeType="video/*" />
                 <data android:mimeType="audio/*" />
             </intent-filter>
+            <!-- «شارك إلى كادر»: a link shared from YouTube, Chrome, Facebook... -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!-- Widget and quick tile: paste the copied link and start. -->
+            <intent-filter>
+                <action android:name="com.ahcrazy.video2.PASTE_LINK" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
+
+        <receiver
+            android:name=".widget.PasteLinkWidget"
+            android:exported="true"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/paste_link_widget" />
+        </receiver>
+
+        <service
+            android:name=".widget.PasteLinkTile"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_download"
+            android:label="@string/tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".data.DownloadService"
