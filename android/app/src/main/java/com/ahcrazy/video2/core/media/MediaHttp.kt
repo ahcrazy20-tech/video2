@@ -145,9 +145,12 @@ internal fun Response.requireMediaSuccess() {
     throw MediaDownloadException("${problem.ar} (HTTP $code)", problem, code, retryAfterMillis(header("Retry-After")), request.url.host)
 }
 
+/** Retries after a failed first read; resumable transfers continue from the saved bytes. Waits: 350 ms, 700 ms, 1.4 s. */
+private const val MEDIA_READ_RETRIES = 3
+
 /** Only retry safe reads on transient responses. Permanent access failures are never retried. */
 internal suspend fun <T> retryMediaRead(read: suspend () -> T): T {
-    repeat(2) { attempt ->
+    repeat(MEDIA_READ_RETRIES) { attempt ->
         try { return read() } catch (e: java.io.IOException) {
             val wait = when (e) {
                 is MediaDownloadException -> if (e.problem == MediaProblem.TEMPORARY && e.status != 429) e.retryDelayMillis ?: (350L shl attempt) else null

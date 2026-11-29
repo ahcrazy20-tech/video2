@@ -21,4 +21,10 @@ class DownloadDiagnosticsTest {
         assertFalse(line, line.contains("secret") || line.contains("token=abc") || line.contains("https://"))
         assertEquals("IOException: failed on [link] now ← IOException: GET [link] broke · got 0 · v2.10.1", line)
     }
+
+    @Test fun detailIsTheTextAfterTheFirstLine() {
+        assertEquals("IOException: x · got 0 · v1", DownloadDiagnostics.detail("Couldn't connect\nIOException: x · got 0 · v1"))
+        assertEquals(null, DownloadDiagnostics.detail("Couldn't connect"))
+        assertEquals(null, DownloadDiagnostics.detail(null))
+    }
 }

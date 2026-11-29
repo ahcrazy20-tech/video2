@@ -26,6 +26,7 @@ import com.ahcrazy.video2.core.media.YouTubeVideo
 import com.ahcrazy.video2.core.media.httpMediaUrl
 import com.ahcrazy.video2.core.model.DownloadJob
 import com.ahcrazy.video2.core.model.DownloadState
+import com.ahcrazy.video2.core.util.DownloadDiagnostics
 import com.ahcrazy.video2.core.util.L10n
 import com.ahcrazy.video2.data.PeerTubeDownloads
 import com.ahcrazy.video2.data.ResolverType
@@ -117,7 +118,10 @@ private fun JobRow(job: DownloadJob, ar: Boolean, cooldown: DownloadCooldown?, o
             } else if (job.problem?.needsNewLink == true) {
                 val status = job.httpStatus?.let { " (HTTP $it)" }.orEmpty()
                 job.problem.text(ar) + status
-            } else if (ar) job.errorMessage ?: job.problem?.ar else job.problem?.en ?: when (job.state) {
+            } else if (ar) job.errorMessage ?: job.problem?.ar else job.problem?.en?.let { en ->
+                // The technical line is language-neutral; keep it for English users too.
+                DownloadDiagnostics.detail(job.errorMessage)?.let { "$en\n$it" } ?: en
+            } ?: when (job.state) {
                 DownloadState.BLOCKED_DRM -> "This source is protected and can’t be downloaded."
                 DownloadState.FAILED -> "The download didn’t finish. Check the source or try again."
                 else -> null

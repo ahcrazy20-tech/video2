@@ -16,4 +16,7 @@ object DownloadDiagnostics {
         }
         return listOfNotNull(chain, host?.let { "host $it" }, "got $received", "v$version").joinToString(" · ")
     }
+
+    /** The technical line stored after the first line of a failed job's message, if any. */
+    fun detail(errorMessage: String?): String? = errorMessage?.substringAfter('\n', "")?.trim()?.takeIf { it.isNotEmpty() }
 }
