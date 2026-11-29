@@ -65,7 +65,7 @@ internal enum class OfflineIssue(val en: String, val ar: String) {
 }
 
 internal class OfflineFailure(val issue: OfflineIssue, cause: Throwable? = null) : Exception(issue.en, cause)
-internal enum class OfflineWorkKind { DOWNLOAD, MODEL_BACKUP, MODEL_RESTORE, SUBTITLES, LIBRARY_SAVE, LIBRARY_VERIFY, LIBRARY_RESTORE }
+internal enum class OfflineWorkKind { DOWNLOAD, MODEL_BACKUP, MODEL_RESTORE, SUBTITLES, LIBRARY_SAVE, LIBRARY_VERIFY, LIBRARY_RESTORE, SPEED_TEST }
 internal data class OfflineWorkStatus(
     val kind: OfflineWorkKind, val key: String, val progress: Double = 0.0, val stopping: Boolean = false
 )
@@ -216,6 +216,7 @@ class OfflineWorkService : Service() {
             status?.kind == OfflineWorkKind.LIBRARY_SAVE -> "Backing up videos and subtitles"
             status?.kind == OfflineWorkKind.LIBRARY_VERIFY -> "Checking the library backup"
             status?.kind == OfflineWorkKind.LIBRARY_RESTORE -> "Restoring videos and subtitles"
+            status?.kind == OfflineWorkKind.SPEED_TEST -> "Measuring speed on this device"
             else -> "Generating subtitles on this device"
         }
         return Notification.Builder(this, CHANNEL).setContentTitle("Video2 · Offline").setContentText(text)

@@ -89,6 +89,7 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
     var showNew by remember { mutableStateOf(false) }
     var showModels by remember { mutableStateOf(false) }
     var showGlossary by rememberSaveable { mutableStateOf(false) }
+    var showSpeedTest by rememberSaveable { mutableStateOf(false) }
     var performanceId by rememberSaveable { mutableStateOf<String?>(null) }
     var correctionId by rememberSaveable { mutableStateOf<String?>(null) }
     var retryMoonshineId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -124,6 +125,9 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
                 }
                 TextButton(onClick = { showGlossary = true }) {
                     Text(if (ar) "قاموس الأسماء والمصطلحات (للترجمة السحابية)" else "Names glossary (cloud translation)")
+                }
+                TextButton(onClick = { showSpeedTest = true }) {
+                    Text(if (ar) "اختبار سرعة الجهاز واقتراح أسرع إعدادات" else "Test device speed and get settings")
                 }
             }
         }
@@ -223,6 +227,7 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
         }
     }
 
+    if (showSpeedTest) SpeedTestSheet(app, ar, videos) { showSpeedTest = false }
     if (showGlossary) GlossaryDialog(app.translations, ar) { showGlossary = false }
     jobs.firstOrNull { it.id == correctionId }?.let { SourceLanguageSheet(it, app.translations, localWork != null, ar) { correctionId = null } }
     jobs.firstOrNull { it.id == performanceId }?.let { PerformanceSheet(it, ar) { performanceId = null } }

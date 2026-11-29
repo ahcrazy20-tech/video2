@@ -26,8 +26,9 @@ internal fun decodeLocalPcm(input: File, output: File, signal: CancellationSigna
 
 /** Only a local file descriptor is given to the platform decoder. No URL, HLS or network data source. */
 internal fun decodeLocalPcmBounded(input: File, output: File, maxSeconds: Int, check: () -> Unit,
-                                   progress: (Double) -> Unit = {}) {
+                                   progress: (Double) -> Unit = {}, headSeconds: Int? = null) {
     require(maxSeconds in 1..MAX_LOCAL_SECONDS)
+    require(headSeconds == null || headSeconds in 1..maxSeconds)
     check()
     val extractor = MediaExtractor()
     try {
@@ -40,7 +41,9 @@ internal fun decodeLocalPcmBounded(input: File, output: File, maxSeconds: Int, c
             val mime = format.getString(MediaFormat.KEY_MIME) ?: throw OfflineFailure(OfflineIssue.AUDIO)
             val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
             if (durationUs > maxSeconds * 1_000_000L) throw OfflineFailure(OfflineIssue.TOO_LONG)
-            val pcmBytes = durationUs.coerceAtLeast(0L) * SAMPLE_RATE * 2 / 1_000_000L
+            // A head-only decode (speed test) writes the opening of the file and stops.
+            val wantedUs = headSeconds?.let { minOf(durationUs.coerceAtLeast(0L), it * 1_000_000L) } ?: durationUs.coerceAtLeast(0L)
+            val pcmBytes = wantedUs * SAMPLE_RATE * 2 / 1_000_000L
             val directory = output.absoluteFile.parentFile ?: throw OfflineFailure(OfflineIssue.STORAGE)
             if (directory.usableSpace < pcmBytes + PCM_DISK_RESERVE) throw OfflineFailure(OfflineIssue.STORAGE)
             extractor.selectTrack(track)
@@ -95,7 +98,8 @@ internal fun decodeLocalPcmBounded(input: File, output: File, maxSeconds: Int, c
                                         progress((info.presentationTimeUs.toDouble() / durationUs).coerceIn(0.0, 1.0))
                                     }
                                 }
-                                outputDone = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                                outputDone = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 ||
+                                    (headSeconds != null && sink.hasAudio && info.presentationTimeUs >= headSeconds * 1_000_000L)
                             } finally { codec.releaseOutputBuffer(index, false) }
                             lastActivity = SystemClock.elapsedRealtime()
                         } else if (SystemClock.elapsedRealtime() - lastActivity > 20_000) {

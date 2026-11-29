@@ -2,6 +2,9 @@ package com.ahcrazy.video2
 
 import com.ahcrazy.video2.core.util.EtaTracker
 import com.ahcrazy.video2.core.util.Glossary
+import com.ahcrazy.video2.core.util.SpeechRun
+import com.ahcrazy.video2.core.util.SpeedAdvice
+import com.ahcrazy.video2.core.util.TranslateRun
 import com.ahcrazy.video2.core.util.TranslationContext
 import com.ahcrazy.video2.core.util.TranslationPrompts
 import org.junit.Assert.assertEquals
@@ -49,5 +52,30 @@ class StudyToolsTest {
         assertEquals("under a minute", EtaTracker.text(40, false))
         assertEquals("about 3 min", EtaTracker.text(170, false))
         assertEquals("about 1 h 5 min", EtaTracker.text(3900, false))
+    }
+
+    @Test fun speedTestSkipsTheSilentIntro() {
+        val samples = ShortArray(100) { if (it in 60..79) 1_000 else 0 }
+        assertEquals(60, SpeedAdvice.loudestStart(samples, 20, step = 10))
+        assertEquals(0, SpeedAdvice.loudestStart(samples, 200, step = 10))
+        assertEquals(80, SpeedAdvice.loudestStart(ShortArray(100) { if (it >= 95) 9 else 0 }, 20, step = 10))
+    }
+
+    @Test fun gpuAndFastModeMustBeClearlyQuicker() {
+        fun run(gpu: Boolean, fast: Boolean, ms: Long?) = SpeechRun("m", gpu, fast, 0, ms)
+        val cpu = run(false, false, 1_000)
+        assertEquals(cpu, SpeedAdvice.bestSpeech(listOf(cpu, run(true, false, 950), run(false, true, 800), run(true, true, null))))
+        val gpu = run(true, false, 600)
+        assertEquals(gpu, SpeedAdvice.bestSpeech(listOf(cpu, gpu, run(false, true, 500))))
+        val fast = run(false, true, 400)
+        assertEquals(fast, SpeedAdvice.bestSpeech(listOf(cpu, fast)))
+        assertNull(SpeedAdvice.bestSpeech(listOf(run(false, false, null))))
+    }
+
+    @Test fun estimateAddsTranslationTime() {
+        val speech = SpeechRun("m", false, false, 0, 14_000)
+        // 28 s of audio in 14 s is twice realtime: 10 minutes take 300 s, plus 140 lines at 1 s.
+        assertEquals(300L, SpeedAdvice.estimateSeconds(10, 28_000, speech, null))
+        assertEquals(440L, SpeedAdvice.estimateSeconds(10, 28_000, speech, TranslateRun("t", 6, 0, 6_000)))
     }
 }

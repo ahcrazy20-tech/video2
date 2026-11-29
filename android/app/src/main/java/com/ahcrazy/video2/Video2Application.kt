@@ -30,6 +30,7 @@ class Video2Application : Application() {
     }
     internal val offlineWork by lazy { OfflineWork(this) }
     internal val offlineModels by lazy { OfflineModels(this, offlineWork) }
+    internal val speedTest by lazy { com.ahcrazy.video2.data.offline.SpeedTest(this, offlineModels, offlineWork) }
     internal val libraryBackup by lazy { LibraryBackup(this, library, offlineWork) }
     lateinit var settings: AppSettings
     lateinit var library: LibraryStore
