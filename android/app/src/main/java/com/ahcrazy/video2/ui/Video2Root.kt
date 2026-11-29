@@ -143,6 +143,9 @@ fun Video2Root() {
                     }
                 }
             }
+            IncomingLinkHost(ar, active = !locked, bannerAllowed = !locked && playingVideo == null && playingStream == null,
+                onOpenBrowser = { url -> browserUrl = url; tab = AppTab.BROWSER; playingVideo = null; playingStream = null },
+                onOpenDownloads = { tab = AppTab.DOWNLOADS })
             if (!locked) dubTarget?.let { v ->
                 DubbingSheet(v, ar, onOpenSettings = { dubTarget = null; selectTab(AppTab.SETTINGS) },
                     onOpenGeminiSettings = { dubTarget = null; apiKeyRequest = "gemini"; selectTab(AppTab.SETTINGS) }) { dubTarget = null }

@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Kadr</string>
+    <string name="widget_label">Paste and download</string>
+    <string name="widget_button">Paste link</string>
+    <string name="tile_label">Paste link</string>
     <color name="kadr_launcher_background">#0C1031</color>
 </resources>
