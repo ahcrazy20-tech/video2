@@ -432,7 +432,7 @@ class TranslationManager internal constructor(
         val results = CloudSpeed.mapParallel(parts) { i, part ->
             val saved = File(dir, "stt-part-$i.json")
             val cues = if (saved.exists()) CueJson.read(saved) else
-                stt.transcribeGroq(part.file, job.sourceLang).also { CueJson.write(saved, it) }
+                stt.transcribe(SttClient.order(job.sttProvider) { settings.hasKey(it) }, part.file, job.sourceLang).also { CueJson.write(saved, it) }
             finished.incrementAndGet()
             if (isActive) report()
             cues
