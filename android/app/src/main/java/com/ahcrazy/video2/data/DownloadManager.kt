@@ -76,6 +76,8 @@ class DownloadManager internal constructor(private val ctx: Context, private val
     constructor(ctx: Context, library: LibraryStore) : this(ctx, library, DownloadCooldowns(SmartServers::cooldownGroup))
 
     internal val http = MediaHttp(cooldowns = cooldowns)
+    /** Wi-Fi / battery / schedule rules and queue order; see [DownloadRules]. */
+    val rules = DownloadRules(ctx)
     private val mediaProbe = MediaProbe(http)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val running = mutableMapOf<String, Job>()
@@ -115,6 +117,7 @@ class DownloadManager internal constructor(private val ctx: Context, private val
             }
         }
         _jobs.value = listOf(job) + _jobs.value
+        rules.adopt(job.id)
         persist()
         if (job.state == DownloadState.QUEUED) {
             pump(job.id)
@@ -181,6 +184,7 @@ class DownloadManager internal constructor(private val ctx: Context, private val
     @Synchronized fun remove(id: String) {
         val job = _jobs.value.firstOrNull { it.id == id } ?: return
         _jobs.value = _jobs.value.filterNot { it.id == id }
+        rules.forget(id)
         persist()
         val active = running[id]
         if (active != null) active.cancel()
@@ -196,6 +200,7 @@ class DownloadManager internal constructor(private val ctx: Context, private val
         if (running.containsKey(id)) return
         val task = scope.launch(start = CoroutineStart.LAZY) {
             try {
+                rules.awaitTurn(id) { _jobs.value }
                 slots.withPermit {
                     val job = synchronized(this@DownloadManager) {
                         val queued = _jobs.value.firstOrNull { it.id == id && it.state == DownloadState.QUEUED } ?: return@withPermit
