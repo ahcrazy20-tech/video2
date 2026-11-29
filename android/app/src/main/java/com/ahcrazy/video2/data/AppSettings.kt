@@ -29,6 +29,8 @@ class AppSettings(private val ctx: Context) {
         val ADBLOCK_MODE = stringPreferencesKey("adblock.mode")
         val ADBLOCK_FILTER_VIDEO_ADS = stringPreferencesKey("adblock.filterVideoAds")
         val AZURE_REGION = stringPreferencesKey("azure.region")
+        val BACKGROUND_PLAYBACK = booleanPreferencesKey("player.backgroundPlayback")
+        val AUTO_PIP = booleanPreferencesKey("player.autoPip")
         fun resolver(type: ResolverType) = stringPreferencesKey("dl.external.${type.name.lowercase()}")
         fun model(purpose: String, provider: String) = stringPreferencesKey("model.$purpose.$provider")
     }
@@ -52,6 +54,13 @@ class AppSettings(private val ctx: Context) {
     }.distinctUntilChanged()
     val adBlockFilterVideoAds: Flow<Boolean> = ctx.dataStore.data.map { (it[K.ADBLOCK_FILTER_VIDEO_ADS] ?: "true") == "true" }
     val azureRegion: Flow<String> = ctx.dataStore.data.map { it[K.AZURE_REGION] ?: "eastus" }
+
+    /** Keep sound playing (with a media notification) when the user leaves the app. On by default. */
+    val backgroundPlayback: Flow<Boolean> = ctx.dataStore.data.map { it[K.BACKGROUND_PLAYBACK] ?: true }
+    /** Shrink the video into a small floating window when the user leaves the app. On by default. */
+    val autoPip: Flow<Boolean> = ctx.dataStore.data.map { it[K.AUTO_PIP] ?: true }
+    suspend fun setBackgroundPlayback(v: Boolean) = ctx.dataStore.edit { it[K.BACKGROUND_PLAYBACK] = v }
+    suspend fun setAutoPip(v: Boolean) = ctx.dataStore.edit { it[K.AUTO_PIP] = v }
 
     suspend fun setAppearance(v: String) = ctx.dataStore.edit { it[K.APPEARANCE] = v }
     suspend fun setLang(v: String) = ctx.dataStore.edit { it[K.LANG] = v }
