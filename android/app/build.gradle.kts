@@ -145,6 +145,8 @@ dependencies {
     implementation(libs.androidx.media3.dash)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.session)
+    implementation(libs.androidx.media3.transformer)
+    implementation(libs.androidx.media3.effect)
     implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.okhttp)
     // Bundles ORT 1.23.2. Re-audit the CPU guard in MoonshineCompatibility.kt before upgrading.

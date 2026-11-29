@@ -64,6 +64,7 @@ import com.ahcrazy.video2.core.model.DownloadAuth
 import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.core.model.SubCue
+import com.ahcrazy.video2.core.model.TranslationPhase
 import com.ahcrazy.video2.core.util.CaptionBackground
 import com.ahcrazy.video2.core.util.CaptionColor
 import com.ahcrazy.video2.core.util.CaptionPosition
@@ -91,6 +92,9 @@ private data class Playback(
 private fun Player.playback() = Playback(isPlaying, playWhenReady && playbackState != Player.STATE_ENDED && playerError == null,
     playbackState == Player.STATE_BUFFERING, playbackState == Player.STATE_ENDED, isCurrentMediaItemSeekable,
     isCurrentMediaItemLive, duration.coerceAtLeast(0L), playerError?.errorCode, videoSize.height)
+
+/** Phases in which a translation job has partial lines that can already be shown. */
+private val liveTranslationPhases = setOf(TranslationPhase.REFINING, TranslationPhase.TRANSLATING, TranslationPhase.SAVING)
 
 private fun rateLabel(rate: Float) = "${rate.toString().removeSuffix(".0")}×"
 
@@ -148,8 +152,22 @@ fun PlayerScreen(
     val canPip = remember(ctx) { ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
     val touchExploration = ctx.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true
 
-    val cues by produceState(emptyList<SubCue>(), video?.subtitleFiles) {
-        value = withContext(Dispatchers.IO) { video?.let { SubtitleText.load(it.subtitleFiles) }.orEmpty() }
+    // «ترجمة لايف»: while a translation of this video is still running, show the lines it has finished so far.
+    val translationJobs by app.translations.jobs.collectAsState()
+    val liveJobId = video?.let { saved ->
+        translationJobs.firstOrNull { it.videoId == saved.id && it.phase in liveTranslationPhases }?.id
+    }
+    var liveCues by remember(liveJobId) { mutableStateOf(emptyList<SubCue>()) }
+    LaunchedEffect(liveJobId) {
+        if (liveJobId == null) return@LaunchedEffect
+        while (true) {
+            liveCues = withContext(Dispatchers.IO) { app.translations.cuesFor(liveJobId) }
+            delay(4_000)
+        }
+    }
+    val cues by produceState(emptyList<SubCue>(), video?.subtitleFiles, liveCues) {
+        val saved = withContext(Dispatchers.IO) { video?.let { SubtitleText.load(it.subtitleFiles) }.orEmpty() }
+        value = saved.ifEmpty { liveCues }
     }
     val captionModes = remember(cues) {
         val original = cues.any { it.original.isNotBlank() }
