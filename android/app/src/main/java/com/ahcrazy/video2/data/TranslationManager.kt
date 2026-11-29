@@ -58,6 +58,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import com.ahcrazy.video2.core.util.Glossary
 
 internal data class SavedSourcePreview(val detectedCode: String?, val sample: List<String>)
 
@@ -81,6 +82,12 @@ class TranslationManager internal constructor(
         vulkanSupported = offlineModels::supportsVulkan, vulkanHeadroom = offlineModels::canUseVulkan,
         overlapSupported = offlineModels::supportsOverlap, overlapHeadroom = offlineModels::overlapHasHeadroom)
     private val cloudWorkers = mutableMapOf<String, Job>()
+
+    private val choices = ctx.getSharedPreferences("translate-choices", Context.MODE_PRIVATE)
+    /** The user's names and terms, used by every cloud translation. */
+    var glossaryText: String
+        get() = choices.getString("glossary", "").orEmpty()
+        set(value) { choices.edit().putString("glossary", value).apply() }
 
     private val _jobs = MutableStateFlow<List<TranslationJob>>(emptyList())
     val jobs: StateFlow<List<TranslationJob>> = _jobs
@@ -355,7 +362,8 @@ class TranslationManager internal constructor(
                 if (batches.isNotEmpty()) {
                     val base = TranslationContext(title = job.videoTitle,
                         notes = translationNotes(job, cues, target, File(dir, "notes-${target.code}.txt")),
-                        style = if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else "")
+                        style = if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else "",
+                        glossary = Glossary.forPrompt(glossaryText, target.code))
                     ensureActive()
                     val lock = Any()
                     CloudSpeed.mapParallel(batches) { _, range ->
@@ -441,10 +449,10 @@ class TranslationManager internal constructor(
 
     /** Fills in translations; a reply that does not line up is retried in two smaller halves. */
     private fun CoroutineScope.translateCloud(cues: List<SubCue>, source: SubLang, target: SubLang, provider: TranslatorProvider,
-                                              context: TranslationContext) {
+                                              context: TranslationContext, allowKeyless: Boolean = true) {
         ensureActive()
         try {
-            val out = translator.translateBatch(cues, source, target, provider, context)
+            val out = translator.translateBatch(cues, source, target, provider, context, allowKeyless)
             cues.forEachIndexed { i, c -> c.translated = out[i] }
         } catch (e: AlignmentException) {
             if (cues.size == 1) throw e
@@ -452,9 +460,9 @@ class TranslationManager internal constructor(
             val left = cues.subList(0, half)
             val right = cues.subList(half, cues.size)
             translateCloud(left, source, target, provider,
-                context.copy(after = right.take(3).map { it.original }))
+                context.copy(after = right.take(3).map { it.original }), allowKeyless)
             translateCloud(right, source, target, provider,
-                context.copy(before = (context.before + left.map { it.original }).takeLast(8)))
+                context.copy(before = (context.before + left.map { it.original }).takeLast(8)), allowKeyless)
         }
     }
 
@@ -498,6 +506,30 @@ class TranslationManager internal constructor(
             }.getOrDefault(batch)
         }.flatten()
     }
+
+    /**
+     * Translates cues[from..to] of a finished job again with a cloud language model, using the
+     * neighbouring lines, saved notes and glossary. Nothing is saved here.
+     */
+    internal suspend fun retranslateLines(jobId: String, cues: List<SubCue>, from: Int, to: Int): List<String> =
+        withContext(Dispatchers.IO) {
+            val job = _jobs.value.firstOrNull { it.id == jobId } ?: throw IllegalStateException("المهمة مش موجودة")
+            require(from in cues.indices && to in from..cues.lastIndex)
+            // MyMemory ignores context, so it is never used to replace an existing translation.
+            if (chatProvider() == null) throw IllegalStateException("محتاج مفتاح مزود ترجمة من الإعدادات")
+            val target = SubLang.of(job.targetLang)
+            val notes = File(File(root, job.id), "notes-${target.code}.txt")
+            val base = TranslationContext(title = job.videoTitle,
+                notes = if (notes.isFile) notes.readText() else "",
+                style = if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else "",
+                glossary = Glossary.forPrompt(glossaryText, target.code))
+            val pending = cues.subList(from, to + 1).map { it.copy() }
+            val preferred = TranslatorProvider.of(job.translatorProvider)
+                .takeUnless { it == TranslatorProvider.MYMEMORY } ?: TranslatorProvider.AUTO
+            translateCloud(pending, SubLang.of(job.sourceLang), target, preferred,
+                TranslationPrompts.around(cues, from, to, base), allowKeyless = false)
+            pending.map { it.translated }
+        }
 
     private fun translatedCuesFile(dir: File, job: TranslationJob?) = OfflinePipeline.translatedCuesFile(dir, job?.targetLang ?: "ar",
         if (job?.mode == TranslationMode.ON_DEVICE) OfflineModel.translatorForJob(job.offlineModel) else null)

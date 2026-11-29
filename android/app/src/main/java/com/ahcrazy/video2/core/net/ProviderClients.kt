@@ -95,12 +95,14 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
     private val http = OkHttpClient()
 
     fun translateBatch(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider,
-                       context: TranslationContext = TranslationContext()): List<String> {
+                       context: TranslationContext = TranslationContext(), allowKeyless: Boolean = true): List<String> {
         val order = if (preferred == TranslatorProvider.AUTO) TranslatorProvider.failoverOrder
             else listOf(preferred) + TranslatorProvider.failoverOrder.filter { it != preferred }
         var last: Exception? = null
         var misaligned = false
-        for (p in order.filter { it.supportedOnAndroid && (it.keyId == null || settings.hasKey(it.id)) }) {
+        val usable = order.filter { it.supportedOnAndroid &&
+            if (it.keyId == null) allowKeyless || it != TranslatorProvider.MYMEMORY else settings.hasKey(it.id) }
+        for (p in usable) {
             try { return translateWith(p, cues, source, target, context) }
             catch (e: AlignmentException) { misaligned = true; last = e }
             catch (e: Exception) { last = e }

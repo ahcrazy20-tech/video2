@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -31,7 +32,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -88,6 +88,7 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
     val installed by app.offlineModels.models.collectAsState()
     var showNew by remember { mutableStateOf(false) }
     var showModels by remember { mutableStateOf(false) }
+    var showGlossary by rememberSaveable { mutableStateOf(false) }
     var performanceId by rememberSaveable { mutableStateOf<String?>(null) }
     var correctionId by rememberSaveable { mutableStateOf<String?>(null) }
     var retryMoonshineId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -120,6 +121,9 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
                         val percent = ((localWork?.progress ?: 0.0) * 100).toInt()
                         if (ar) "تجهيز الموديلات · $percent%" else "Preparing models · $percent%"
                     } else if (ar) "الموديلات المحلية" else "On-device models")
+                }
+                TextButton(onClick = { showGlossary = true }) {
+                    Text(if (ar) "قاموس الأسماء والمصطلحات (للترجمة السحابية)" else "Names glossary (cloud translation)")
                 }
             }
         }
@@ -158,6 +162,9 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
                         }
                         if (job.phase !in setOf(TranslationPhase.DONE)) LinearProgressIndicator(
                             progress = { job.progress.toFloat() }, Modifier.fillMaxWidth().padding(top = 7.dp), color = V2.Accent)
+                        if (running && !stopping) remainingText(job, ar, android.os.SystemClock.elapsedRealtime())?.let {
+                            Text(it, fontSize = 11.sp, color = V2.TextDim, modifier = Modifier.padding(top = 4.dp))
+                        }
                         val retryMoonshine = app.translations.moonshineRetryIssue(job)
                         val issue = retryMoonshine ?: if (retired && job.phase != TranslationPhase.DONE) OfflineIssue.RETIRED_TRANSLATOR
                             else OfflineIssue.entries.firstOrNull { it.name == job.offlineIssue }
@@ -216,6 +223,7 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
         }
     }
 
+    if (showGlossary) GlossaryDialog(app.translations, ar) { showGlossary = false }
     jobs.firstOrNull { it.id == correctionId }?.let { SourceLanguageSheet(it, app.translations, localWork != null, ar) { correctionId = null } }
     jobs.firstOrNull { it.id == performanceId }?.let { PerformanceSheet(it, ar) { performanceId = null } }
     if (showNew) {
@@ -660,7 +668,7 @@ private fun gb(bytes: Long) = if (bytes < 300_000_000) String.format(Locale.ROOT
 fun SubtitleReviewScreen(job: TranslationJob, ar: Boolean, onBack: () -> Unit) {
     val app = (LocalContext.current as android.app.Activity).app()
     var cues by remember { mutableStateOf(app.translations.cuesFor(job.id)) }
-    var editing by remember { mutableStateOf<com.ahcrazy.video2.core.model.SubCue?>(null) }
+    var editing by remember { mutableStateOf<Int?>(null) }
     var mode by remember { mutableStateOf("bilingual") }
     Column(Modifier.fillMaxSize().background(V2.Bg).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -678,8 +686,8 @@ fun SubtitleReviewScreen(job: TranslationJob, ar: Boolean, onBack: () -> Unit) {
         if (cues.isEmpty()) EmptyState(Icons.Filled.ClosedCaption, if (ar) "مفيش نصوص محفوظة" else "No saved subtitles",
             if (ar) "ابدأ مهمة ترجمة من تبويب الترجمة." else "Start a job from the Translate tab.")
         LazyColumn {
-            items(cues) { c ->
-                GlassCard(Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable { editing = c }) {
+            itemsIndexed(cues) { position, c ->
+                GlassCard(Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable { editing = position }) {
                     Column {
                         Text("#${c.index + 1} · ${SrtCodec.srtTime(c.startSec)} ➔ ${SrtCodec.srtTime(c.endSec)}", fontSize = 10.sp, color = V2.Gold)
                         if (mode != "translated") Text(c.original, fontSize = 13.sp, modifier = Modifier.padding(top = 5.dp))
@@ -690,22 +698,11 @@ fun SubtitleReviewScreen(job: TranslationJob, ar: Boolean, onBack: () -> Unit) {
             }
         }
     }
-    editing?.let { cue ->
-        var orig by remember(cue.index) { mutableStateOf(cue.original) }
-        var tran by remember(cue.index) { mutableStateOf(cue.translated) }
-        androidx.compose.material3.AlertDialog(onDismissRequest = { editing = null },
-            title = { Text("${SrtCodec.srtTime(cue.startSec)} ➔ ${SrtCodec.srtTime(cue.endSec)}", fontSize = 12.sp) },
-            text = { Column {
-                Text(if (ar) "الأصلي / المُراجع" else "Original", fontSize = 11.sp, color = V2.TextDim)
-                OutlinedTextField(orig, { orig = it }, Modifier.fillMaxWidth())
-                Spacer(Modifier.height(10.dp))
-                Text(if (ar) "الترجمة" else "Translation", fontSize = 11.sp, color = V2.TextDim)
-                OutlinedTextField(tran, { tran = it }, Modifier.fillMaxWidth())
-            } },
-            confirmButton = { TextButton(onClick = {
-                cues = cues.map { if (it.index == cue.index) it.copy(original = orig, translated = tran) else it }
-                app.translations.saveCues(job.id, cues); editing = null
-            }) { Text(if (ar) "حفظ" else "Save") } },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text(if (ar) "إلغاء" else "Cancel") } })
+    editing?.takeIf { it in cues.indices }?.let { position ->
+        CueEditDialog(app.translations, job, cues, position, ar, onSave = {
+            cues = it
+            app.translations.saveCues(job.id, it)
+            editing = null
+        }, onDismiss = { editing = null })
     }
 }
