@@ -691,6 +691,7 @@ fun SubtitleReviewScreen(job: TranslationJob, ar: Boolean, onBack: () -> Unit) {
                 TextButton(onClick = { mode = k }) { Text(label, color = if (mode == k) V2.Accent else V2.TextDim) }
             }
         }
+        app.library.byId(job.videoId)?.let { SubtitleExportPanel(it, cues, ar) }
         if (cues.isEmpty()) EmptyState(Icons.Filled.ClosedCaption, if (ar) "مفيش نصوص محفوظة" else "No saved subtitles",
             if (ar) "ابدأ مهمة ترجمة من تبويب الترجمة." else "Start a job from the Translate tab.")
         LazyColumn {
