@@ -351,7 +351,7 @@ class TranslationManager internal constructor(
                 if (checkpoint.exists()) CueJson.read(checkpoint).filter { it.translated.isNotBlank() }
                     .forEach { done[it.index] = it }
                 fun snapshot() = cues.map { done[it.index] ?: it }
-                val batches = cues.indices.chunked(30).filter { range -> range.any { cues[it].index !in done } }
+                val batches = cues.indices.chunked(30).filter { range -> range.any { !done.containsKey(cues[it].index) } }
                 if (batches.isNotEmpty()) {
                     val base = TranslationContext(title = job.videoTitle,
                         notes = translationNotes(job, cues, target, File(dir, "notes-${target.code}.txt")),
@@ -360,7 +360,7 @@ class TranslationManager internal constructor(
                     val lock = Any()
                     CloudSpeed.mapParallel(batches) { _, range ->
                         // Copies: other batches are being saved while this one is still being filled.
-                        val pending = range.map { cues[it] }.filter { it.index !in done }.map { it.copy() }
+                        val pending = range.map { cues[it] }.filter { !done.containsKey(it.index) }.map { it.copy() }
                         translateCloud(pending, SubLang.of(job.sourceLang), target, TranslatorProvider.of(job.translatorProvider),
                             TranslationPrompts.around(cues, range.first(), range.last(), base))
                         synchronized(lock) {
