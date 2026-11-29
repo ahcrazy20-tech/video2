@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,7 +51,10 @@ import com.ahcrazy.video2.ui.components.SectionTitle
 import com.ahcrazy.video2.ui.components.qualityOptions
 import com.ahcrazy.video2.ui.theme.V2
 import com.ahcrazy.video2.ui.theme.Video2Appearance
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 
@@ -244,26 +248,50 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
         SectionTitle("💾 " + if (ar) "التخزين" else "Storage")
         GlassCard(Modifier.fillMaxWidth()) {
             Column {
-                fun size(f: File) = if (f.exists()) f.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0L
-                val vids = size(app.library.videosDir); val th = size(app.library.thumbsDir)
-                val subs = size(app.library.subtitlesDir); val dubs = size(app.library.dubsDir)
-                StorageLine(if (ar) "الفيديوهات" else "Videos", vids); StorageLine(if (ar) "المصغرات" else "Thumbnails", th)
-                StorageLine(if (ar) "الترجمات" else "Subtitles", subs); StorageLine(if (ar) "الدبلجات" else "Dubbing", dubs)
-                StorageLine(if (ar) "الإجمالي" else "Total", vids + th + subs + dubs)
+                // Walking every video folder is slow (HLS has thousands of parts): do it off the main thread,
+                // once on open and after each clean-up, instead of on every recomposition.
+                var storageTick by remember { mutableIntStateOf(0) }
+                var usage by remember { mutableStateOf<List<Long>?>(null) }
+                var cleaning by remember { mutableStateOf(false) }
+                LaunchedEffect(storageTick) {
+                    usage = withContext(Dispatchers.IO) {
+                        listOf(app.library.videosDir, app.library.thumbsDir, app.library.subtitlesDir, app.library.dubsDir).map(::folderSize)
+                    }
+                }
+                val u = usage
+                if (u == null) Text(if (ar) "بنحسب المساحة…" else "Calculating…", fontSize = 12.sp, color = V2.TextDim)
+                else {
+                    StorageLine(if (ar) "الفيديوهات" else "Videos", u[0]); StorageLine(if (ar) "المصغرات" else "Thumbnails", u[1])
+                    StorageLine(if (ar) "الترجمات" else "Subtitles", u[2]); StorageLine(if (ar) "الدبلجات" else "Dubbing", u[3])
+                    StorageLine(if (ar) "الإجمالي" else "Total", u.sum())
+                }
+                fun clean(work: () -> Long) {
+                    if (cleaning) return
+                    cleaning = true
+                    scope.launch {
+                        try {
+                            val freed = withContext(Dispatchers.IO) { work() }
+                            storageMsg = (if (ar) "اتحرر " else "Freed ") + L10n.fmtBytes(freed)
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { storageMsg = if (ar) "ما قدرناش ننضّف" else "Couldn't clean up" }
+                        finally { cleaning = false; storageTick++ }
+                    }
+                }
                 Row {
-                    OutlinedButton(onClick = {
-                        var freed = 0L
-                        ctx.cacheDir.listFiles()?.forEach { freed += size(it); it.deleteRecursively() }
-                        storageMsg = (if (ar) "اتحرر " else "Freed ") + L10n.fmtBytes(freed)
+                    OutlinedButton(enabled = !cleaning, onClick = {
+                        clean { var freed = 0L; ctx.cacheDir.listFiles()?.forEach { freed += folderSize(it); it.deleteRecursively() }; freed }
                     }) { Text(if (ar) "تنظيف المؤقت" else "Purge temp", fontSize = 12.sp) }
-                    TextButton(onClick = {
-                        val known = app.library.videos.value.map { File(it.localPath).absolutePath }.toSet() +
-                            app.library.videos.value.map { File(it.localPath).parentFile?.absolutePath }.filterNotNull()
-                        var freed = 0L
-                        app.library.videosDir.listFiles()?.forEach { f ->
-                            if (f.absolutePath !in known) { freed += size(f); f.deleteRecursively() }
+                    TextButton(enabled = !cleaning, onClick = {
+                        val videos = app.library.videos.value
+                        clean {
+                            val known = videos.map { File(it.localPath).absolutePath }.toSet() +
+                                videos.mapNotNull { File(it.localPath).parentFile?.absolutePath }
+                            var freed = 0L
+                            app.library.videosDir.listFiles()?.forEach { f ->
+                                if (f.absolutePath !in known) { freed += folderSize(f); f.deleteRecursively() }
+                            }
+                            freed
                         }
-                        storageMsg = (if (ar) "اتحرر " else "Freed ") + L10n.fmtBytes(freed)
                     }) { Text(if (ar) "حذف اليتيم" else "Purge orphans", fontSize = 12.sp, color = V2.Accent) }
                 }
                 storageMsg?.let { Text(it, fontSize = 11.sp, color = V2.Mint, modifier = Modifier.padding(top = 6.dp)) }
@@ -301,3 +329,5 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
 
 /** Version name, build number and source commit, so the installed file can be identified. */
 private val appVersion = "${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE} · ${BuildConfig.BUILD_REF}"
+
+private fun folderSize(f: File): Long = if (f.exists()) f.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0L

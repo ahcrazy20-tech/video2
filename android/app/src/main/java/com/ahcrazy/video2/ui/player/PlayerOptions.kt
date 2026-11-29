@@ -155,7 +155,7 @@ private fun PlayerCaptionLine(text: String, size: Int, color: Color, background:
     val shadow = Shadow(Color.Black, Offset(0f, 2f), blurRadius = 6f).takeIf { background != CaptionBackground.SOLID }
     Text(text, Modifier.clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = background.alpha))
         .padding(horizontal = 10.dp, vertical = 3.dp), color = color, fontSize = size.sp, lineHeight = (size + 4).sp,
-        maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, style = TextStyle(shadow = shadow))
+        maxLines = 3, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, style = TextStyle(shadow = shadow))
 }
 
 @Composable

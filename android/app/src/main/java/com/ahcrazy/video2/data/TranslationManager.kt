@@ -432,7 +432,8 @@ class TranslationManager internal constructor(
         val results = CloudSpeed.mapParallel(parts) { i, part ->
             val saved = File(dir, "stt-part-$i.json")
             val cues = if (saved.exists()) CueJson.read(saved) else
-                stt.transcribe(SttClient.order(job.sttProvider) { settings.hasKey(it) }, part.file, job.sourceLang).also { CueJson.write(saved, it) }
+                stt.transcribe(SttClient.order(job.sttProvider) { settings.hasKey(it) }, part.file, job.sourceLang,
+                    checkCancelled = { ensureActive() }).also { CueJson.write(saved, it) }
             finished.incrementAndGet()
             if (isActive) report()
             cues
@@ -446,7 +447,8 @@ class TranslationManager internal constructor(
         }
         if (all.isEmpty()) throw IllegalStateException("التفريغ رجع فاضي — راجع المفتاح أو جرّب فيديو تاني")
         patch(job.id) { it.copy(message = null) }
-        return all
+        // Long utterances become several short cues so each subtitle fits the screen and is translated on its own.
+        return SrtCodec.splitLong(all)
     }
 
     /** Fills in translations; a reply that does not line up is retried in two smaller halves. */

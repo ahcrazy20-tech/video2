@@ -198,13 +198,14 @@ class SttClient(private val settings: AppSettings, private val http: OkHttpClien
     }
 
     /** Walks the providers in [order]; the first one that works wins. Rate limits and errors move to the next. */
-    fun transcribe(order: List<String>, audio: File, langCode: String?, used: (String) -> Unit = {}): List<SubCue> {
+    fun transcribe(order: List<String>, audio: File, langCode: String?, used: (String) -> Unit = {},
+                   checkCancelled: () -> Unit = {}): List<SubCue> {
         var last: Exception? = null
         for (id in order) {
             try {
                 val cues = when (id) {
                     "deepgram" -> transcribeDeepgram(audio, langCode)
-                    "assemblyai" -> transcribeAssembly(audio, langCode)
+                    "assemblyai" -> transcribeAssembly(audio, langCode, checkCancelled)
                     else -> transcribeGroq(audio, langCode)
                 }
                 used(id)
@@ -246,7 +247,7 @@ class SttClient(private val settings: AppSettings, private val http: OkHttpClien
         throw failure ?: IllegalStateException("Deepgram فشل")
     }
 
-    fun transcribeAssembly(audio: File, langCode: String?): List<SubCue> {
+    fun transcribeAssembly(audio: File, langCode: String?, checkCancelled: () -> Unit = {}): List<SubCue> {
         val key = settings.getKey("assemblyai") ?: throw IllegalStateException("مفتاح AssemblyAI غير محفوظ")
         fun call(req: Request): String = http.newCall(req).execute().use { res ->
             val text = res.body?.string().orEmpty()
@@ -280,7 +281,8 @@ class SttClient(private val settings: AppSettings, private val http: OkHttpClien
                     Request.Builder().url("https://api.assemblyai.com/v2/transcript/$id/sentences").header("authorization", key).build())))
                 "error" -> throw IllegalStateException("AssemblyAI: " + t.optString("error").take(200))
             }
-            Thread.sleep(3_000)
+            // Stop polling at once when the user cancels the job.
+            repeat(6) { checkCancelled(); Thread.sleep(500) }
         }
         throw IllegalStateException("AssemblyAI أخد وقت طويل")
     }
