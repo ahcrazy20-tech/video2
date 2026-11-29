@@ -11,9 +11,22 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material3.*
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalClipboardManager
+import com.ahcrazy.video2.data.JobPlan
+import com.ahcrazy.video2.data.WaitReason
+import com.ahcrazy.video2.data.nextOccurrenceOfHour
+import com.ahcrazy.video2.data.queueLinks
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -40,12 +53,48 @@ import com.ahcrazy.video2.ui.theme.V2
 fun DownloadsScreen(ar: Boolean, onOpenSource: (DownloadJob) -> Unit, onOpenLibrary: () -> Unit) {
     val app = (LocalContext.current as android.app.Activity).app()
     val jobs by app.downloads.jobs.collectAsState()
+    val rules by app.downloads.rules.rules.collectAsState()
+    val waiting by app.downloads.rules.waiting.collectAsState()
+    val scope = rememberCoroutineScope()
+    var addOpen by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
+    var report by remember { mutableStateOf<String?>(null) }
+    if (addOpen) AddLinksDialog(ar, onClose = { addOpen = false }) { text, plan ->
+        addOpen = false
+        adding = true
+        scope.launch {
+            val outcome = queueLinks(app, text, app.settings.downloadMaxHeight.first(), plan)
+            adding = false
+            report = buildString {
+                append(if (ar) "اتضاف ${outcome.queued} للطابور" else "${outcome.queued} added to the queue")
+                if (outcome.duplicates > 0) append(if (ar) " · ${outcome.duplicates} كانوا بيتحمّلوا بالفعل" else " · ${outcome.duplicates} already downloading")
+                if (outcome.failed.isNotEmpty()) append(if (ar) " · ${outcome.failed.size} ما اتضافوش (افتحهم من المتصفح)" else " · ${outcome.failed.size} not added (open them in the browser)")
+                if (outcome.serversOff) append(if (ar) "\nفعّل «خوادم التحميل الذكي» من الإعدادات لروابط YouTube." else "\nTurn on smart download servers in Settings for YouTube links.")
+            }
+        }
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Text(if (ar) "التحميلات" else "Downloads", style = MaterialTheme.typography.headlineMedium, color = V2.Text)
             Text(if (ar) "تابع التقدم وكمل التحميلات المتوقفة من هنا." else "Track progress and resume paused downloads here.",
                 color = V2.TextDim)
+        }
+        item {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(if (ar) "قواعد التحميل" else "Download rules", style = MaterialTheme.typography.titleMedium)
+                    RuleSwitch(if (ar) "على الواي فاي بس" else "Wi-Fi only", rules.wifiOnly) { app.downloads.rules.setWifiOnly(it) }
+                    RuleSwitch(if (ar) "وقّف لو البطارية أقل من ٢٠٪ (إلا وهو بيشحن)" else "Wait below 20% battery (unless charging)",
+                        rules.minBatteryPercent > 0) { app.downloads.rules.setMinBattery(if (it) 20 else 0) }
+                    Text(if (ar) "القواعد بتمنع بداية تحميل جديد. اللي شغّال فعلًا بيكمل." else "Rules hold back new downloads. A running transfer keeps going.",
+                        style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+                    Button(onClick = { addOpen = true }, enabled = !adding, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                        Text(if (adding) (if (ar) "بنضيف الروابط…" else "Adding links…") else (if (ar) "إضافة روابط كتير للطابور" else "Add many links to the queue"))
+                    }
+                    report?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = V2.Sky) }
+                }
+            }
         }
         if (jobs.isEmpty()) item {
             GlassCard(Modifier.fillMaxWidth()) {
@@ -66,7 +115,10 @@ fun DownloadsScreen(ar: Boolean, onOpenSource: (DownloadJob) -> Unit, onOpenLibr
         }
         items(jobs, key = { it.id }) { job ->
             val page = httpMediaUrl(job.media.pageUrl ?: job.media.publicPageUrl ?: job.media.requestReferer)?.toString()
-            JobRow(job, ar, cooldown = app.downloads.retryCooldown(job),
+            val plan = app.downloads.rules.planOf(job.id)
+            JobRow(job, ar, cooldown = app.downloads.retryCooldown(job), waitReason = waiting[job.id], plan = plan,
+                onFront = { app.downloads.rules.moveToFront(job.id, jobs) }, onBack = { app.downloads.rules.moveToBack(job.id, jobs) },
+                onStartNow = { app.downloads.rules.clearPlan(job.id) },
                 onPause = { app.downloads.cancel(job.id) }, onResume = { app.downloads.resume(job.id) },
                 onRemove = { app.downloads.remove(job.id) }, onOpenSource = page?.let { { onOpenSource(job) } },
                 onOpenLibrary = onOpenLibrary)
@@ -76,7 +128,8 @@ fun DownloadsScreen(ar: Boolean, onOpenSource: (DownloadJob) -> Unit, onOpenLibr
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun JobRow(job: DownloadJob, ar: Boolean, cooldown: DownloadCooldown?, onPause: () -> Unit, onResume: () -> Unit, onRemove: () -> Unit,
+private fun JobRow(job: DownloadJob, ar: Boolean, cooldown: DownloadCooldown?, waitReason: WaitReason?, plan: JobPlan,
+                   onFront: () -> Unit, onBack: () -> Unit, onStartNow: () -> Unit, onPause: () -> Unit, onResume: () -> Unit, onRemove: () -> Unit,
                    onOpenSource: (() -> Unit)?, onOpenLibrary: () -> Unit) {
     val resolver = ResolverType.forMedia(job.media)
     val video = YouTubeVideo.fromMedia(job.media)
@@ -98,7 +151,7 @@ private fun JobRow(job: DownloadJob, ar: Boolean, cooldown: DownloadCooldown?, o
                 }
                 Column(Modifier.weight(1f)) {
                     Text(job.media.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(stateText(job, ar), style = MaterialTheme.typography.bodySmall, color = tint)
+                    Text(stateText(job, ar, waitReason, plan), style = MaterialTheme.typography.bodySmall, color = tint)
                     (resolver?.label ?: "PeerTube".takeIf { peerTube })?.let {
                         Text((if (ar) "المصدر: " else "Source: ") + it, style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
                     }
@@ -136,6 +189,11 @@ private fun JobRow(job: DownloadJob, ar: Boolean, cooldown: DownloadCooldown?, o
                     color = V2.TextDim, style = MaterialTheme.typography.bodySmall)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (job.state == DownloadState.QUEUED) {
+                    TextButton(onClick = onFront) { Text(if (ar) "قدّمه" else "Move up") }
+                    TextButton(onClick = onBack) { Text(if (ar) "اخّره" else "Move down") }
+                    if (!plan.isDefault) TextButton(onClick = onStartNow) { Text(if (ar) "ابدأ دلوقتي" else "Start now") }
+                }
                 if (job.state.isBusy) TextButton(onClick = onPause) { Text(if (ar) "إيقاف مؤقت" else "Pause") }
                 if (job.canRetry) TextButton(onClick = onResume, enabled = seconds == 0L) {
                     Text(if (job.state == DownloadState.FAILED) (if (ar) "حاول تاني" else "Try again") else (if (ar) "استئناف" else "Resume"))
@@ -153,12 +211,66 @@ private fun JobRow(job: DownloadJob, ar: Boolean, cooldown: DownloadCooldown?, o
     }
 }
 
-private fun stateText(job: DownloadJob, ar: Boolean) = when (job.state) {
-    DownloadState.QUEUED -> if (ar) "في الانتظار" else "Queued"
+private fun stateText(job: DownloadJob, ar: Boolean, reason: WaitReason?, plan: JobPlan) = when (job.state) {
+    DownloadState.QUEUED -> when (reason) {
+        WaitReason.SCHEDULE -> {
+            val at = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(plan.startAtMs))
+            if (ar) "مجدول الساعة $at" else "Scheduled for $at"
+        }
+        WaitReason.CHARGING -> if (ar) "مستني الشاحن" else "Waiting for the charger"
+        WaitReason.WIFI -> if (ar) "مستني الواي فاي" else "Waiting for Wi-Fi"
+        WaitReason.BATTERY -> if (ar) "مستني البطارية تعلى" else "Waiting for the battery"
+        null -> if (ar) "في الانتظار" else "Queued"
+    }
     DownloadState.RUNNING -> if (ar) "جارٍ التحميل" else "Downloading"
     DownloadState.PAUSED -> if (ar) "متوقف مؤقتًا" else "Paused"
     DownloadState.FAILED -> if (job.problem?.needsNewLink == true) (if (ar) "محتاج رابط جديد" else "Needs a new link")
         else (if (ar) "التحميل ما اكتملش" else "Download incomplete")
     DownloadState.COMPLETED -> if (ar) "اتحفظ في المكتبة" else "Saved to Library"
     DownloadState.BLOCKED_DRM -> if (ar) "مصدر محمي بـ DRM" else "DRM protected"
+}
+
+@Composable
+private fun RuleSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { onChange(!checked) }, verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Switch(checked, onChange)
+    }
+}
+
+@Composable
+private fun AddLinksDialog(ar: Boolean, onClose: () -> Unit, onAdd: (String, JobPlan) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    var night by remember { mutableStateOf(false) }
+    var hour by remember { mutableIntStateOf(2) }
+    val clipboard = LocalClipboardManager.current
+    AlertDialog(onDismissRequest = onClose,
+        title = { Text(if (ar) "إضافة روابط للطابور" else "Add links to the queue") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(text, { text = it }, minLines = 4, maxLines = 8, modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text(if (ar) "الصق الروابط، كل رابط في سطر" else "Paste links, one per line") })
+                TextButton(onClick = { clipboard.getText()?.text?.let { text = if (text.isBlank()) it else text + "\n" + it } }) {
+                    Text(if (ar) "الصق من الحافظة" else "Paste from clipboard")
+                }
+                Row(Modifier.fillMaxWidth().clickable { night = !night }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(night, { night = it })
+                    Text(if (ar) "ابدأ بالليل والتليفون بيشحن" else "Start at night, while charging")
+                }
+                if (night) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (ar) "الساعة: $hour:00" else "At: $hour:00", Modifier.weight(1f))
+                    TextButton(onClick = { hour = (hour + 23) % 24 }) { Text("−") }
+                    TextButton(onClick = { hour = (hour + 1) % 24 }) { Text("+") }
+                }
+                Text(if (ar) "روابط YouTube بتحتاج تفعيل «خوادم التحميل الذكي». أي صفحة تانية افتحها من المتصفح."
+                    else "YouTube links need smart download servers turned on. Open other pages in the browser.",
+                    style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = text.isNotBlank(), onClick = {
+                onAdd(text, if (night) JobPlan(nextOccurrenceOfHour(hour, System.currentTimeMillis()), needsCharging = true) else JobPlan())
+            }) { Text(if (ar) "أضف" else "Add") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text(if (ar) "إلغاء" else "Cancel") } })
 }
