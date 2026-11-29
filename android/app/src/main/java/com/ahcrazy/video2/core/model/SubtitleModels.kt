@@ -21,14 +21,14 @@ enum class STTProvider(val id: String, val titleAr: String, val titleEn: String)
     ASSEMBLYAI("assemblyai", "AssemblyAI (الأقوى للطويل)", "AssemblyAI (best for long)"),
     STTAI("sttai", "STT.ai (600 دقيقة مجاناً/شهر)", "STT.ai (600 free min/mo)"),
     SPEECHMATICS("speechmatics", "Speechmatics (480 دقيقة مجاناً/شهر)", "Speechmatics"),
-    DEEPGRAM("deepgram", "Deepgram Nova-3", "Deepgram Nova-3"),
+    DEEPGRAM("deepgram", "Deepgram Nova-3 (دقة عالية، رصيد مجاني)", "Deepgram Nova-3"),
     AZURE("azure", "Azure Speech", "Azure Speech"),
     SILICONFLOW("siliconflow", "SiliconFlow SenseVoice", "SiliconFlow SenseVoice"),
     GEMINI_TRANSCRIBE("gemini", "Gemini Transcribe (85+ لغة)", "Gemini Transcribe"),
     ELEVENLABS_SCRIBE("elevenlabs", "ElevenLabs Scribe (99 لغة)", "ElevenLabs Scribe");
     val keyId: String? get() = if (this == AUTO) null else id
     /** Only these are implemented in the Android app so far. */
-    val supportedOnAndroid: Boolean get() = this == AUTO || this == GROQ
+    val supportedOnAndroid: Boolean get() = this == AUTO || this == GROQ || this == DEEPGRAM || this == ASSEMBLYAI
     companion object { fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO }
 }
 

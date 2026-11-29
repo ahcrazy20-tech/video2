@@ -108,7 +108,8 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                 speech = { testGeminiSpeech(app.cacheDir, GeminiDubApi(loadGeminiDubConfig(app.settings))) })
         }
         ApiKeysScreen(ar, app.settings::hasKey, app.settings::setKey, app.settings::deleteKey,
-            initialProvider = initialKey, geminiChecks = checks) { keysOpen = false; initialKey = null }
+            initialProvider = initialKey, geminiChecks = checks,
+            keyTests = KeyTests(app.settings::getKey)) { keysOpen = false; initialKey = null }
         return
     }
 

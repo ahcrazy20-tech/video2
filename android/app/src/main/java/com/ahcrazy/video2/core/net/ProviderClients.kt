@@ -153,9 +153,137 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
     }
 }
 
-/** Groq Whisper transcription (multipart) — the fast path of STTService. */
+/** Speech-to-text: Groq Whisper, Deepgram Nova-3 and AssemblyAI, tried in order with automatic failover. */
 class SttClient(private val settings: AppSettings, private val http: OkHttpClient = OkHttpClient.Builder()
     .connectTimeout(30, TimeUnit.SECONDS).readTimeout(300, TimeUnit.SECONDS).build()) {
+
+    companion object {
+        val DEEPGRAM_MODELS = listOf("nova-3", "nova-2")
+        val ASSEMBLY_MODELS = listOf("universal-3-5-pro", "universal-2")
+        /** Providers that can transcribe, best first. */
+        val autoOrder = listOf("groq", "deepgram", "assemblyai")
+
+        /** [preferred] first (when it has a key), then the other providers that have a key. */
+        fun order(preferred: String, hasKey: (String) -> Boolean): List<String> {
+            val rest = autoOrder.filter { it != preferred }
+            val all = if (preferred in autoOrder) listOf(preferred) + rest else autoOrder
+            return all.filter(hasKey).ifEmpty { listOf(if (preferred in autoOrder) preferred else "groq") }
+        }
+
+        /** Deepgram utterances → cues (seconds). */
+        fun parseDeepgram(json: JSONObject): List<SubCue> {
+            val results = json.optJSONObject("results") ?: return emptyList()
+            val utt = results.optJSONArray("utterances")
+            if (utt != null && utt.length() > 0) return (0 until utt.length()).map { i ->
+                val u = utt.getJSONObject(i)
+                SubCue(i, u.optDouble("start"), u.optDouble("end"), original = u.optString("transcript").trim())
+            }
+            val alt = results.optJSONArray("channels")?.optJSONObject(0)?.optJSONArray("alternatives")?.optJSONObject(0)
+                ?: return emptyList()
+            val text = alt.optString("transcript").trim()
+            if (text.isEmpty()) return emptyList()
+            val words = alt.optJSONArray("words")
+            val end = words?.optJSONObject((words.length() - 1).coerceAtLeast(0))?.optDouble("end") ?: 0.0
+            return listOf(SubCue(0, 0.0, end, original = text))
+        }
+
+        /** AssemblyAI /sentences reply (milliseconds) → cues (seconds). */
+        fun parseAssemblySentences(json: JSONObject): List<SubCue> {
+            val arr = json.optJSONArray("sentences") ?: return emptyList()
+            return (0 until arr.length()).map { i ->
+                val s = arr.getJSONObject(i)
+                SubCue(i, s.optDouble("start") / 1000.0, s.optDouble("end") / 1000.0, original = s.optString("text").trim())
+            }
+        }
+    }
+
+    /** Walks the providers in [order]; the first one that works wins. Rate limits and errors move to the next. */
+    fun transcribe(order: List<String>, audio: File, langCode: String?, used: (String) -> Unit = {}): List<SubCue> {
+        var last: Exception? = null
+        for (id in order) {
+            try {
+                val cues = when (id) {
+                    "deepgram" -> transcribeDeepgram(audio, langCode)
+                    "assemblyai" -> transcribeAssembly(audio, langCode)
+                    else -> transcribeGroq(audio, langCode)
+                }
+                used(id)
+                return cues
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
+            catch (e: Exception) { last = e }
+        }
+        throw last ?: IllegalStateException("مفيش مزود تفريغ")
+    }
+
+    private fun lang(langCode: String?) = langCode?.takeIf { it.isNotBlank() && it != "auto" }
+
+    fun transcribeDeepgram(audio: File, langCode: String?): List<SubCue> {
+        val key = settings.getKey("deepgram") ?: throw IllegalStateException("مفتاح Deepgram غير محفوظ")
+        var failure: Exception? = null
+        for (model in DEEPGRAM_MODELS) {
+            val l = lang(langCode)
+            val url = "https://api.deepgram.com/v1/listen?model=$model&smart_format=true&utterances=true" +
+                if (l != null) "&language=$l" else "&detect_language=true"
+            val req = Request.Builder().url(url).header("Authorization", "Token $key")
+                .post(audio.asRequestBody("audio/mp4".toMediaType())).build()
+            try {
+                return CloudSpeed.retryRateLimit {
+                    http.newCall(req).execute().use { res ->
+                        val text = res.body?.string().orEmpty()
+                        if (res.code == 429 || res.code == 503) throw RateLimitException("Deepgram HTTP ${res.code}: ${text.take(200)}",
+                            CloudSpeed.retryAfterMs(res.header("Retry-After")))
+                        if (!res.isSuccessful) throw IllegalStateException("Deepgram HTTP ${res.code}: ${text.take(200)}")
+                        parseDeepgram(JSONObject(text))
+                    }
+                }
+            } catch (e: RateLimitException) { throw e }
+            catch (e: IllegalStateException) {
+                failure = e
+                // 401/403 means the key is wrong: the next model would fail the same way.
+                if (e.message?.contains("HTTP 40") == true && e.message?.contains("HTTP 400") != true) throw e
+            }
+        }
+        throw failure ?: IllegalStateException("Deepgram فشل")
+    }
+
+    fun transcribeAssembly(audio: File, langCode: String?): List<SubCue> {
+        val key = settings.getKey("assemblyai") ?: throw IllegalStateException("مفتاح AssemblyAI غير محفوظ")
+        fun call(req: Request): String = http.newCall(req).execute().use { res ->
+            val text = res.body?.string().orEmpty()
+            if (res.code == 429 || res.code == 503) throw RateLimitException("AssemblyAI HTTP ${res.code}: ${text.take(200)}",
+                CloudSpeed.retryAfterMs(res.header("Retry-After")))
+            if (!res.isSuccessful) throw IllegalStateException("AssemblyAI HTTP ${res.code}: ${text.take(200)}")
+            text
+        }
+        val uploadUrl = CloudSpeed.retryRateLimit {
+            JSONObject(call(Request.Builder().url("https://api.assemblyai.com/v2/upload").header("authorization", key)
+                .post(audio.asRequestBody("application/octet-stream".toMediaType())).build())).getString("upload_url")
+        }
+        fun submit(models: List<String>): String {
+            val l = lang(langCode)
+            val body = JSONObject().put("audio_url", uploadUrl).put("speech_models", JSONArray(models))
+                .apply { if (l != null) put("language_code", l) else put("language_detection", true) }
+            return JSONObject(call(Request.Builder().url("https://api.assemblyai.com/v2/transcript").header("authorization", key)
+                .post(body.toString().toRequestBody("application/json".toMediaType())).build())).getString("id")
+        }
+        val id = try { CloudSpeed.retryRateLimit { submit(ASSEMBLY_MODELS) } }
+            catch (e: IllegalStateException) {
+                // A model that does not know the language: retry with the 99-language model only.
+                if (e is RateLimitException || e.message?.contains("HTTP 400") != true) throw e
+                submit(listOf(ASSEMBLY_MODELS.last()))
+            }
+        val deadline = System.currentTimeMillis() + 20 * 60_000L
+        while (System.currentTimeMillis() < deadline) {
+            val t = JSONObject(call(Request.Builder().url("https://api.assemblyai.com/v2/transcript/$id").header("authorization", key).build()))
+            when (t.optString("status")) {
+                "completed" -> return parseAssemblySentences(JSONObject(call(
+                    Request.Builder().url("https://api.assemblyai.com/v2/transcript/$id/sentences").header("authorization", key).build())))
+                "error" -> throw IllegalStateException("AssemblyAI: " + t.optString("error").take(200))
+            }
+            Thread.sleep(3_000)
+        }
+        throw IllegalStateException("AssemblyAI أخد وقت طويل")
+    }
 
     fun transcribeGroq(audio: File, langCode: String?): List<SubCue> =
         CloudSpeed.retryRateLimit { requestGroq(audio, langCode) }
