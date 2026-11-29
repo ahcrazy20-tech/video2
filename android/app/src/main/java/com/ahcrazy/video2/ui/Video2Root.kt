@@ -76,6 +76,7 @@ fun Video2Root() {
     val tabState = rememberSaveableStateHolder()
     var locked by remember { mutableStateOf(app.settings.hasAppPassword()) }
     var playingVideo by remember { mutableStateOf<SavedVideo?>(null) }
+    var startAtSec by remember { mutableStateOf<Double?>(null) }
     var playingStream by remember { mutableStateOf<BrowserStream?>(null) }
     val browserStore = remember(app) { BrowserSessionStore(app) }
     // Own live WebViews above all app tabs. If Android recreates the Activity, restore addresses
@@ -110,7 +111,7 @@ fun Video2Root() {
                 playingVideo != null || playingStream != null -> PlayerScreen(
                     video = playingVideo, streamUrl = playingStream?.media?.url, streamTitle = playingStream?.media?.title, ar = ar,
                     streamKind = playingStream?.media?.kind, streamAuth = playingStream?.auth,
-                    onBack = { playingVideo = null; playingStream = null })
+                    startAtSec = startAtSec, onBack = { playingVideo = null; playingStream = null; startAtSec = null })
                 reviewJob != null -> SubtitleReviewScreen(reviewJob!!, ar) { reviewJob = null }
                 showConvert -> ConversionScreen(ar) { showConvert = false }
                 else -> AppTabs(tab, lang, tabState, onSelect = ::selectTab,
@@ -124,6 +125,7 @@ fun Video2Root() {
                             onOpenDownloads = { selectTab(AppTab.DOWNLOADS) }, recoverFrom = browserRecovery, onConsumeRecovery = { browserRecovery = null })
                         AppTab.LIBRARY -> LibraryScreen(ar,
                             onPlay = { playingVideo = it },
+                            onPlayAt = { video, seconds -> startAtSec = seconds; playingVideo = video },
                             onTranslate = { translatePreselect = it; tab = AppTab.TRANSLATE },
                             onReview = { v ->
                                 app.translations.jobs.value.firstOrNull { it.videoId == v.id }?.let { reviewJob = it }

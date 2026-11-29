@@ -50,7 +50,9 @@ import com.ahcrazy.video2.core.model.LibraryFolder
 import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.core.util.L10n
+import com.ahcrazy.video2.core.util.CueHit
 import com.ahcrazy.video2.core.util.MagicDuration
+import com.ahcrazy.video2.core.util.SubtitleText
 import com.ahcrazy.video2.data.LibraryStore
 import com.ahcrazy.video2.data.backup.LibraryTransfer
 import com.ahcrazy.video2.ui.components.EmptyState
@@ -58,6 +60,8 @@ import com.ahcrazy.video2.ui.player.sharePlayerFile
 import com.ahcrazy.video2.ui.theme.V2
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -67,7 +71,8 @@ import java.util.UUID
 @Composable
 fun LibraryScreen(
     ar: Boolean, onPlay: (SavedVideo) -> Unit, onTranslate: (SavedVideo) -> Unit,
-    onReview: (SavedVideo) -> Unit, onDub: (SavedVideo) -> Unit, onConvert: () -> Unit
+    onReview: (SavedVideo) -> Unit, onDub: (SavedVideo) -> Unit, onConvert: () -> Unit,
+    onPlayAt: (SavedVideo, Double) -> Unit = { video, _ -> onPlay(video) }
 ) {
     val ctx = LocalContext.current
     val app = (ctx as android.app.Activity).app()
@@ -132,6 +137,21 @@ fun LibraryScreen(
     val filtered = remember(videos, folderFilter, audioOnly, term) {
         videos.filter { (folderFilter == null || it.folderId == folderFilter) &&
             (!audioOnly || it.kind.isAudioFile) && (term.isEmpty() || it.title.contains(term, ignoreCase = true)) }
+    }
+    // Search inside the captions of every video, off the UI thread.
+    val captionHits by produceState(emptyList<Pair<SavedVideo, CueHit>>(), videos, folderFilter, audioOnly, term) {
+        value = emptyList()
+        if (term.length < 2) return@produceState
+        delay(300)
+        value = withContext(Dispatchers.IO) {
+            videos.asSequence()
+                .filter { (folderFilter == null || it.folderId == folderFilter) && (!audioOnly || it.kind.isAudioFile) }
+                .flatMap { video ->
+                    ensureActive()
+                    SubtitleText.search(SubtitleText.load(video.subtitleFiles), term, 10).asSequence().map { video to it }
+                }
+                .take(40).toList()
+        }
     }
     val featured = remember(videos, folderFilter, audioOnly, term) {
         if (term.isEmpty() && folderFilter == null && !audioOnly) libraryResumeCandidate(videos) else null
@@ -215,7 +235,7 @@ fun LibraryScreen(
                         else -> if (ar) "فيديوهاتي" else "My videos"
                     }, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = if (featured != null) 23.dp else 4.dp, bottom = 5.dp))
                 }
-                if (filtered.isEmpty()) item("no-match") {
+                if (filtered.isEmpty() && captionHits.isEmpty()) item("no-match") {
                     EmptyState(Icons.Outlined.Search, if (ar) "مفيش ملفات هنا" else "No matching files",
                         if (ar) "جرّب كلمة تانية أو اختار «الكل»." else "Try another search or select All.")
                 }
@@ -227,6 +247,22 @@ fun LibraryScreen(
                         onShare = {
                             if (!sharePlayerFile(ctx, video)) warn(if (ar) "المشاركة مش متاحة للملف ده" else "Couldn't share this file")
                         }, onMove = { id -> editLibrary { library.setFolder(video, id) } })
+                }
+                if (captionHits.isNotEmpty()) {
+                    item("captions-title") {
+                        Text(if (ar) "داخل الترجمة" else "Inside captions", style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.padding(top = 18.dp, bottom = 5.dp))
+                    }
+                    items(captionHits, key = { (video, hit) -> "caption:${video.id}:${hit.cue.index}" }) { (video, hit) ->
+                        Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { focus.clearFocus(); onPlayAt(video, hit.cue.startSec) }
+                            .padding(vertical = 9.dp)) {
+                            Text("▶ ${SubtitleText.stamp(hit.cue.startSec)} · ${video.title}", style = MaterialTheme.typography.labelMedium,
+                                color = V2.Accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(hit.text, style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        HorizontalDivider(color = V2.Divider)
+                    }
                 }
             }
         }

@@ -55,6 +55,7 @@ import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.core.model.SubCue
 import com.ahcrazy.video2.core.util.SrtCodec
+import com.ahcrazy.video2.core.util.SubtitleText
 import com.ahcrazy.video2.ui.theme.V2
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -63,7 +64,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 
-private enum class Panel { TOOLS, SPEED, CAPTIONS, SEARCH, SLEEP }
+private enum class Panel { TOOLS, SPEED, CAPTIONS, SEARCH, ASSISTANT, SLEEP }
 
 private data class Playback(
     val playing: Boolean, val active: Boolean, val buffering: Boolean, val ended: Boolean, val seekable: Boolean,
@@ -79,7 +80,7 @@ private fun rateLabel(rate: Float) = "${rate.toString().removeSuffix(".0")}×"
 @Composable
 fun PlayerScreen(
     video: SavedVideo?, streamUrl: String?, streamTitle: String?, ar: Boolean,
-    streamKind: MediaKind? = null, streamAuth: DownloadAuth? = null, onBack: () -> Unit,
+    streamKind: MediaKind? = null, streamAuth: DownloadAuth? = null, startAtSec: Double? = null, onBack: () -> Unit,
 ) {
     val activity = LocalContext.current as ComponentActivity
     val ctx = activity.applicationContext
@@ -104,7 +105,8 @@ fun PlayerScreen(
                     else -> null
                 }
                 setMediaItem(MediaItem.Builder().setUri(uri).setMimeType(mime).build())
-                if (video != null && video.lastPositionSec > 5) seekTo((video.lastPositionSec * 1_000).toLong())
+                if (video != null && startAtSec != null) seekTo((startAtSec * 1_000).toLong())
+                else if (video != null && video.lastPositionSec > 5) seekTo((video.lastPositionSec * 1_000).toLong())
                 prepare()
                 playWhenReady = true
             }
@@ -130,13 +132,7 @@ fun PlayerScreen(
     val touchExploration = ctx.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true
 
     val cues by produceState(emptyList<SubCue>(), video?.subtitleFiles) {
-        value = withContext(Dispatchers.IO) {
-            fun read(key: String) = video?.subtitleFiles?.get(key)?.let { runCatching { SrtCodec.parse(File(it)) }.getOrNull() }.orEmpty()
-            val original = read("orig")
-            val translation = read("target")
-            if (original.isEmpty()) translation.map { it.copy(original = "", translated = it.original) }
-            else original.mapIndexed { i, cue -> cue.copy(translated = translation.getOrNull(i)?.original ?: cue.translated) }
-        }
+        value = withContext(Dispatchers.IO) { video?.let { SubtitleText.load(it.subtitleFiles) }.orEmpty() }
     }
     val captionModes = remember(cues) {
         val original = cues.any { it.original.isNotBlank() }
@@ -395,6 +391,8 @@ fun PlayerScreen(
                     if (cues.isNotEmpty()) (if (ar) subMode.ar else subMode.en) else (if (ar) "مفيش ترجمة محفوظة للملف ده" else "No saved captions for this file"),
                     cues.isNotEmpty()) { panel = Panel.CAPTIONS },
                 PlayerTool(Icons.Filled.Search, if (ar) "بحث في الترجمة" else "Search captions", enabled = playback.seekable) { panel = Panel.SEARCH }.takeIf { cues.isNotEmpty() },
+                PlayerTool(Icons.Filled.AutoAwesome, if (ar) "المساعد الذكي: ملخص وأسئلة" else "Smart assistant") { panel = Panel.ASSISTANT }
+                    .takeIf { video != null && cues.isNotEmpty() },
                 PlayerTool(Icons.Filled.RecordVoiceOver, if (ar) "الدبلجة" else "Dubbed audio", if (dubOn) on else off) { dubOn = !dubOn; dismiss() }.takeIf { canDub },
                 PlayerTool(Icons.Filled.Repeat, if (ar) "تكرار الفيديو" else "Repeat video", if (loop) on else off) {
                     loop = !loop; player.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF; dismiss()
@@ -428,6 +426,9 @@ fun PlayerScreen(
         }
         Panel.CAPTIONS -> PlayerCaptionsSettings(ar, captionModes, subMode, subSize, { chosenMode = it }, { subSize = it }, dismiss)
         Panel.SEARCH -> PlayerCaptionSearch(ar, cues, dismiss) { cue -> seek((cue.startSec * 1_000).toLong()); dismiss() }
+        Panel.ASSISTANT -> video?.let { saved ->
+            AssistantDialog(saved.id, cues, ar, dismiss) { seconds -> seek((seconds * 1_000).toLong()); dismiss() }
+        }
         null -> Unit
     }
 }

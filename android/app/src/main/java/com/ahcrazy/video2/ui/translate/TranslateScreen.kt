@@ -428,9 +428,9 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
                         color = V2.Gold, fontSize = 12.sp)
                 } else {
                     SectionTitle(if (ar) "المزودون" else "Providers")
-                    PickerRow(if (ar) "التفريغ الصوتي" else "Transcription", stt, STTProvider.entries, { if (ar) it.titleAr else it.titleEn }) { stt = it }
+                    PickerRow(if (ar) "التفريغ الصوتي" else "Transcription", stt, STTProvider.entries.filter { it.supportedOnAndroid }, { if (ar) it.titleAr else it.titleEn }) { stt = it }
                     PickerRow(if (ar) "مراجعة وتدقيق النصوص" else "Proofreading", refiner, RefinerProvider.entries, { if (ar) it.titleAr else it.titleEn }) { refiner = it }
-                    PickerRow(if (ar) "الترجمة النصية" else "Translation", translator, TranslatorProvider.entries, { if (ar) it.titleAr else it.titleEn }) { translator = it }
+                    PickerRow(if (ar) "الترجمة النصية" else "Translation", translator, TranslatorProvider.entries.filter { it.supportedOnAndroid }, { if (ar) it.titleAr else it.titleEn }) { translator = it }
                     Text(if (ar) "الوضع السحابي يرسل الصوت والنصوص للمزودين. المفاتيح في الإعدادات." else
                         "Cloud mode sends audio and text to providers. API keys are in Settings.", fontSize = 11.sp, color = V2.TextDim)
                 }

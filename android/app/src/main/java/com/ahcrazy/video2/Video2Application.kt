@@ -36,6 +36,7 @@ class Video2Application : Application() {
     lateinit var downloads: DownloadManager
     lateinit var translations: TranslationManager
     lateinit var magic: MagicSearchRepository
+    internal val assistant by lazy { com.ahcrazy.video2.data.VideoAssistant(this, settings) }
 
     override fun onCreate() {
         super.onCreate()
