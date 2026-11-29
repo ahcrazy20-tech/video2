@@ -1,5 +1,7 @@
 package com.ahcrazy.video2.data
 
+import com.ahcrazy.video2.BuildConfig
+import com.ahcrazy.video2.core.util.DownloadDiagnostics
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -222,12 +224,15 @@ class DownloadManager internal constructor(private val ctx: Context, private val
             } catch (e: Exception) {
                 if (isActive) {
                     if (e is ProtectedMedia) cleanUnfinished(id)
+                    // Display only: what actually broke, so a generic "network" message can be diagnosed.
+                    val trace = if (e is IOException && e !is MediaDownloadException) runCatching { "\n" + transferTrace(id, e) }
+                        .getOrDefault("") else ""
                     patch(id) { if (it.state != DownloadState.RUNNING) it else if (e is ProtectedMedia)
                         it.copy(state = DownloadState.BLOCKED_DRM, media = it.media.copy(drm = e.drm), errorMessage = e.message)
                     else {
                         val mediaFailure = e as? MediaDownloadException
                         val problem = mediaFailure?.problem ?: if (e is IOException) MediaProblem.NETWORK else MediaProblem.BAD_RESPONSE
-                        val detail = mediaFailure?.message ?: problem.ar
+                        val detail = mediaFailure?.message ?: (problem.ar + trace)
                         it.copy(state = DownloadState.FAILED, errorMessage = detail, problem = problem, httpStatus = mediaFailure?.status,
                             retryAtMs = mediaFailure?.retryAtMs, rateLimitHost = mediaFailure?.sourceHost?.takeIf { mediaFailure.status == 429 })
                     } }
@@ -245,6 +250,13 @@ class DownloadManager internal constructor(private val ctx: Context, private val
             if (removed) scope.launch { cleanUnfinished(id) }
         }
         task.start()
+    }
+
+    private fun transferTrace(id: String, error: Throwable): String {
+        val host = _jobs.value.firstOrNull { it.id == id }?.let { httpMediaUrl(it.media.url)?.host }
+        val parts = workDir(id).walkTopDown().filter { it.isFile && it.extension in setOf("part", "ready") }
+            .take(4).associate { it.name to it.length() }
+        return DownloadDiagnostics.line(error, host, parts, "${BuildConfig.VERSION_NAME} (${BuildConfig.BUILD_REF})")
     }
 
     internal suspend fun probe(media: DetectedMedia, auth: DownloadAuth, preferredHeight: Int? = null, automatic: Boolean = false,

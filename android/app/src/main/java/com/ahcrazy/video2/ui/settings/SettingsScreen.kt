@@ -1,5 +1,6 @@
 package com.ahcrazy.video2.ui.settings
 
+import com.ahcrazy.video2.BuildConfig
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Column
@@ -249,6 +250,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
         GlassCard(Modifier.fillMaxWidth()) {
             Column {
                 StorageLine(if (ar) "التطبيق" else "App", -1, if (ar) "كادر" else "Kadr")
+                StorageLine(if (ar) "الإصدار" else "Version", -1, appVersion)
                 StorageLine("Bundle / Package", -1, "com.ahcrazy.video2")
                 StorageLine(if (ar) "الهدف" else "Target", -1, "Android 8+ · Media3 ExoPlayer · Kotlin/Compose")
                 Text(if (ar) "الاستخراج: HTML5 video/source · fetch/XHR · Performance log · HLS m3u8 · MP4/WebM/DASH" else "Extraction: HTML5 · fetch/XHR · Performance · HLS · DASH", fontSize = 11.sp, color = V2.TextDim, modifier = Modifier.padding(top = 8.dp))
@@ -272,3 +274,6 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
         Text(override ?: L10n.fmtBytes(bytes), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }
+
+/** Version name, build number and source commit, so the installed file can be identified. */
+private val appVersion = "${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE} · ${BuildConfig.BUILD_REF}"

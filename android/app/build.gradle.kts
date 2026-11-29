@@ -28,8 +28,10 @@ android {
         applicationId = "com.ahcrazy.video2"
         minSdk = 26
         targetSdk = 34
-        versionCode = 28
-        versionName = "2.10.0"
+        versionCode = 29
+        versionName = "2.10.1"
+        // The commit this APK was built from, shown in Settings.
+        buildConfigField("String", "BUILD_REF", "\"${System.getenv("GITHUB_SHA")?.take(7) ?: "local"}\"")
         // Keep the same ABI as the existing offline APK. The Moonshine AAR also
         // ships other ABIs, but they don't have the rest of Kadr's local runtimes.
         ndk { abiFilters += "arm64-v8a" }
@@ -55,7 +57,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
