@@ -12,14 +12,25 @@ android {
         applicationId = "com.ahcrazy.video2"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        // CI passes VERSION_CODE (the run number) so every published build is newer than the last one
+        val vc = (System.getenv("VERSION_CODE") ?: "1").toInt()
+        versionCode = vc
+        versionName = "1.0.$vc"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
     }
 
+    // One fixed key for every build, otherwise Android refuses to install an update over the old app.
+    signingConfigs {
+        create("sideload") {
+            storeFile = file("sideload.jks"); storePassword = "video2sideload"
+            keyAlias = "video2"; keyPassword = "video2sideload"
+        }
+    }
     buildTypes {
+        debug { signingConfig = signingConfigs.getByName("sideload") }
         release {
+            signingConfig = signingConfigs.getByName("sideload")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

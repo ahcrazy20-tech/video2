@@ -64,6 +64,11 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
     var refPref by remember { mutableStateOf("auto") }
     var trPref by remember { mutableStateOf("auto") }
     var storageMsg by remember { mutableStateOf<String?>(null) }
+    val updater = remember { com.ahcrazy.video2.data.AppUpdater(ctx) }
+    var upBusy by remember { mutableStateOf(false) }
+    var upMsg by remember { mutableStateOf<String?>(null) }
+    var upInfo by remember { mutableStateOf<com.ahcrazy.video2.data.UpdateInfo?>(null) }
+    var upProgress by remember { mutableStateOf<Float?>(null) }
 
     Column(Modifier.fillMaxSize().background(V2.Bg).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
         Text(if (ar) "الإعدادات" else "Settings", fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 14.dp))
@@ -189,6 +194,45 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                     }) { Text(if (ar) "حذف اليتيم" else "Purge orphans", fontSize = 12.sp, color = V2.Accent) }
                 }
                 storageMsg?.let { Text(it, fontSize = 11.sp, color = V2.Mint, modifier = Modifier.padding(top = 6.dp)) }
+            }
+        }
+
+        SectionTitle("🔄 " + if (ar) "تحديث التطبيق" else "App update")
+        GlassCard(Modifier.fillMaxWidth()) {
+            Column {
+                Text((if (ar) "الإصدار الحالي: " else "Current version: ") + updater.currentVersionName(), fontSize = 13.sp)
+                upMsg?.let { Text(it, fontSize = 12.sp, color = V2.Mint, modifier = Modifier.padding(top = 6.dp)) }
+                upProgress?.let { androidx.compose.material3.LinearProgressIndicator(progress = { it }, Modifier.fillMaxWidth().padding(top = 8.dp), color = V2.Accent) }
+                Row(Modifier.padding(top = 8.dp)) {
+                    OutlinedButton(enabled = !upBusy, onClick = {
+                        upBusy = true; upMsg = if (ar) "بدور على تحديث…" else "Checking…"; upInfo = null
+                        scope.launch {
+                            val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { updater.check() } }
+                            upBusy = false
+                            r.onSuccess { info ->
+                                upInfo = info
+                                upMsg = if (info == null) (if (ar) "أنت على آخر إصدار ✓" else "You're up to date ✓")
+                                        else (if (ar) "فيه تحديث جديد: ${info.versionName}" else "New version: ${info.versionName}")
+                            }.onFailure { upMsg = (if (ar) "تعذر الفحص: " else "Check failed: ") + (it.message ?: "") }
+                        }
+                    }) { Text(if (ar) "افحص التحديثات" else "Check for updates", fontSize = 12.sp) }
+                    upInfo?.let { info ->
+                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        Button(enabled = !upBusy, onClick = {
+                            upBusy = true; upProgress = 0f
+                            scope.launch {
+                                val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    runCatching { updater.download(info) { p -> upProgress = p } }
+                                }
+                                upBusy = false; upProgress = null
+                                r.onSuccess { f ->
+                                    upMsg = if (updater.install(f)) (if (ar) "افتح شاشة التثبيت ووافق" else "Confirm in the installer")
+                                            else (if (ar) "اسمح بالتثبيت من التطبيق ده من الشاشة اللي فتحت، وبعدين دوس تحديث تاني" else "Allow installs from this app, then tap Update again")
+                                }.onFailure { upMsg = it.message }
+                            }
+                        }) { Text(if (ar) "حدّث الآن" else "Update now", fontSize = 12.sp) }
+                    }
+                }
             }
         }
 
