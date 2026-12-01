@@ -180,7 +180,7 @@ class SmartDownloadsTest {
         assertEquals(listOf(hls.url), attempts)
     }
 
-    @Test fun doesNotSearchOtherRegionsAfterTheApiRefusesAccessOrTheSiteRequiresLogin() = runBlocking<Unit> {
+    @Test fun triesTheNextServerAfterAnApiRefusalButNeverAfterASiteLoginRequirement() = runBlocking<Unit> {
         var lookups = 0
         val engine = SmartDownloads(resolve = { _, _, _, _ -> lookups++; throw ResolverFailure(ResolverProblem.ACCESS, 403) },
             check = { c, _ -> c.media }, servers = listOf(fast, slow))
@@ -190,7 +190,18 @@ class SmartDownloadsTest {
         assertEquals(401, result.httpStatus)
         assertEquals(0, lookups)
         assertEquals(403, (engine.find(request, 0, { true }) as SmartResult.Unavailable).httpStatus)
-        assertEquals(1, lookups)
+        assertEquals(2, lookups)
+    }
+
+    @Test fun anHttp500FromTheFirstServerIsRetriedThenTheNextServerTakesOver() = runBlocking<Unit> {
+        val hosts = mutableListOf<String>()
+        val engine = SmartDownloads(servers = listOf(fast, slow), resolve = { host, _, _, _ ->
+            hosts += host.host
+            if (host == fast) throw ResolverFailure(ResolverProblem.NETWORK, 500) else listOf(file("https://slow.example.net/v.mp4"))
+        }, check = { c, _ -> verified(c.media) })
+        val result = engine.find(request, 0, { true }) as SmartResult.Ready
+        assertEquals("https://slow.example.net/v.mp4", result.candidate.media.url)
+        assertEquals(listOf("fast.example.net", "fast.example.net", "slow.example.net"), hosts)
     }
 
     @Test fun stoppingAnInFlightSearchNeverStartsAnAlternative() = runBlocking<Unit> {

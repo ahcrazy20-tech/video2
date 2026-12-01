@@ -7,7 +7,6 @@ import com.ahcrazy.video2.data.DownloadManager
 import com.ahcrazy.video2.data.ExternalResolver
 import com.ahcrazy.video2.data.LibraryStore
 import com.ahcrazy.video2.data.MagicSearchRepository
-import com.ahcrazy.video2.data.ResolverType
 import com.ahcrazy.video2.data.SmartDownloads
 import com.ahcrazy.video2.data.SmartServers
 import com.ahcrazy.video2.data.TranslationManager
@@ -21,7 +20,7 @@ class Video2Application : Application() {
     internal val externalResolver by lazy { ExternalResolver(cooldowns = downloadCooldowns) }
     internal val smartDownloads by lazy {
         SmartDownloads(resolve = { endpoint, video, height, title ->
-                externalResolver.resolve(ResolverType.INVIDIOUS, endpoint, video, height, title, null, includeSeparateTracks = true)
+                externalResolver.resolve(SmartServers.typeOf(endpoint), endpoint, video, height, title, null, includeSeparateTracks = true)
             },
             check = { candidate, height -> downloads.probe(candidate.media, candidate.auth, height, automatic = true) },
             cooldowns = downloadCooldowns, resolvePeerTube = externalResolver::peerTube,
