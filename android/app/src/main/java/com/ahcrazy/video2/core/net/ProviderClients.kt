@@ -28,9 +28,14 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
     .connectTimeout(30, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).build()) {
 
     data class Endpoint(val baseUrl: String, val defaultModel: String)
+    /** Every model of the chain failed for a reason that may pass; [retryAfterMs] comes from Retry-After. */
+    class TransientChatException(message: String, val retryAfterMs: Long?) : IllegalStateException(message)
     companion object {
+        /** Pauses before extra passes over the model chain. */
+        val ROUND_WAITS_MS = longArrayOf(5_000L, 15_000L, 30_000L)
+        fun isQuotaExhausted(text: String) = text.contains("PerDay", true) || text.contains("limit: 0") || text.contains("billing", true)
         val endpoints = mapOf(
-            "gemini" to Endpoint("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash"),
+            "gemini" to Endpoint("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
             "groq" to Endpoint("https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
             "cerebras" to Endpoint("https://api.cerebras.ai/v1", "llama-3.3-70b"),
             "sambanova" to Endpoint("https://api.sambanova.ai/v1", "DeepSeek-V3.2"),
@@ -42,13 +47,36 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
         )
     }
 
+    /**
+     * A temporary failure (429 per-minute limit, 503, 5xx, network blip) must not make the caller drop the
+     * whole batch and fail over to another provider: after every model of the chain was tried, wait with
+     * backoff and walk the chain again a few times. A daily quota (it never recovers by waiting) is not retried.
+     */
     fun chat(providerId: String, apiKey: String, system: String, user: String, model: String? = null,
-             usage: ModelUsage? = null, cooldowns: ModelCooldowns = ModelCooldowns.shared): String {
+             usage: ModelUsage? = null, cooldowns: ModelCooldowns = ModelCooldowns.shared,
+             sleep: (Long) -> Unit = Thread::sleep): String {
+        var round = 0
+        while (true) {
+            try {
+                return chatRound(providerId, apiKey, system, user, model, usage, cooldowns)
+            } catch (e: TransientChatException) {
+                if (round >= ROUND_WAITS_MS.size) throw e
+                val wait = maxOf(ROUND_WAITS_MS[round], e.retryAfterMs ?: 0L).coerceAtMost(45_000L)
+                round++
+                sleep(wait)
+            }
+        }
+    }
+
+    private fun chatRound(providerId: String, apiKey: String, system: String, user: String, model: String?,
+                          usage: ModelUsage?, cooldowns: ModelCooldowns): String {
         val ep = endpoints[providerId] ?: throw IllegalStateException("مزود غير معروف: $providerId")
         // A model the caller chose is the only one tried; otherwise walk the provider's chain.
         val models = if (model != null) listOf(model) else ModelChain.modelsFor(providerId, ep.defaultModel)
         val candidates = cooldowns.available(models.map { "$providerId/$it" }).map { it.removePrefix("$providerId/") }
         var failure = ""
+        var transient = false
+        var retryAfter: Long? = null
         for ((n, name) in candidates.withIndex()) {
             val last = n == candidates.lastIndex
             val body = JSONObject().apply {
@@ -68,6 +96,10 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
                     if (res.isSuccessful) return@use JSONObject(text).getJSONArray("choices").getJSONObject(0)
                         .getJSONObject("message").getString("content")
                     failure = "HTTP ${res.code}: ${text.take(200)}"
+                    if ((res.code == 429 || res.code >= 500) && !isQuotaExhausted(text)) {
+                        transient = true
+                        retryAfter = CloudSpeed.retryAfterMs(res.header("Retry-After"))
+                    }
                     when (ModelChain.classify(res.code)) {
                         FailoverAction.COOL_DOWN_AND_NEXT ->
                             throw RateLimitException(failure, CloudSpeed.retryAfterMs(res.header("Retry-After")))
@@ -83,10 +115,14 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
             } catch (e: RateLimitException) {
                 cooldowns.coolDown("$providerId/$name", e.retryAfterMs)
                 failure = e.message ?: failure
-                if (last) throw e
+                if (last && !transient) throw e
+            } catch (e: java.io.IOException) { // network blip: another model or a later pass may work
+                failure = e.message ?: "network error"
+                transient = true
             }
             usage?.switched()
         }
+        if (transient) throw TransientChatException(failure, retryAfter)
         throw IllegalStateException(failure)
     }
 
