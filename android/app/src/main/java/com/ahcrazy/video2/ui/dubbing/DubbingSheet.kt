@@ -110,6 +110,10 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     var groqWait by remember { mutableIntStateOf(0) }
     var resumed by remember { mutableIntStateOf(0) }
     var analysisRestored by remember { mutableStateOf(false) }
+    var savedSteps by remember { mutableIntStateOf(0) }
+    var overloaded by remember { mutableStateOf<GeminiRoutingEvent.Overloaded?>(null) }
+    var forceReanalyze by remember { mutableStateOf(false) }
+    fun refreshSaved() { savedSteps = DubResume.forVideo(ctx.cacheDir, video.id).analysisSteps() }
     var geminiKeyError by remember { mutableStateOf<String?>(null) }
     var geminiMedia by remember { mutableStateOf<GeminiDubMedia?>(null) }
     var geminiInputError by remember { mutableStateOf<String?>(null) }
@@ -174,6 +178,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             sourceError = subtitles.exceptionOrNull()?.dubMessage(ar)
             androidError = voices.exceptionOrNull()?.dubMessage(ar)
             loading = false
+            refreshSaved()
         }
     }
     suspend fun selection(voice: DubVoice, engine: String?): DubSelection = when (voice.provider) {
@@ -195,6 +200,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             val router = GeminiDubRouter(options.allowModelFallback, update = { event ->
                 withContext(Dispatchers.Main.immediate) {
                     waiting = event as? GeminiRoutingEvent.Waiting
+                    if (event is GeminiRoutingEvent.Overloaded) overloaded = event else if (event is GeminiRoutingEvent.Switched || event is GeminiRoutingEvent.KeySwitched) overloaded = null
                     if (event is GeminiRoutingEvent.Switched) alternates = alternates + (event.task to event.alternate)
                     if (event is GeminiRoutingEvent.KeySwitched) keyNote = event
                 }
@@ -203,7 +209,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             GeminiDubApi(keys.configs.first(), router = router, extraConfigs = keys.configs.drop(1)).also { geminiApi = it }
         }
         val resume = DubResume.forVideo(ctx.cacheDir, video.id)
-        val restored = if (geminiSession == null) restoreGeminiDub(resume, captions, media) else null
+        val restored = if (geminiSession == null && !forceReanalyze) restoreGeminiDub(resume, captions, media) else null
+        forceReanalyze = false
         if (restored != null) { analysisRestored = true; geminiSession = restored }
         val session = geminiSession ?: analyzeGeminiDub(ctx.cacheDir, captions, media, api, options, resume) { stage ->
             withContext(Dispatchers.Main.immediate) { geminiStage = stage }
@@ -269,7 +276,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 playPreview(ctx, sample)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { notice = errorNotice(e) }
-            finally { sample.delete(); preview = DubPreview.IDLE; geminiStage = null; waiting = null }
+            finally { sample.delete(); preview = DubPreview.IDLE; geminiStage = null; waiting = null; overloaded = null; refreshSaved() }
         }
     }
 
@@ -308,7 +315,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 notice = DubNotice(if (ar) "توليد الدبلجة اتوقف." else "Dubbing stopped.")
                 throw e
             } catch (e: Exception) { notice = errorNotice(e) }
-            finally { progress = null; geminiRendering = false; geminiStage = null; waiting = null }
+            finally { progress = null; geminiRendering = false; geminiStage = null; waiting = null; overloaded = null; refreshSaved() }
         }
     }
 
@@ -317,7 +324,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         DubbingPanel(video.title, ar, DubbingPanelState(source, catalog, loading, listOfNotNull(sourceError),
             preview, progress, notice, azureConfigured, androidError,
             GeminiPanelState(geminiConfigured, geminiInputError, geminiSession?.direction, geminiStage, geminiKeyError, alternates, waiting,
-                route, keyNote, usingGroq, groqWait, resumed, analysisRestored, geminiKeyCount, groqReady)),
+                route, keyNote, usingGroq, groqWait, resumed, analysisRestored, geminiKeyCount, groqReady, savedSteps, overloaded)),
             onPreview = { voice ->
                 val engine = catalog?.preferredEngine
                 startPreview { selection(voice, engine) }
@@ -335,7 +342,13 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             onGeminiPreview = { options -> startPreview { geminiSelection(it, options) } },
             onGeminiSave = { options -> startSave(gemini = true) { geminiSelection(it, options) } },
             onGeminiDirection = { direction -> geminiSession = geminiSession?.withDirection(direction); notice = null },
-            onGeminiFallbackChange = ::resetGeminiRouting)
+            onGeminiFallbackChange = ::resetGeminiRouting,
+            onGeminiResume = { options -> startPreview { geminiSelection(it, options) } },
+            onGeminiRetrySkipped = { options ->
+                // Drop the saved result (not the finished scenes) so only the skipped scenes are asked again.
+                forceReanalyze = true; geminiSession = null
+                startPreview { geminiSelection(it, options) }
+            })
         tightCue?.let { choice -> TightCueDialog(ar, choice.line) { choice.answer.complete(it) } }
     }
 }
