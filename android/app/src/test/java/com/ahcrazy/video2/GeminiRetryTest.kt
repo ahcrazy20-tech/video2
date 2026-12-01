@@ -11,7 +11,12 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Video2Application::class)
 class GeminiRetryTest {
     private fun client(models: MutableList<String>, answer: (Int) -> Pair<Int, String>): ChatClient {
         var n = 0
