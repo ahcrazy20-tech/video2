@@ -106,6 +106,7 @@ fun Video2Root() {
 
     Video2Theme(rtl = ar, appearance = Video2Appearance.fromStored(appearance)) {
         Box(Modifier.fillMaxSize().galaxyBackground()) {
+            if (!locked) UpdatePrompt(ar)
             when {
                 locked -> LockScreen(ar, onUnlock = { locked = false })
                 playingVideo != null || playingStream != null -> PlayerScreen(
