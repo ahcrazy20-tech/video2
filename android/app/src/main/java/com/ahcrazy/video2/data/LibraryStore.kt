@@ -137,7 +137,7 @@ class LibraryStore(ctx: Context) {
             it.subtitleTargetLang == source.subtitleTargetLang } ?: return null
         if (!track.isFile) return null
         // A half-built track never replaces a finished dub.
-        if (info.partial && current.dubbedInfo?.partial == false && current.hasDubbedAudio) return null
+        if (info.partial && current.dubbedInfo?.partial != true && current.hasDubbedAudio) return null
         val updated = current.copy(dubbedAudioPath = track.absolutePath, dubbedInfo = info)
         commit(_videos.value.map { if (it.id == current.id) updated else it }, verifyWrite = true)
         return current

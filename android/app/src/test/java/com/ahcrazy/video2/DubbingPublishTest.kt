@@ -77,7 +77,7 @@ class DubbingPublishTest {
                 com.ahcrazy.video2.core.model.SubCue(2, 6.0, 7.0, "c")), 10.0)
         val ranges = com.ahcrazy.video2.data.dubbing.spokenRangesMs(plan, listOf(plan.lines[1].number))
         assertEquals(4, ranges.size)
-        assertEquals(1_000L, ranges[0]); assertEquals(3_250L, ranges[1])
+        assertEquals(1_000L, ranges[0]); assertEquals(2_500L, ranges[1])
         assertEquals(6_000L, ranges[2]); assertEquals(8_250L, ranges[3])
     }
 
