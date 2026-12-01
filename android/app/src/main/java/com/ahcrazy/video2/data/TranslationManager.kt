@@ -88,7 +88,7 @@ class TranslationManager internal constructor(
     private val cloudWorkers = mutableMapOf<String, Job>()
 
     private val choices = ctx.getSharedPreferences("translate-choices", Context.MODE_PRIVATE)
-    private val geminiHealth get() = ctx.getSharedPreferences("gemini-translate-key-health", Context.MODE_PRIVATE)
+    private val geminiHealth = ctx.getSharedPreferences("gemini-translate-key-health", Context.MODE_PRIVATE)
     /** The user's names and terms, used by every cloud translation. */
     var glossaryText: String
         get() = choices.getString("glossary", "").orEmpty()
