@@ -30,7 +30,8 @@ internal object SmartServers {
     val endpoints = primary + fallbackInvidious + fallbackPiped
 
     fun typeOf(server: HttpUrl): ResolverType = if (server in fallbackPiped) ResolverType.PIPED else ResolverType.INVIDIOUS
-    fun isPrimary(server: HttpUrl) = cooldownGroup(server.host) == owner
+    /** Everything except the independent fallback instances shares the primary operator's quota. */
+    fun isPrimary(server: HttpUrl) = server !in fallbackInvidious && server !in fallbackPiped
 
     // Include affiliated media hosts without trusting similarly named domains.
     fun cooldownGroup(host: String): String {
