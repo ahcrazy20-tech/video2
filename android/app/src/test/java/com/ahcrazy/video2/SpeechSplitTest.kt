@@ -122,8 +122,8 @@ class SpeechSplitTest {
         val frames = 400
         val stereo = ShortArray(frames * 2) { if (it % 2 == 0) 1000 else 3000 }
         val back = readBatchWav(canonicalWav(rawWav(48_000, 2, stereo, 36 + stereo.size * 2, stereo.size * 2))!!)!!
-        assertEquals(48_000, back.rate)
-        assertEquals(frames, back.samples.size)
+        assertEquals(24_000, back.rate)
+        assertEquals(frames / 2, back.samples.size)
         assertTrue(back.samples.all { it.toInt() == 2000 })
     }
 

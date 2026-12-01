@@ -420,7 +420,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                         resumed = geminiSession?.resumedLines ?: 0
                     }
                 }
-                withContext(Dispatchers.IO) { log?.recordState(DubRunState.DONE, skipped = report.skipped) }
+                withContext(Dispatchers.IO) { log?.recordState(DubRunState.DONE, skipped = report.skipped + report.unspoken) }
                 notice = DubNotice(report.savedMessage(ar))
             } catch (e: CancellationException) {
                 withContext(NonCancellable + Dispatchers.IO) { log?.recordState(DubRunState.PAUSED) }
@@ -483,6 +483,11 @@ internal fun TightCueDialog(ar: Boolean, line: Int, onDecision: (Boolean) -> Uni
 }
 
 private fun DubRenderReport.savedMessage(ar: Boolean): String {
+    if (unspoken.isNotEmpty()) {
+        val n = unspoken.take(8).joinToString(", ") + if (unspoken.size > 8) "…" else ""
+        return if (ar) "الدبلجة اتحفظت، بس ${unspoken.size} سطر محدّش من المحرّكات قدر ينطقه ($n). اضغط «كمّل» تاني وهيحاول السطور دي بس."
+            else "Dub saved, but no engine could speak ${unspoken.size} lines ($n). Press continue to retry only those."
+    }
     if (skipped.isEmpty()) return if (ar) "الدبلجة اتحفظت. ارجع للمكتبة وشغّل الفيديو." else "Dub saved. Play the video from your library."
     val numbers = skipped.take(8).joinToString(", ") + if (skipped.size > 8) "…" else ""
     return if (ar) "الدبلجة اتحفظت، و${skipped.size} سطر من غير دبلجة بسبب ضيق التوقيت: $numbers."

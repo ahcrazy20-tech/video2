@@ -103,6 +103,25 @@ class DubbingTimelineTest {
         assertEquals(9_000, samples[48_000].toInt())
     }
 
+    @Test fun aLineNoEngineCanSpeakIsReportedAndTheRestOfTheDubStillRenders() = inDirectory { dir ->
+        val cues = (0..4).map { i -> SubCue(i, i * 1.0, i * 1.0 + .5, "line ${i + 1}") }
+        val plan = planDub(cues, 6.0)
+        val out = File(dir, "unspoken.wav")
+        val rendered = mutableListOf<Int>()
+        val report = runBlocking {
+            renderDub(plan, out, File(dir, "scratch.wav"), { line, file ->
+                rendered += line.number
+                if (line.number == 2) throw com.ahcrazy.video2.data.dubbing.SkipDubLine(2, "offline")
+                writePcm16(file, shortArrayOf(8_000))
+                SpeechPcmHint.HEADER
+            })
+        }
+        assertEquals((1..5).toList(), rendered)
+        assertEquals(listOf(2), report.unspoken)
+        assertTrue(report.skipped.isEmpty())
+        assertEquals(8_000, readSpeechWav(out).samples[plan.lines[2].start.toInt()].toInt())
+    }
+
     @Test fun choosingToSkipDoesNotReRenderEarlierCuesAndKeepsLaterSpeech() = inDirectory { dir ->
         val cues = (0..32).map { i -> SubCue(i, i * .2, i * .2 + .10, "line ${i + 1}") }
         val plan = planDub(cues, 8.0)

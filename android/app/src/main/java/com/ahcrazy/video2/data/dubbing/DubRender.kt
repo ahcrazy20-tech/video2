@@ -133,7 +133,7 @@ private fun tryFitSpeech(spoken: ShortArray, frames: Int, check: () -> Unit): Sh
 internal fun fitSpeech(pcm: SpeechPcm, frames: Int, line: Int, check: () -> Unit = {}): ShortArray =
     tryFitSpeech(prepareSpeech(pcm, line, check), frames, check) ?: throw DubFailure(DubIssue.CUE_TOO_LONG, line)
 
-internal data class DubRenderReport(val fittedInGap: Int, val skipped: List<Int>)
+internal data class DubRenderReport(val fittedInGap: Int, val skipped: List<Int>, val unspoken: List<Int> = emptyList())
 
 internal fun checkDubSpace(directory: File, plan: DubPlan) {
     if (directory.usableSpace < plan.frames * 2 + 16L * 1024 * 1024) throw DubFailure(DubIssue.DISK)
@@ -148,6 +148,7 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
     val context = currentCoroutineContext()
     val check: () -> Unit = { context.ensureActive() }
     val skipped = mutableListOf<Int>()
+    val unspoken = mutableListOf<Int>()
     var fittedInGap = 0
     try {
         checkDubSpace(output.absoluteFile.parentFile ?: throw DubFailure(DubIssue.DISK), plan)
@@ -157,7 +158,8 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
             progress(0, plan.lines.size)
             plan.lines.forEachIndexed { i, line ->
                 check()
-                val hint = synthesize(line, scratch)
+                val hint = try { synthesize(line, scratch) }
+                catch (_: SkipDubLine) { unspoken += line.number; progress(i + 1, plan.lines.size); return@forEachIndexed }
                 val pcm = try { readSpeechWav(scratch, hint, check) }
                 catch (e: DubFailure) { throw DubFailure(e.issue, line.number) }
                 val speech = prepareSpeech(pcm, line.number, check)
@@ -181,10 +183,11 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                 reservedEnd = maxOf(reservedEnd, line.end, line.start + (fitted?.size ?: 0))
                 progress(i + 1, plan.lines.size)
             }
-            if (skipped.size == plan.lines.size) throw DubFailure(DubIssue.CUE_TOO_LONG, skipped.firstOrNull())
+            if (unspoken.size == plan.lines.size) throw DubFailure(DubIssue.SYNTHESIS, unspoken.firstOrNull())
+            if (skipped.size + unspoken.size == plan.lines.size) throw DubFailure(DubIssue.CUE_TOO_LONG, skipped.firstOrNull())
             timeline.finish()
         }
-        return DubRenderReport(fittedInGap, skipped.toList())
+        return DubRenderReport(fittedInGap, skipped.toList(), unspoken.toList())
     } finally { scratch.delete() }
 }
 

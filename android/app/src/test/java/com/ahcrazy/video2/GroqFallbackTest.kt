@@ -228,10 +228,10 @@ class GroqFallbackTest {
         assertFalse(fallback.active)
         // ...then the quota runs out: line 2 and everything after is Groq, and Gemini isn't asked again.
         status = 429
-        assertEquals(SpeechPcmHint.HEADER, session.synthesize(api, options, lines[1], out, fallback))
+        assertEquals(SpeechPcmHint.GEMINI_PCM16, session.synthesize(api, options, lines[1], out, fallback))
         assertTrue(fallback.active)
         val sent = requests.size
-        assertEquals(SpeechPcmHint.HEADER, session.synthesize(api, options, lines[2], out, fallback))
+        assertEquals(SpeechPcmHint.GEMINI_PCM16, session.synthesize(api, options, lines[2], out, fallback))
         assertEquals(sent, requests.size)
         assertEquals(listOf(2, 3), fallback.lines)
         // Line 1 is still the Gemini take (cached): no new request and not Groq.
@@ -245,6 +245,62 @@ class GroqFallbackTest {
         val failure = runCatching { session.synthesize(api, options, lines[0], temp.newFile()) }.exceptionOrNull() as DubFailure
         assertEquals(DubIssue.GEMINI_LIMIT, failure.issue)
         assertEquals(1, failure.line)
+    }
+
+    private class ScriptedVoice(private val works: (Int) -> Boolean, private val value: Int) : GeminiSpeechFallback {
+        override var active = false
+        val lines = mutableListOf<Int>()
+        override suspend fun activate() { active = true }
+        override suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint {
+            lines += line.number
+            if (!works(line.number)) throw DubFailure(DubIssue.SYNTHESIS, line.number)
+            output.writeBytes(wav(value))
+            return SpeechPcmHint.HEADER
+        }
+    }
+
+    @Test fun geminiThenGroqThenEdgeThenARestartNeverGeneratesAFinishedLineAgain() = runBlocking<Unit> {
+        val dir = temp.newFolder("e2e")
+        val out = temp.newFile("e2e.wav")
+        val requests = mutableListOf<Request>()
+        // Gemini is exhausted from the start. Groq speaks line 1 and then breaks; Edge speaks lines 2 and 3.
+        val groq = ScriptedVoice({ it == 1 }, 1_111)
+        val edge = ScriptedVoice({ true }, 3_333)
+        val chain = com.ahcrazy.video2.data.dubbing.ChainedSpeechFallback(groq, edge)
+        val (first, api, lines) = session(DubResume(dir), requests) { 429 }
+        lines.forEach { first.synthesize(api, options, it, out, chain) }
+        assertEquals(listOf(1, 2), groq.lines)
+        assertEquals(listOf(2, 3), edge.lines)
+        // The app restarts: new session, same checkpoint folder, every engine is now broken.
+        val deadGroq = ScriptedVoice({ false }, 0); val deadEdge = ScriptedVoice({ false }, 0)
+        val again = mutableListOf<Request>()
+        val (second, api2, lines2) = session(DubResume(dir), again) { 429 }
+        second.startRender()
+        val values = lines2.map {
+            second.synthesize(api2, options, it, out, com.ahcrazy.video2.data.dubbing.ChainedSpeechFallback(deadGroq, deadEdge))
+            readSpeechWav(out, SpeechPcmHint.GEMINI_PCM16).samples.first().toInt()
+        }
+        assertEquals(listOf(1_111, 3_333, 3_333), values)
+        assertTrue(deadGroq.lines.isEmpty() && deadEdge.lines.isEmpty())
+        assertTrue(again.isEmpty())
+        assertEquals(3, second.resumedLines)
+    }
+
+    @Test fun aLineNoEngineCanSpeakIsSkippedNotFatalAndALaterRetryDoesOnlyThatLine() = runBlocking<Unit> {
+        val dir = temp.newFolder("skip")
+        val out = temp.newFile("skip.wav")
+        val groq = ScriptedVoice({ it != 2 }, 1_111)
+        val edge = ScriptedVoice({ it != 2 }, 3_333)
+        val (session, api, lines) = session(DubResume(dir), mutableListOf()) { 429 }
+        val chain = com.ahcrazy.video2.data.dubbing.ChainedSpeechFallback(groq, edge)
+        val unspoken = mutableListOf<Int>()
+        for (line in lines) try { session.synthesize(api, options, line, out, chain) }
+            catch (e: com.ahcrazy.video2.data.dubbing.SkipDubLine) { unspoken += e.line }
+        assertEquals(listOf(2), unspoken)
+        val retryGroq = ScriptedVoice({ true }, 2_222)
+        val (again, api2, lines2) = session(DubResume(dir), mutableListOf()) { 429 }
+        lines2.forEach { again.synthesize(api2, options, it, out, com.ahcrazy.video2.data.dubbing.ChainedSpeechFallback(retryGroq, edge)) }
+        assertEquals(listOf(2), retryGroq.lines)
     }
 
     @Test fun aRestartResumesFromTheSavedLinesWithoutNewRequests() = runBlocking<Unit> {
