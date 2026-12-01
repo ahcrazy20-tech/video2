@@ -121,12 +121,46 @@ class ParallelDubbingTest {
         triedOn.values.forEach { assertEquals(b, it.last()) }
     }
 
-    @Test fun anAlreadyParkedLaneIsNotUsedAfterARestart() = runBlocking<Unit> {
+    @Test fun aLaneParkedByAnEarlierRunIsProbedAndComesBackWhenItWorks() = runBlocking<Unit> {
         val clock = Clock()
         val a = TtsLane(0, flash); val b = TtsLane(1, flash)
         val used = mutableSetOf<TtsLane>()
         scheduler(clock, listOf(a, b), already = setOf(a)).run(jobs(4), { _, lane -> used += lane; ok }, { _, _ -> })
-        assertEquals(setOf(b), used)
+        assertEquals(setOf(a, b), used) // the saved stop was a hint: the lane proved itself with a real request
+    }
+
+    @Test fun aLaneParkedByAnEarlierRunThatIsReallyExhaustedStaysStoppedAfterOneProbe() = runBlocking<Unit> {
+        val clock = Clock()
+        val a = TtsLane(0, flash); val b = TtsLane(1, flash)
+        val aCalls = mutableListOf<Int>()
+        val outcome = scheduler(clock, listOf(a, b), already = setOf(a)).run(jobs(4), { j, lane ->
+            if (lane == a) { aCalls += j.number; throw limit(flash, GeminiQuotaKind.DAILY) }
+            ok
+        }, { _, _ -> })
+        assertEquals((1..4).toSet(), outcome.done)
+        assertEquals(1, aCalls.size)
+    }
+
+    @Test fun theLaneRemembersWhyItStoppedSoTheScreenCanSayRpmFromDailyFromNoFreeQuota() = runBlocking<Unit> {
+        val clock = Clock()
+        val a = TtsLane(0, flash); val b = TtsLane(1, flash)
+        val last = mutableListOf<TtsProgress>()
+        scheduler(clock, listOf(a, b)).run(jobs(4), { _, lane ->
+            if (lane == a) throw GeminiHttpFailure(DubIssue.GEMINI_LIMIT, null, flash, 429,
+                GeminiQuota(GeminiQuotaKind.ZERO, false, null, null, "GenerateRequestsPerDayPerProjectPerModel-FreeTier", 0))
+            ok
+        }, { _, _ -> }, { last += it })
+        val error = last.last().lanes.first { it.lane == a }.error!!
+        assertEquals(com.ahcrazy.video2.data.dubbing.LaneError.Kind.ZERO, error.kind)
+        assertEquals("GenerateRequestsPerDayPerProjectPerModel-FreeTier", error.quotaId)
+        assertEquals(0L, error.quotaValue)
+    }
+
+    @Test fun aRequestThatNeverAnswersIsMovedToAnotherLaneInsteadOfHangingTheRun() = runBlocking<Unit> {
+        val a = TtsLane(0, flash); val b = TtsLane(1, flash)
+        val outcome = TtsScheduler(listOf(a, b), TtsSettings(mixModels = true), paceMs = 10, synthTimeoutMs = 150)
+            .run(jobs(4), { _, lane -> if (lane == a) delay(60_000) else delay(5); ok }, { _, _ -> })
+        assertEquals((1..4).toSet(), outcome.done)
     }
 
     @Test fun oneModelPerSpeakerKeepsEachSpeakersLinesOnOneModel() = runBlocking<Unit> {
