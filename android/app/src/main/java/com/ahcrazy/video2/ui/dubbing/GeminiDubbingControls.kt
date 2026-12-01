@@ -130,7 +130,8 @@ private fun GeminiToggle(id: String, title: String, checked: Boolean, enabled: B
 internal fun GeminiStage.label(ar: Boolean) = when (step) {
     GeminiStep.EXTRACT_AUDIO -> if (ar) "بنجهّز الصوت الأصلي على الجهاز…" else "Preparing original audio on your device…"
     GeminiStep.ASSIGN_SPEAKERS -> if (ar) "تمييز المتحدثين · جزء $part من $total" else "Identifying speakers · part $part of $total"
-    GeminiStep.DIRECT_SCENES -> if (ar) "تحليل النبرة وردود الفعل · مشهد $part من $total" else "Analyzing delivery · scene $part of $total"
+    GeminiStep.DIRECT_SCENES -> (if (ar) "تحليل النبرة وردود الفعل · مشهد $part من $total" else "Analyzing delivery · scene $part of $total") +
+        (if (skipped > 0) (if (ar) " (اتخطّينا $skipped)" else " ($skipped skipped)") else "")
 }
 
 internal val GeminiStage.task: GeminiTask? get() = when (step) {
