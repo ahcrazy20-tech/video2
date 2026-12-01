@@ -32,25 +32,25 @@ class GeminiRetryTest {
     }
     private val ok = """{"choices":[{"message":{"content":"1. hi"}}]}"""
 
-    @Test fun geminiChainIsFlashThenLiteThen20() {
-        assertEquals(listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"), ModelChain.modelsFor("gemini", "x"))
+    @Test fun geminiChainTriesEveryGeminiModel() {
+        assertEquals(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"), ModelChain.modelsFor("gemini", "x"))
     }
 
     @Test fun temporaryErrorsWalkTheChainInsteadOfFailingTheBatch() {
         val used = mutableListOf<String>()
         val c = client(used) { n -> if (n < 2) 503 to "overloaded" else 200 to ok }
         assertEquals("1. hi", c.chat("gemini", "k", "s", "u", cooldowns = ModelCooldowns(), sleep = {}))
-        assertEquals(listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"), used)
+        assertEquals(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"), used)
     }
 
     @Test fun anExtraPassAfterTheWholeChainWasBusyStillSucceeds() {
         val used = mutableListOf<String>()
         var slept = 0
         // 500 is switched at once on every model, so the whole chain fails and only the backoff pass can recover.
-        val c = client(used) { n -> if (n < 3) 500 to "boom" else 200 to ok }
+        val c = client(used) { n -> if (n < 5) 500 to "boom" else 200 to ok }
         assertEquals("1. hi", c.chat("gemini", "k", "s", "u", cooldowns = ModelCooldowns(), sleep = { slept++ }))
         assertEquals(1, slept)
-        assertEquals(4, used.size)
+        assertEquals(6, used.size)
     }
 
     @Test fun dailyQuotaIsNotRetriedWithPauses() {

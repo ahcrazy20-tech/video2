@@ -93,6 +93,11 @@ class GeminiTranslateRouterTest {
         assertEquals("ok", r.run("s", "u").text)
     }
 
+    @Test fun aModelThatRefusesTheRequestIsSkippedInsteadOfEndingGemini() {
+        val r = router(1) { _, model -> if (model == "big") GeminiAttempt.Error(400, "bad request") else GeminiAttempt.Text(model) }
+        assertEquals("lite", r.run("s", "u").text)
+    }
+
     @Test fun theLiteModelTakesOverWhenTheBigOneIsOutOfDailyQuota() {
         val r = router(1) { _, model -> if (model == "big") perDay else GeminiAttempt.Text(model) }
         assertEquals("lite", r.run("s", "u").text)

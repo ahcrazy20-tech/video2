@@ -34,6 +34,7 @@ private const val BAD_KEY_PARK_MS = 60 * 60_000L
 private const val MARGIN_MS = 500L
 internal const val GEMINI_TRANSLATE_PACE_MS = 6_500L
 private const val MAX_TRANSIENT = 14
+private const val OTHER_REFUSAL_REST_MS = 10 * 60_000L
 
 /**
  * Blocking router for subtitle translation, shared by the parallel batch workers. It reuses the dubbing [GeminiKeyPool]:
@@ -143,7 +144,13 @@ class GeminiTranslateRouter internal constructor(
                     busyLanes += lane
                     Outcome.TRANSIENT
                 }
-                else -> throw IllegalStateException("Gemini HTTP ${r.status}: ${r.body.take(200)}")
+                // Any other refusal (400/413/422...) is this key+model only: rest it for a while and try the next one.
+                // Groq is used only after every key and model has been tried, never because one model said no.
+                else -> {
+                    cooling[lane] = now + OTHER_REFUSAL_REST_MS
+                    if (n >= 3) pool.parkLane(pick.key, pick.model, now + OTHER_REFUSAL_REST_MS)
+                    Outcome.COOLED
+                }
             }
         }
     }
