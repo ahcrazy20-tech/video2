@@ -41,7 +41,7 @@ internal data class GeminiAttribution(val matches: Map<Int, GeminiMatch>, val sp
 internal data class GeminiCharacter(val id: Int, val register: GeminiRegister, val preset: GeminiPreset,
                                    val overridden: Boolean = false, val unlinked: Boolean = false)
 internal data class GeminiDirection(val cast: List<GeminiCharacter>, val matches: Map<Int, GeminiMatch>,
-                                    val performance: Map<Int, GeminiPerformance>) {
+                                    val performance: Map<Int, GeminiPerformance>, val skippedScenes: Int = 0) {
     val uncertainCount: Int get() = matches.count { it.value.uncertain }
     val estimatedCount: Int get() = matches.count { it.value.estimated }
 

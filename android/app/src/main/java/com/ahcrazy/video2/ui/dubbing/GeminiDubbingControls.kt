@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -49,7 +50,8 @@ internal data class GeminiPanelState(val configured: Boolean = false, val inputE
                                     val route: GeminiRouteInfo? = null, val keyNote: GeminiRoutingEvent.KeySwitched? = null,
                                     val usingGroq: Boolean = false, val groqWaitSeconds: Int = 0,
                                     val resumed: Int = 0, val analysisRestored: Boolean = false,
-                                    val keyCount: Int = 0, val groqReady: Boolean = false)
+                                    val keyCount: Int = 0, val groqReady: Boolean = false,
+                                    val savedSteps: Int = 0, val overloaded: GeminiRoutingEvent.Overloaded? = null)
 
 /** Which key and model the current request really uses (index is 0-based). */
 internal data class GeminiRouteInfo(val task: GeminiTask, val model: GeminiDubModel, val keyIndex: Int, val keyCount: Int)
@@ -57,7 +59,8 @@ internal data class GeminiRouteInfo(val task: GeminiTask, val model: GeminiDubMo
 @Composable
 internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: DubPlan?, loading: Boolean, busy: Boolean,
                                     options: GeminiOptions, onOptions: (GeminiOptions) -> Unit,
-                                    onDirection: (GeminiDirection) -> Unit, onSettings: (() -> Unit)?) {
+                                    onDirection: (GeminiDirection) -> Unit, onSettings: (() -> Unit)?,
+                                    onResume: () -> Unit = {}, onRetrySkipped: () -> Unit = {}) {
     var review by remember { mutableStateOf(false) }
     Text(if (ar) "كادر بيختار صوت ثابت لكل متحدث وبيحاكي طريقة كلامه وضحكه أو تنهيدته لما تكون واضحة. دي أصوات جاهزة، مش استنساخ."
         else "Kadr casts a consistent stock voice per speaker and follows audible delivery and reactions. It doesn't clone voices.",
@@ -106,6 +109,17 @@ internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: D
         }
         GeminiToggle("modelFallback", if (ar) "جرّب بدائل Gemini عند بلوغ الحد" else "Try alternate Gemini models at the limit",
             options.allowModelFallback, enabled) { onOptions(options.copy(allowModelFallback = it)) }
+        Text(if (ar) "لو سيرفر Gemini زحمة (خطأ 503) بنعيد المحاولة ونجرّب موديل ومفتاح تاني تلقائي في تحليل النبرة والصوت، حتى لو الخيار ده مقفول."
+            else "If Gemini is overloaded (error 503), tone analysis and speech automatically retry and try another model and key, even with this option off.",
+            style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+        if (state.direction == null && state.savedSteps > 0 && !busy) {
+            Text(if (ar) "فيه ${state.savedSteps} خطوة تحليل محفوظة من المحاولة اللي فاتت. الاستكمال هيكمّل من حيث وقف من غير ما يبدأ من الأول."
+                else "${state.savedSteps} analysis steps are saved from the last attempt. Resuming continues where it stopped instead of starting over.",
+                style = MaterialTheme.typography.bodySmall, color = V2.Mint)
+            Button(onClick = onResume, enabled = enabled, modifier = Modifier.fillMaxWidth().testTag("dubbing.gemini.resume")) {
+                Text(if (ar) "استكمل التحليل من حيث وقف" else "Resume analysis")
+            }
+        }
         if (options.allowModelFallback) Text(if (ar) "Flash-Lite للتحليل وFlash-Lite TTS للصوت. لو Transcribe وقف، تحديد المتحدثين يبقى تقديري. البدائل مدرجة في Free Tier، لكن الاستخدام على نفس مشروع مفتاحك وحصته وفوترته."
             else "Flash-Lite for analysis and Flash-Lite TTS for speech. Speaker assignments are estimated if Transcribe stops. Alternatives are listed on the Free Tier but use the same project's quotas and billing.",
             style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
@@ -114,6 +128,14 @@ internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: D
             Text(if (ar) "اتوزّعت أصوات جاهزة على $roles مجموعة كلام، من غير تحديد هوية الأشخاص."
                 else "Assigned stock voices to $roles speech groups, without identifying anyone.",
                 style = MaterialTheme.typography.bodySmall, color = V2.Mint)
+            if (direction.skippedScenes > 0) {
+                Text(if (ar) "${direction.skippedScenes} مشهد ما اتحلّلش (النبرة هتبقى عادية فيه). تقدر تعيد محاولة المشاهد دي بس من غير ما تبدأ من الأول."
+                    else "${direction.skippedScenes} scenes could not be analysed (neutral delivery there). You can retry just those scenes without starting over.",
+                    style = MaterialTheme.typography.bodySmall, color = V2.Gold, modifier = Modifier.testTag("dubbing.gemini.skippedNote"))
+                OutlinedButton(onClick = onRetrySkipped, enabled = enabled, modifier = Modifier.fillMaxWidth().testTag("dubbing.gemini.retrySkipped")) {
+                    Text(if (ar) "أعد محاولة المشاهد المتخطاة (${direction.skippedScenes})" else "Retry skipped scenes (${direction.skippedScenes})")
+                }
+            }
             if (direction.uncertainCount > 0) Text(if (ar) "${direction.uncertainCount} سطر تحديد متحدثه مش واضح. تقدر تراجعه."
                 else "${direction.uncertainCount} cues have uncertain speaker assignments. You can review them.",
                 style = MaterialTheme.typography.bodySmall, color = V2.Gold)
@@ -148,12 +170,13 @@ internal fun GeminiStage.label(ar: Boolean) = when (step) {
     GeminiStep.ASSIGN_SPEAKERS -> if (ar) "تمييز المتحدثين · جزء $part من $total" else "Identifying speakers · part $part of $total"
     GeminiStep.DIRECT_SCENES -> (if (ar) "تحليل النبرة وردود الفعل · مشهد $part من $total" else "Analyzing delivery · scene $part of $total") +
         (if (skipped > 0) (if (ar) " (اتخطّينا $skipped)" else " ($skipped skipped)") else "")
+    GeminiStep.RETRY_SKIPPED -> if (ar) "إعادة محاولة المشاهد المتخطاة · $part من $total" else "Retrying skipped scenes · $part of $total"
 }
 
 internal val GeminiStage.task: GeminiTask? get() = when (step) {
     GeminiStep.EXTRACT_AUDIO -> null
     GeminiStep.ASSIGN_SPEAKERS -> GeminiTask.SPEAKERS
-    GeminiStep.DIRECT_SCENES -> GeminiTask.SCENE
+    GeminiStep.DIRECT_SCENES, GeminiStep.RETRY_SKIPPED -> GeminiTask.SCENE
 }
 
 internal fun GeminiTask.label(ar: Boolean) = when (this) {
