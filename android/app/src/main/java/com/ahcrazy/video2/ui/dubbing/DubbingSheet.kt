@@ -74,6 +74,9 @@ import com.ahcrazy.video2.data.dubbing.TtsSettings
 import com.ahcrazy.video2.data.dubbing.buildTtsLanes
 import com.ahcrazy.video2.data.dubbing.geminiKeyInfos
 import com.ahcrazy.video2.data.dubbing.GroqDubEngine
+import com.ahcrazy.video2.data.dubbing.ChainedSpeechFallback
+import com.ahcrazy.video2.data.dubbing.EdgeSpeechFallback
+import com.ahcrazy.video2.data.dubbing.EdgeTtsEngine
 import com.ahcrazy.video2.data.dubbing.GroqSpeechFallback
 import com.ahcrazy.video2.data.dubbing.loadGeminiDubKeys
 import com.ahcrazy.video2.data.dubbing.loadGroqDubConfig
@@ -286,11 +289,15 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             session.recordPlan(options)
             resume.recordState(DubRunState.RUNNING)
         }
-        val fallback = loadGroqDubConfig(app.settings)?.let { groq ->
+        val groqFallback = loadGroqDubConfig(app.settings)?.let { groq ->
             GroqSpeechFallback(GroqDubEngine(groq, waiting = { seconds -> withContext(Dispatchers.Main.immediate) { groqWait = seconds } })) {
                 withContext(Dispatchers.Main.immediate) { usingGroq = true }
             }
         }
+        // Groq Orpheus first (if set up), then Edge neural voices (no key, unofficial) so a dub never stops for lack of a voice.
+        val fallback = ChainedSpeechFallback(groqFallback, EdgeSpeechFallback(EdgeTtsEngine(ctx.cacheDir)) {
+            withContext(Dispatchers.Main.immediate) { usingGroq = true }
+        })
         return DubSelection.Gemini(session, api, options, fallback)
     }
     DisposableEffect(activity) {

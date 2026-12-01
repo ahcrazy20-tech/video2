@@ -16,7 +16,10 @@ import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
 import com.ahcrazy.video2.core.dubbing.directGeminiCast
 import com.ahcrazy.video2.core.dubbing.geminiScenes
 import com.ahcrazy.video2.core.dubbing.geminiSpeakerParts
+import com.ahcrazy.video2.core.dubbing.pcmToWav
+import com.ahcrazy.video2.core.dubbing.readBatchWav
 import com.ahcrazy.video2.core.dubbing.readSpeechWav
+import com.ahcrazy.video2.core.dubbing.splitBatchPcm
 import com.ahcrazy.video2.core.dubbing.take
 import com.ahcrazy.video2.core.dubbing.validateGeminiPlan
 import com.ahcrazy.video2.core.model.MediaKind
@@ -166,11 +169,23 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
             if (!seen.add(take) || cache[take] != null || store.takeOrNull(take) != null) null else TtsJob(line.number, take)
         }
         if (jobs.isEmpty()) return null
-        return scheduler.run(jobs, synth = { job, lane -> api.synthesizeOn(job.take, job.number, lane.key, lane.model) { checkSource(source) } },
+        return scheduler.run(batchJobs(jobs, plan(options, preview = false).lines.map { it.number }),
+            synth = { job, lane -> api.synthesizeOn(job.take, job.number, lane.key, lane.model) { checkSource(source) } },
             onDone = { job, wav ->
                 currentCoroutineContext().ensureActive()
-                synchronized(storeLock) { store.save(job.take, wav); cache.put(job.take, wav) }
+                if (job.isBatch) splitBatch(job, wav, store)
+                else synchronized(storeLock) { store.save(job.take, wav); cache.put(job.take, wav) }
             }, onProgress = onProgress)
+    }
+
+    /** Cuts a spoken batch into its lines and saves each one as if it had been asked for alone. Throws [BatchSplitFailure] when unsure. */
+    private fun splitBatch(job: TtsJob, wav: ByteArray, store: DubResume) {
+        val pcm = readBatchWav(wav) ?: throw BatchSplitFailure(job.members)
+        val parts = splitBatchPcm(pcm.samples, pcm.rate, job.members.map { batchWeight(it.take.text) })
+            ?: throw BatchSplitFailure(job.members)
+        if (pcm.rate != DUB_SAMPLE_RATE || parts.size != job.members.size) throw BatchSplitFailure(job.members)
+        val wavs = parts.map { pcmToWav(pcm.rate, it) }
+        synchronized(storeLock) { job.members.forEachIndexed { i, m -> store.save(m.take, wavs[i]); cache.put(m.take, wavs[i]) } }
     }
 
     suspend fun synthesize(api: GeminiDubApi, options: GeminiOptions, line: DubLine, output: File,
@@ -313,4 +328,43 @@ internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubA
     // Nothing at all could be analysed (offline, bad key...): surface the real error instead of silently dubbing flat.
     if (scenes.isNotEmpty() && failed.size == scenes.size) throw lastSkip!!
     return directGeminiCast(attribution, votes, cues).copy(skippedScenes = failed.size)
+}
+
+private const val BATCH_MAX_LINES = 4
+private const val BATCH_MAX_CHARS = 420
+
+internal fun batchWeight(text: String) = text.count { !it.isWhitespace() }.coerceAtLeast(1)
+
+private val sentenceEnd = charArrayOf('.', '!', '?', '؟', '…', '。', ':', '؛', ';')
+
+/**
+ * Groups neighbouring lines that share one speaker, voice, language and delivery into batches of up to [BATCH_MAX_LINES]
+ * so each batch costs one request instead of one per line. [order] is the plan's line order: lines only batch when they
+ * follow each other there (a line of someone else in between ends the batch). One line stays a normal single job.
+ */
+internal fun batchJobs(jobs: List<TtsJob>, order: List<Int>): List<TtsJob> {
+    val position = order.withIndex().associate { it.value to it.index }
+    val sorted = jobs.sortedBy { position[it.number] ?: Int.MAX_VALUE }
+    val out = mutableListOf<TtsJob>()
+    var group = mutableListOf<TtsJob>()
+    var chars = 0
+    fun flush() {
+        if (group.size >= 2) {
+            val text = group.joinToString("\n\n") { j -> j.take.text.trim().let { t -> if (t.lastOrNull()?.let { c -> c in sentenceEnd } == true) t else "$t." } }
+            val first = group.first().take
+            out += TtsJob(group.first().number, GeminiTake(first.voice, text, first.style, first.language), group.toList())
+        } else out += group
+        group = mutableListOf(); chars = 0
+    }
+    for (job in sorted) {
+        val last = group.lastOrNull()
+        val joins = last != null && position[job.number] != null && position[last.number] != null &&
+            position[job.number] == position[last.number]!! + 1 &&
+            job.take.voice == last.take.voice && job.take.language == last.take.language && job.take.style == last.take.style &&
+            group.size < BATCH_MAX_LINES && chars + job.take.text.length <= BATCH_MAX_CHARS
+        if (!joins) flush()
+        group += job; chars += job.take.text.length
+    }
+    flush()
+    return out
 }

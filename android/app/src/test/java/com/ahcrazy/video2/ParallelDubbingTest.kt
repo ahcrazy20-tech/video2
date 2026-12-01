@@ -4,6 +4,7 @@ import com.ahcrazy.video2.core.dubbing.DubFailure
 import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.dubbing.GeminiTake
 import com.ahcrazy.video2.core.net.KeyTester
+import com.ahcrazy.video2.data.dubbing.BatchSplitFailure
 import com.ahcrazy.video2.data.dubbing.GeminiDubModel
 import com.ahcrazy.video2.data.dubbing.GeminiHttpFailure
 import com.ahcrazy.video2.data.dubbing.GeminiQuota
@@ -154,6 +155,40 @@ class ParallelDubbingTest {
         assertEquals(com.ahcrazy.video2.data.dubbing.LaneError.Kind.ZERO, error.kind)
         assertEquals("GenerateRequestsPerDayPerProjectPerModel-FreeTier", error.quotaId)
         assertEquals(0L, error.quotaValue)
+    }
+
+    private fun batchOf(vararg numbers: Int): TtsJob {
+        val members = numbers.map { n -> TtsJob(n, GeminiTake("Kore", "line $n", "", "ar-EG")) }
+        return TtsJob(numbers.first(), GeminiTake("Kore", "batch", "", "ar-EG"), members)
+    }
+
+    @Test fun aBatchRequestCountsEveryLineItCoversAsDone() = runBlocking<Unit> {
+        val clock = Clock()
+        val requests = mutableListOf<Int>()
+        val outcome = scheduler(clock, listOf(TtsLane(0, flash))).run(listOf(batchOf(1, 2, 3), batchOf(4, 5)), { j, _ -> requests += j.number; ok }, { _, _ -> })
+        assertEquals((1..5).toSet(), outcome.done)
+        assertEquals(listOf(1, 4), requests) // two requests for five lines
+    }
+
+    @Test fun aBatchThatCannotBeSplitIsAskedForLineByLine() = runBlocking<Unit> {
+        val clock = Clock()
+        val requests = mutableListOf<List<Int>>()
+        val stored = mutableListOf<Int>()
+        val outcome = scheduler(clock, listOf(TtsLane(0, flash), TtsLane(1, flash))).run(listOf(batchOf(1, 2, 3)), { j, _ -> requests += j.numbers; ok },
+            { j, _ -> if (j.isBatch) throw BatchSplitFailure(j.members) else stored += j.number })
+        assertEquals((1..3).toSet(), outcome.done)
+        assertEquals(listOf(1, 2, 3), stored.sorted())
+        assertEquals(listOf(1, 2, 3), requests.first())
+        assertEquals(setOf(listOf(1), listOf(2), listOf(3)), requests.drop(1).toSet())
+    }
+
+    @Test fun afterTwoUnsplittableBatchesTheWaitingBatchesAreTakenApartToo() = runBlocking<Unit> {
+        val clock = Clock()
+        val batches = mutableListOf<Int>()
+        val outcome = scheduler(clock, listOf(TtsLane(0, flash))).run(listOf(batchOf(1, 2), batchOf(3, 4), batchOf(5, 6), batchOf(7, 8)),
+            { j, _ -> if (j.isBatch) batches += j.number; ok }, { j, _ -> if (j.isBatch) throw BatchSplitFailure(j.members) })
+        assertEquals((1..8).toSet(), outcome.done)
+        assertEquals(listOf(1, 3), batches) // the third and fourth batch were never tried as batches
     }
 
     @Test fun aRequestThatNeverAnswersIsMovedToAnotherLaneInsteadOfHangingTheRun() = runBlocking<Unit> {

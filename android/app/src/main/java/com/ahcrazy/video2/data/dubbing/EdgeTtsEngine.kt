@@ -1,0 +1,302 @@
+package com.ahcrazy.video2.data.dubbing
+
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import com.ahcrazy.video2.core.dubbing.DUB_SAMPLE_RATE
+import com.ahcrazy.video2.core.dubbing.DubFailure
+import com.ahcrazy.video2.core.dubbing.DubIssue
+import com.ahcrazy.video2.core.dubbing.DubLine
+import com.ahcrazy.video2.core.dubbing.GeminiDirection
+import com.ahcrazy.video2.core.dubbing.GeminiRegister
+import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
+import com.ahcrazy.video2.core.dubbing.groqSpeechText
+import com.ahcrazy.video2.core.dubbing.isMostlyArabic
+import com.ahcrazy.video2.core.dubbing.pcmToWav
+import com.ahcrazy.video2.core.dubbing.readSpeechWav
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/*
+ * Microsoft Edge "read aloud" neural voices over its WebSocket. This is an unofficial endpoint: it needs no key,
+ * but Microsoft can change it at any time, so it is only the last fallback and every failure is handled quietly.
+ */
+private const val EDGE_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
+private const val EDGE_VERSION = "143.0.3650.75"
+private const val EDGE_URL = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
+private const val EDGE_FORMAT = "audio-24khz-48kbitrate-mono-mp3"
+private const val EDGE_TIMEOUT_MS = 30_000L
+private const val EDGE_ATTEMPTS = 3
+
+internal val edgeHttp by lazy {
+    OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).pingInterval(0, TimeUnit.SECONDS).build()
+}
+
+/** The anti-abuse token Microsoft expects: SHA-256 of the current Windows file time (rounded to 5 minutes) and the client token. */
+internal fun edgeSecMsGec(nowMs: Long): String {
+    var ticks = nowMs / 1000 + 11_644_473_600L
+    ticks -= ticks % 300
+    ticks *= 10_000_000L
+    return MessageDigest.getInstance("SHA-256").digest("$ticks$EDGE_TOKEN".toByteArray(Charsets.US_ASCII))
+        .joinToString("") { "%02X".format(it) }
+}
+
+internal data class EdgeVoice(val name: String, val pitchHz: Int)
+
+private val edgeArabic = GeminiRegister.entries.associateWith { reg ->
+    if (reg == GeminiRegister.FEMININE) listOf("ar-EG-SalmaNeural") else listOf("ar-EG-ShakirNeural")
+}
+private val edgeEnglishFeminine = listOf("en-US-AriaNeural", "en-US-JennyNeural", "en-US-MichelleNeural")
+private val edgeEnglishMasculine = listOf("en-US-GuyNeural", "en-US-ChristopherNeural", "en-US-EricNeural")
+private val pitchSteps = intArrayOf(0, -18, 14, -30, 28)
+
+/**
+ * Same casting as Gemini and Groq: male stays male and female stays female. Egyptian Arabic has one voice per gender, so
+ * further speakers of the same gender get that voice at a different pitch to stay apart; a speaker keeps its voice all file.
+ */
+internal fun edgeVoiceFor(direction: GeminiDirection, cue: Int, arabic: Boolean): EdgeVoice {
+    val speaker = direction.matches.getValue(cue).speaker
+    val character = direction.cast.first { it.id == speaker }
+    val feminine = character.preset.register == GeminiRegister.FEMININE
+    val sameRegister = direction.cast.filter { (it.preset.register == GeminiRegister.FEMININE) == feminine }.map { it.id }.sorted()
+    val index = sameRegister.indexOf(speaker).coerceAtLeast(0)
+    return if (arabic) EdgeVoice(edgeArabic.getValue(character.preset.register).first(), pitchSteps[index % pitchSteps.size])
+    else {
+        val voices = if (feminine) edgeEnglishFeminine else edgeEnglishMasculine
+        EdgeVoice(voices[index % voices.size], pitchSteps[(index / voices.size) % pitchSteps.size])
+    }
+}
+
+internal fun xmlEscape(text: String) = buildString {
+    for (c in text) when (c) { '&' -> append("&amp;"); '<' -> append("&lt;"); '>' -> append("&gt;"); '"' -> append("&quot;"); '\'' -> append("&apos;"); else -> append(c) }
+}
+
+internal fun edgeSsml(voice: EdgeVoice, text: String, language: String): String {
+    val pitch = (if (voice.pitchHz >= 0) "+" else "") + "${voice.pitchHz}Hz"
+    return "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$language'>" +
+        "<voice name='Microsoft Server Speech Text to Speech Voice (${voice.name.substringBeforeLast('-')}, ${voice.name.substringAfterLast('-')})'>" +
+        "<prosody pitch='$pitch' rate='+0%' volume='+0%'>${xmlEscape(text)}</prosody></voice></speak>"
+}
+
+private fun edgeTimestamp(): String = SimpleDateFormat("EEE MMM dd yyyy HH:mm:ss 'GMT+0000 (Coordinated Universal Time)'", Locale.US)
+    .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
+
+/** Splits an Edge binary frame: 2-byte header length, text headers, then audio. Returns the audio bytes of "Path:audio" frames. */
+internal fun edgeAudioPayload(frame: ByteArray): ByteArray? {
+    if (frame.size < 2) return null
+    val headerLength = ((frame[0].toInt() and 0xff) shl 8) or (frame[1].toInt() and 0xff)
+    if (headerLength + 2 > frame.size) return null
+    val headers = String(frame, 2, headerLength, Charsets.UTF_8)
+    if (!headers.contains("Path:audio")) return null
+    return frame.copyOfRange(2 + headerLength, frame.size)
+}
+
+internal class EdgeTtsEngine(private val cacheDir: File, private val http: OkHttpClient = edgeHttp,
+                             private val clock: () -> Long = System::currentTimeMillis) {
+    private var skewMs = 0L
+
+    /** Writes one 24 kHz mono WAV for [text]. */
+    suspend fun synthesize(voice: EdgeVoice, text: String, language: String, line: Int, output: File) {
+        if (text.isBlank()) throw DubFailure(DubIssue.SYNTHESIS, line)
+        var last: Throwable? = null
+        repeat(EDGE_ATTEMPTS) { attempt ->
+            currentCoroutineContext().ensureActive()
+            try {
+                val mp3 = withTimeout(EDGE_TIMEOUT_MS) { fetchMp3(voice, text, language) }
+                val wav = withContext(Dispatchers.IO) { mp3ToWav(mp3, cacheDir) }
+                output.writeBytes(wav)
+                return
+            } catch (e: CancellationException) { if (e is kotlinx.coroutines.TimeoutCancellationException) last = e else throw e }
+            catch (e: Throwable) { last = e }
+            delay(800L * (attempt + 1))
+        }
+        throw DubFailure(DubIssue.SYNTHESIS, line).also { it.initCause(last) }
+    }
+
+    private suspend fun fetchMp3(voice: EdgeVoice, text: String, language: String): ByteArray = suspendCancellableCoroutine { cont ->
+        val id = UUID.randomUUID().toString().replace("-", "")
+        val url = "$EDGE_URL?TrustedClientToken=$EDGE_TOKEN&Sec-MS-GEC=${edgeSecMsGec(clock() + skewMs)}" +
+            "&Sec-MS-GEC-Version=1-$EDGE_VERSION&ConnectionId=$id"
+        val request = Request.Builder().url(url)
+            .header("Pragma", "no-cache").header("Cache-Control", "no-cache")
+            .header("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Cookie", "muid=${UUID.randomUUID().toString().replace("-", "").uppercase()};")
+            .build()
+        val audio = ByteArrayOutputStream()
+        var done = false
+        fun finish(block: () -> Unit) { synchronized(audio) { if (!done) { done = true; block() } } }
+        val socket = http.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                val ts = edgeTimestamp()
+                webSocket.send("X-Timestamp:$ts\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n" +
+                    "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"}," +
+                    "\"outputFormat\":\"$EDGE_FORMAT\"}}}}\r\n")
+                webSocket.send("X-RequestId:$id\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${ts}Z\r\nPath:ssml\r\n\r\n" + edgeSsml(voice, text, language))
+            }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (text.contains("Path:turn.end")) {
+                    webSocket.close(1000, null)
+                    finish { if (audio.size() > 0) cont.resume(audio.toByteArray()) else cont.resumeWithException(DubFailure(DubIssue.SYNTHESIS)) }
+                }
+            }
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                edgeAudioPayload(bytes.toByteArray())?.let { synchronized(audio) { audio.write(it) } }
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                // A rejected handshake (403) usually means our clock is off: learn the offset from the server's Date header.
+                response?.header("Date")?.let { d ->
+                    runCatching { SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).parse(d)?.time }.getOrNull()
+                        ?.let { server -> skewMs = server - clock() }
+                }
+                finish { cont.resumeWithException(t) }
+            }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                finish { if (audio.size() > 0) cont.resume(audio.toByteArray()) else cont.resumeWithException(DubFailure(DubIssue.SYNTHESIS)) }
+            }
+        })
+        cont.invokeOnCancellation { socket.cancel() }
+    }
+}
+
+/** Decodes MP3 bytes with the phone's own decoder and returns a canonical 24 kHz mono 16-bit WAV. */
+internal fun mp3ToWav(mp3: ByteArray, cacheDir: File): ByteArray {
+    val file = File.createTempFile("edge", ".mp3", cacheDir)
+    try {
+        file.writeBytes(mp3)
+        val extractor = MediaExtractor()
+        extractor.setDataSource(file.path)
+        val track = (0 until extractor.trackCount).firstOrNull { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
+            ?: throw DubFailure(DubIssue.AUDIO_FORMAT)
+        extractor.selectTrack(track)
+        val format = extractor.getTrackFormat(track)
+        val codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+        codec.configure(format, null, null, 0)
+        codec.start()
+        val pcm = ByteArrayOutputStream()
+        var rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        val info = MediaCodec.BufferInfo()
+        var inputDone = false
+        var outputDone = false
+        try {
+            while (!outputDone) {
+                if (!inputDone) {
+                    val index = codec.dequeueInputBuffer(10_000)
+                    if (index >= 0) {
+                        val buffer = codec.getInputBuffer(index)!!
+                        val size = extractor.readSampleData(buffer, 0)
+                        if (size < 0) { codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true }
+                        else { codec.queueInputBuffer(index, 0, size, extractor.sampleTime, 0); extractor.advance() }
+                    }
+                }
+                when (val out = codec.dequeueOutputBuffer(info, 10_000)) {
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> codec.outputFormat.let {
+                        rate = it.getInteger(MediaFormat.KEY_SAMPLE_RATE); channels = it.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    }
+                    else -> if (out >= 0) {
+                        val buffer = codec.getOutputBuffer(out)!!
+                        val bytes = ByteArray(info.size)
+                        buffer.position(info.offset); buffer.get(bytes)
+                        pcm.write(bytes)
+                        codec.releaseOutputBuffer(out, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+                    }
+                }
+            }
+        } finally { runCatching { codec.stop() }; codec.release(); extractor.release() }
+        val raw = pcm.toByteArray()
+        val frames = raw.size / 2 / channels.coerceAtLeast(1)
+        if (frames < 100) throw DubFailure(DubIssue.AUDIO_FORMAT)
+        val view = java.nio.ByteBuffer.wrap(raw).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val mono = ShortArray(frames) { i -> var sum = 0; repeat(channels) { sum += view.getShort((i * channels + it) * 2).toInt() }; (sum / channels).toShort() }
+        return pcmToWav(DUB_SAMPLE_RATE, resampleLinear(mono, rate, DUB_SAMPLE_RATE))
+    }
+    finally { file.delete() }
+}
+
+internal fun resampleLinear(input: ShortArray, from: Int, to: Int): ShortArray {
+    if (from == to || input.isEmpty()) return input
+    val size = (input.size.toLong() * to / from).toInt().coerceAtLeast(1)
+    return ShortArray(size) { i ->
+        val pos = i.toDouble() * from / to
+        val a = pos.toInt().coerceAtMost(input.size - 1)
+        val b = (a + 1).coerceAtMost(input.size - 1)
+        val frac = pos - a
+        (input[a] * (1 - frac) + input[b] * frac).toInt().toShort()
+    }
+}
+
+/** Last-resort speech when Gemini (and Groq, when set up) cannot speak a line. Keeps the male/female casting. */
+internal class EdgeSpeechFallback(private val engine: EdgeTtsEngine, private val onSwitch: suspend () -> Unit = {}) : GeminiSpeechFallback {
+    override var active: Boolean = false
+        private set
+
+    override suspend fun activate() {
+        if (active) return
+        active = true
+        onSwitch()
+    }
+
+    override suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint {
+        val text = groqSpeechText(line.text)
+        val arabic = isMostlyArabic(text)
+        engine.synthesize(edgeVoiceFor(direction, line.number, arabic), text, if (arabic) "ar-EG" else "en-US", line.number, output)
+        return SpeechPcmHint.HEADER
+    }
+}
+
+/**
+ * Tries [first] (Groq Orpheus) and, when it cannot speak a line (terms not accepted, out of quota, offline), speaks it
+ * with [last] (Edge). After a Groq failure it is skipped for a few minutes so each line doesn't wait for it again.
+ */
+internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, private val last: GeminiSpeechFallback,
+                                     private val validate: (File, SpeechPcmHint) -> Unit = { file, hint -> readSpeechWav(file, hint) },
+                                     private val now: () -> Long = System::currentTimeMillis) : GeminiSpeechFallback {
+    private var skipFirstUntil = 0L
+    override val active: Boolean get() = first?.active == true || last.active
+
+    override suspend fun activate() { (first ?: last).activate() }
+
+    override suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint {
+        if (first != null && now() >= skipFirstUntil) {
+            first.activate()
+            try {
+                val hint = first.synthesize(line, direction, output)
+                // A file the pipeline cannot read counts as a Groq failure, so Edge speaks the line instead of the dub stopping.
+                validate(output, hint)
+                return hint
+            }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { skipFirstUntil = now() + GROQ_SKIP_MS }
+        }
+        last.activate()
+        return last.synthesize(line, direction, output)
+    }
+
+    private companion object { const val GROQ_SKIP_MS = 5 * 60_000L }
+}
