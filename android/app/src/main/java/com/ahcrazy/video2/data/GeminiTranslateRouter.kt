@@ -1,0 +1,181 @@
+package com.ahcrazy.video2.data
+
+import com.ahcrazy.video2.data.dubbing.GeminiKeyPool
+import com.ahcrazy.video2.data.dubbing.GeminiQuotaKind
+import com.ahcrazy.video2.data.dubbing.geminiQuota
+import com.ahcrazy.video2.data.dubbing.nextGeminiDailyReset
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** One try against Gemini: the reply text, or an HTTP failure ([status] 0 means a network error or timeout). */
+sealed interface GeminiAttempt {
+    data class Text(val value: String) : GeminiAttempt
+    data class Error(val status: Int, val body: String = "", val retryAfterMs: Long? = null) : GeminiAttempt
+}
+
+data class GeminiReply(val text: String, val model: String)
+
+/** What the router is doing right now, for the job card. Key numbers are 1-based. */
+sealed interface GeminiTranslateEvent {
+    data class Using(val key: Int, val keyCount: Int, val model: String) : GeminiTranslateEvent
+    data class Waiting(val seconds: Int, val key: Int, val keyCount: Int, val model: String, val busy: Boolean) : GeminiTranslateEvent
+    data class Rotated(val key: Int, val keyCount: Int, val model: String) : GeminiTranslateEvent
+    /** Every key and model is out of daily quota; the caller may use another provider. */
+    data object Exhausted : GeminiTranslateEvent
+}
+
+/** Every Gemini key and model is parked (daily quota or a rejected key). Only now is another provider acceptable. */
+class GeminiExhaustedException(val retryInMs: Long?) : IllegalStateException("حصة جمناي خلصت لكل المفاتيح")
+
+/** Gemini kept failing (overloaded or unreachable) well past the waits; progress is saved and a retry resumes. */
+class GeminiUnavailableException : IllegalStateException("جمناي مش بيرد دلوقتي — الترجمة محفوظة وتكمل من نفس المكان")
+
+private const val BAD_KEY_PARK_MS = 60 * 60_000L
+private const val MARGIN_MS = 500L
+internal const val GEMINI_TRANSLATE_PACE_MS = 6_500L
+private const val MAX_TRANSIENT = 14
+
+/**
+ * Blocking router for subtitle translation, shared by the parallel batch workers. It reuses the dubbing [GeminiKeyPool]:
+ * - A daily/zero/billing 429 parks that key+model until the Pacific-time reset and the next key takes over.
+ * - A per-minute 429 cools only that key+model for about a minute (what Google says, else 60 s); the request is
+ *   retried from the same batch on another key/model, or after a visible countdown when everything is cooling.
+ * - 500/502/503/504 and network drops back off briefly (4 s, 8 s ... up to 60 s) and rotate the same way.
+ * - A rejected key is parked for an hour. Only when every key and model is parked does [GeminiExhaustedException] escape.
+ */
+class GeminiTranslateRouter internal constructor(
+    private val secrets: List<String>,
+    private val models: List<String>,
+    private val pool: GeminiKeyPool,
+    private val paceMs: Long = GEMINI_TRANSLATE_PACE_MS,
+    private val wallClock: () -> Long = System::currentTimeMillis,
+    private val sleep: (Long) -> Unit = Thread::sleep,
+    private val check: () -> Unit = {},
+    private val onEvent: (GeminiTranslateEvent) -> Unit = {},
+    private val send: (secret: String, model: String, system: String, user: String) -> GeminiAttempt,
+) {
+    private val lock = Any()
+    private val cooling = HashMap<Pair<Int, String>, Long>()
+    private val nextSlot = HashMap<Pair<Int, String>, Long>()
+    private val streak = HashMap<Pair<Int, String>, Int>()
+    private val busyLanes = HashSet<Pair<Int, String>>()
+    private var preferred = 0
+    private var lastUsed: Pair<Int, String>? = null
+
+    val keyCount: Int get() = secrets.size
+    val hasKeys: Boolean get() = secrets.isNotEmpty() && models.isNotEmpty()
+
+    private class Pick(val key: Int, val model: String, val readyAt: Long)
+
+    private fun pick(): Pick? = synchronized(lock) {
+        val now = wallClock()
+        val candidates = models.flatMap { m -> secrets.indices.map { (preferred + it) % secrets.size to m } }
+            .filter { (k, m) -> pool.isLaneAvailable(k, m) }
+        if (candidates.isEmpty()) return null
+        val ready = candidates.associateWith { maxOf(cooling[it] ?: 0L, nextSlot[it] ?: 0L) }
+        val (lane, at) = ready.entries.firstOrNull { it.value <= now }?.toPair() ?: ready.entries.minBy { it.value }.toPair()
+        nextSlot[lane] = maxOf(at, now) + paceMs
+        Pick(lane.first, lane.second, at)
+    }
+
+    private fun exhausted(): Nothing {
+        onEvent(GeminiTranslateEvent.Exhausted)
+        throw GeminiExhaustedException(pool.soonestLaneRetryMs(models))
+    }
+
+    fun run(system: String, user: String): GeminiReply {
+        var transient = 0
+        while (true) {
+            check()
+            val pick = pick() ?: exhausted()
+            waitUntil(pick)
+            val lane = pick.key to pick.model
+            if (lastUsed != lane) {
+                val first = lastUsed == null
+                lastUsed = lane
+                onEvent(if (first) GeminiTranslateEvent.Using(pick.key + 1, keyCount, pick.model)
+                    else GeminiTranslateEvent.Rotated(pick.key + 1, keyCount, pick.model))
+            }
+            when (val r = send(secrets[pick.key], pick.model, system, user)) {
+                is GeminiAttempt.Text -> {
+                    synchronized(lock) { streak.remove(lane); busyLanes.remove(lane); preferred = pick.key }
+                    return GeminiReply(r.value, pick.model)
+                }
+                is GeminiAttempt.Error -> {
+                    if (handle(pick, r) == Outcome.TRANSIENT && ++transient > MAX_TRANSIENT) throw GeminiUnavailableException()
+                }
+            }
+        }
+    }
+
+    private enum class Outcome { PARKED, COOLED, TRANSIENT }
+
+    private fun handle(pick: Pick, r: GeminiAttempt.Error): Outcome {
+        val lane = pick.key to pick.model
+        val now = wallClock()
+        return synchronized(lock) {
+            val n = (streak[lane] ?: 0) + 1
+            streak[lane] = n
+            fun parkKey(untilMs: Long) = models.forEach { pool.parkLane(pick.key, it, untilMs) }
+            when {
+                r.status == 429 -> {
+                    val q = geminiQuota(errorDetails(r.body), r.retryAfterMs)
+                    val textDaily = r.body.contains("PerDay", true) || r.body.contains("limit: 0")
+                    if (q.projectWide || q.kind == GeminiQuotaKind.PROJECT || r.body.contains("billing", true)) {
+                        parkKey(nextGeminiDailyReset(now)); Outcome.PARKED
+                    } else if (q.kind == GeminiQuotaKind.DAILY || q.kind == GeminiQuotaKind.ZERO || textDaily) {
+                        pool.parkLane(pick.key, pick.model, nextGeminiDailyReset(now)); Outcome.PARKED
+                    } else {
+                        // A per-minute limit, or a bare 429 that may be one: wait about a minute, a bit longer if it repeats.
+                        val base = (q.waitMs ?: r.retryAfterMs ?: 60_000L).coerceAtLeast(1_000L) + MARGIN_MS
+                        busyLanes -= lane
+                        cooling[lane] = now + (base * (1.0 + 0.5 * (n - 1).coerceAtMost(2))).toLong().coerceAtMost(150_000L)
+                        Outcome.COOLED
+                    }
+                }
+                r.status == 401 || r.status == 403 || (r.status == 400 && r.body.contains("API key", true)) -> {
+                    parkKey(now + BAD_KEY_PARK_MS); Outcome.PARKED
+                }
+                r.status == 404 -> { pool.parkLane(pick.key, pick.model, now + BAD_KEY_PARK_MS); Outcome.PARKED }
+                r.status == 0 || r.status in 500..599 -> {
+                    val back = (4_000L shl (n - 1).coerceAtMost(4)).coerceAtMost(60_000L)
+                    cooling[lane] = now + maxOf(back, r.retryAfterMs ?: 0L).coerceAtMost(120_000L)
+                    busyLanes += lane
+                    Outcome.TRANSIENT
+                }
+                else -> throw IllegalStateException("Gemini HTTP ${r.status}: ${r.body.take(200)}")
+            }
+        }
+    }
+
+    private fun waitUntil(pick: Pick) {
+        while (true) {
+            val left = pick.readyAt - wallClock()
+            if (left <= 0) return
+            check()
+            // Routine pacing stays silent; a real wait shows a countdown.
+            if (left >= 3_000) onEvent(GeminiTranslateEvent.Waiting(((left + 999) / 1000).toInt(), pick.key + 1, keyCount, pick.model,
+                busy = synchronized(lock) { (pick.key to pick.model) in busyLanes }))
+            sleep(left.coerceAtMost(1_000L))
+        }
+    }
+
+    private fun errorDetails(body: String): JSONArray? = runCatching {
+        val root = if (body.trimStart().startsWith("[")) JSONArray(body).optJSONObject(0) else JSONObject(body)
+        root?.optJSONObject("error")?.optJSONArray("details")
+    }.getOrNull()
+}
+
+/** The one line shown on the job card, in Arabic like the rest of the screen. Null clears it. */
+internal fun geminiStatusText(ev: GeminiTranslateEvent?, done: Int, total: Int): String? {
+    val lines = "خلص $done من $total سطر"
+    return when (ev) {
+        null -> null
+        is GeminiTranslateEvent.Using -> "جمناي · مفتاح ${ev.key} من ${ev.keyCount} · ${ev.model} · $lines"
+        is GeminiTranslateEvent.Rotated -> "جمناي · اتبدّل لمفتاح ${ev.key} من ${ev.keyCount} · ${ev.model} · $lines"
+        is GeminiTranslateEvent.Waiting ->
+            (if (ev.busy) "جمناي مشغول، هستنى ${ev.seconds} ثانية وأكمّل من نفس المكان" else
+                "وصلنا لحد الدقيقة، هستنى ${ev.seconds} ثانية وأكمّل من نفس المكان") + " · مفتاح ${ev.key} من ${ev.keyCount} · $lines"
+        GeminiTranslateEvent.Exhausted -> "حصة جمناي اليومية خلصت على كل المفاتيح، بكمّل بـ Groq · $lines"
+    }
+}
