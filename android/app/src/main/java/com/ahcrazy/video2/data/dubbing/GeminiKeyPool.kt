@@ -23,6 +23,23 @@ internal class GeminiKeyPool(
     val size: Int get() = slots.size
 
     private fun tag(index: Int, task: GeminiTask) = "${slots[index]}:${task.name}"
+    private fun laneTag(index: Int, lane: String) = "${slots[index]}:$lane"
+
+    /** Lane variants (a lane is any label, such as a model id) so other features share the same parking logic. */
+    fun isLaneAvailable(index: Int, lane: String): Boolean = (until[laneTag(index, lane)] ?: 0L) <= wallClock()
+
+    fun parkLane(index: Int, lane: String, untilMs: Long) {
+        until[laneTag(index, lane)] = untilMs
+        val now = wallClock()
+        until.entries.removeAll { it.value <= now }
+        persist(until.toMap())
+    }
+
+    /** Milliseconds until the soonest parked lane of any key is usable again (null if none is parked). */
+    fun soonestLaneRetryMs(lanes: List<String>): Long? {
+        val now = wallClock()
+        return slots.indices.flatMap { i -> lanes.mapNotNull { until[laneTag(i, it)]?.minus(now)?.takeIf { ms -> ms > 0 } } }.minOrNull()
+    }
 
     fun isAvailable(index: Int, task: GeminiTask): Boolean = (until[tag(index, task)] ?: 0L) <= wallClock()
 

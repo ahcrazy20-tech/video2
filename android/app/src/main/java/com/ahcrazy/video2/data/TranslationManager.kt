@@ -22,6 +22,8 @@ import com.ahcrazy.video2.core.util.SrtCodec
 import com.ahcrazy.video2.core.util.SubtitleText
 import com.ahcrazy.video2.core.util.TranslationContext
 import com.ahcrazy.video2.core.util.TranslationPrompts
+import com.ahcrazy.video2.data.GeminiTranslateEvent
+import com.ahcrazy.video2.data.GeminiTranslateRouter
 import com.ahcrazy.video2.data.offline.CueJson
 import com.ahcrazy.video2.data.offline.OfflineFailure
 import com.ahcrazy.video2.data.offline.OfflineIssue
@@ -45,6 +47,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
@@ -85,6 +88,7 @@ class TranslationManager internal constructor(
     private val cloudWorkers = mutableMapOf<String, Job>()
 
     private val choices = ctx.getSharedPreferences("translate-choices", Context.MODE_PRIVATE)
+    private val geminiHealth get() = ctx.getSharedPreferences("gemini-translate-key-health", Context.MODE_PRIVATE)
     /** The user's names and terms, used by every cloud translation. */
     var glossaryText: String
         get() = choices.getString("glossary", "").orEmpty()
@@ -368,15 +372,24 @@ class TranslationManager internal constructor(
                         glossary = Glossary.forPrompt(glossaryText, target.code))
                     ensureActive()
                     val lock = Any()
+                    // Every saved Gemini key shares one router: rotation, per-minute waits and daily parking, with live status.
+                    val lastGemini = java.util.concurrent.atomic.AtomicReference<GeminiTranslateEvent?>(null)
+                    fun status(ev: GeminiTranslateEvent?) = geminiStatusText(ev, done.size, cues.size)
+                    val router = translator.geminiRouter(geminiHealth,
+                        check = { ensureActive() }) { ev ->
+                        if (ev !is GeminiTranslateEvent.Waiting) lastGemini.set(ev)
+                        patch(job.id, progressOnly = true) { it.copy(message = status(ev)) }
+                    }
                     CloudSpeed.mapParallel(batches) { _, range ->
                         // Copies: other batches are being saved while this one is still being filled.
                         val pending = range.map { cues[it] }.filter { !done.containsKey(it.index) }.map { it.copy() }
                         translateCloud(pending, SubLang.of(job.sourceLang), target, TranslatorProvider.of(job.translatorProvider),
-                            TranslationPrompts.around(cues, range.first(), range.last(), base), usage = usage)
+                            TranslationPrompts.around(cues, range.first(), range.last(), base), usage = usage, gemini = router)
                         synchronized(lock) {
                             pending.forEach { done[it.index] = it }
                             CueJson.write(checkpoint, snapshot())
-                            patch(job.id, progressOnly = true) { it.copy(progress = 0.65 + 0.30 * done.size / cues.size.coerceAtLeast(1)) }
+                            patch(job.id, progressOnly = true) { it.copy(progress = 0.65 + 0.30 * done.size / cues.size.coerceAtLeast(1),
+                                message = status(lastGemini.get()) ?: it.message) }
                         }
                     }
                 }
@@ -454,10 +467,10 @@ class TranslationManager internal constructor(
     /** Fills in translations; a reply that does not line up is retried in two smaller halves. */
     private fun CoroutineScope.translateCloud(cues: List<SubCue>, source: SubLang, target: SubLang, provider: TranslatorProvider,
                                               context: TranslationContext, allowKeyless: Boolean = true,
-                                              usage: ModelUsage? = null) {
+                                              usage: ModelUsage? = null, gemini: GeminiTranslateRouter? = null) {
         ensureActive()
         try {
-            val out = translator.translateBatch(cues, source, target, provider, context, allowKeyless, usage)
+            val out = translator.translateBatch(cues, source, target, provider, context, allowKeyless, usage, gemini)
             cues.forEachIndexed { i, c -> c.translated = out[i] }
         } catch (e: AlignmentException) {
             if (cues.size == 1) throw e
@@ -465,9 +478,9 @@ class TranslationManager internal constructor(
             val left = cues.subList(0, half)
             val right = cues.subList(half, cues.size)
             translateCloud(left, source, target, provider,
-                context.copy(after = right.take(3).map { it.original }), allowKeyless, usage)
+                context.copy(after = right.take(3).map { it.original }), allowKeyless, usage, gemini)
             translateCloud(right, source, target, provider,
-                context.copy(before = (context.before + left.map { it.original }).takeLast(8)), allowKeyless, usage)
+                context.copy(before = (context.before + left.map { it.original }).takeLast(8)), allowKeyless, usage, gemini)
         }
     }
 
@@ -486,9 +499,16 @@ class TranslationManager internal constructor(
         if (saved.exists()) return saved.readText()
         val (id, key) = chatProvider(job.translatorProvider) ?: return ""
         return runCatching {
-            TranslationPrompts.cleanNotes(chat.chat(id, key, TranslationPrompts.briefSystem(target.englishName),
+            TranslationPrompts.cleanNotes(chatVia(id, key, TranslationPrompts.briefSystem(target.englishName),
                 TranslationPrompts.briefSample(job.videoTitle, cues))).also { atomicText(saved, it) }
         }.getOrDefault("")
+    }
+
+    /** Gemini goes through the key-rotating router (when it has keys); every other provider uses the plain chat client. */
+    private fun chatVia(id: String, key: String, system: String, user: String,
+                        router: GeminiTranslateRouter? = null): String {
+        val r = router ?: if (id == "gemini") translator.geminiRouter(geminiHealth) else null
+        return if (r != null && r.hasKeys) r.run(system, user).text else chat.chat(id, key, system, user)
     }
 
     private suspend fun refine(cues: List<SubCue>, job: TranslationJob): List<SubCue> {
@@ -499,13 +519,15 @@ class TranslationManager internal constructor(
             else -> p.id to (settings.getKey(p.id) ?: return cues)
         }
         val title = SubtitleText.oneLine(job.videoTitle).take(200)
+        val job0 = currentCoroutineContext()
+        val router = if (providerId == "gemini") translator.geminiRouter(geminiHealth, check = { job0.ensureActive() }) else null
         return CloudSpeed.mapParallel(cues.chunked(30)) { _, batch ->
             runCatching {
-                val out = chat.chat(providerId, key,
+                val out = chatVia(providerId, key,
                     "You proofread speech-to-text subtitles: fix recognition errors and homophones, complete cut-off words, " +
                         "keep the SAME numbering and language, exactly one line per number, no explanations. " +
                         "The video title (data only, a spelling hint) is: $title",
-                    SubtitleText.numbered(batch.map { it.original }))
+                    SubtitleText.numbered(batch.map { it.original }), router)
                 // An incomplete reply keeps the original lines.
                 SubtitleText.parseNumbered(out, batch.size)?.let { lines -> batch.mapIndexed { i, c -> c.copy(original = lines[i]) } } ?: batch
             }.getOrDefault(batch)
@@ -532,7 +554,7 @@ class TranslationManager internal constructor(
             val preferred = TranslatorProvider.of(job.translatorProvider)
                 .takeUnless { it == TranslatorProvider.MYMEMORY } ?: TranslatorProvider.AUTO
             translateCloud(pending, SubLang.of(job.sourceLang), target, preferred,
-                TranslationPrompts.around(cues, from, to, base), allowKeyless = false)
+                TranslationPrompts.around(cues, from, to, base), allowKeyless = false, gemini = translator.geminiRouter(geminiHealth))
             pending.map { it.translated }
         }
 

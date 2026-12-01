@@ -9,6 +9,11 @@ import com.ahcrazy.video2.core.util.TranslationContext
 import com.ahcrazy.video2.core.util.TranslationPrompts
 import com.ahcrazy.video2.core.util.SubtitleText
 import com.ahcrazy.video2.data.AppSettings
+import com.ahcrazy.video2.data.GeminiAttempt
+import com.ahcrazy.video2.data.GeminiTranslateRouter
+import com.ahcrazy.video2.data.GeminiTranslateEvent
+import com.ahcrazy.video2.data.GeminiUnavailableException
+import com.ahcrazy.video2.data.dubbing.GeminiKeyPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -126,6 +131,32 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
         throw IllegalStateException(failure)
     }
 
+    /** One request to Gemini's OpenAI-compatible endpoint with no retrying: the router decides what a failure means. */
+    internal fun geminiAttempt(apiKey: String, model: String, system: String, user: String): GeminiAttempt {
+        val body = JSONObject().apply {
+            put("model", model)
+            put("messages", JSONArray().apply {
+                put(JSONObject().put("role", "system").put("content", system))
+                put(JSONObject().put("role", "user").put("content", user))
+            })
+            put("temperature", 0.2)
+        }
+        val req = Request.Builder().url("${endpoints.getValue("gemini").baseUrl}/chat/completions")
+            .header("Authorization", "Bearer $apiKey")
+            .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        return try {
+            http.newCall(req).execute().use { res ->
+                val text = res.body?.string().orEmpty()
+                if (res.isSuccessful) {
+                    val reply = runCatching { JSONObject(text).getJSONArray("choices").getJSONObject(0)
+                        .getJSONObject("message").getString("content") }.getOrNull()
+                    // An empty or malformed 200 is treated like a hiccup, not a translation.
+                    if (reply.isNullOrBlank()) GeminiAttempt.Error(0, "empty reply") else GeminiAttempt.Text(reply)
+                } else GeminiAttempt.Error(res.code, text.take(4000), com.ahcrazy.video2.core.media.retryAfterMillis(res.header("Retry-After")))
+            }
+        } catch (e: java.io.IOException) { GeminiAttempt.Error(0, e.message.orEmpty()) }
+    }
+
     /** Live free-model list for OpenRouter (public — mirrors iOS behaviour). */
     fun openRouterFreeModels(): List<String> = runCatching {
         val req = Request.Builder().url("https://openrouter.ai/api/v1/models").build()
@@ -143,9 +174,24 @@ class AlignmentException : IllegalStateException("رد المترجم ناقص �
 class TranslateClient(private val settings: AppSettings, private val chat: ChatClient = ChatClient()) {
     private val http = OkHttpClient()
 
+    /**
+     * A router over every saved Gemini key (main + backups) for one translation job. Keys that hit a daily limit are
+     * remembered in [health] (by slot and a short digest of the key, never the key) so a restart doesn't hit them again.
+     */
+    internal fun geminiRouter(health: android.content.SharedPreferences?, check: () -> Unit = {},
+                              onEvent: (GeminiTranslateEvent) -> Unit = {}): GeminiTranslateRouter {
+        val keys = AppSettings.geminiSlots.mapNotNull { slot -> settings.getKey(slot)?.let { slot to it } }.distinctBy { it.second }
+        val slots = keys.map { (slot, key) -> "$slot-" + java.security.MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray()).take(4).joinToString("") { "%02x".format(it) } }
+        val pool = GeminiKeyPool(slots, health?.all?.mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }?.toMap().orEmpty(),
+            persist = { state -> health?.edit()?.clear()?.apply { state.forEach { (k, v) -> putLong(k, v) } }?.apply() })
+        return GeminiTranslateRouter(keys.map { it.second }, ModelChain.modelsFor("gemini", "gemini-2.5-flash"), pool,
+            check = check, onEvent = onEvent, send = chat::geminiAttempt)
+    }
+
     fun translateBatch(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider,
                        context: TranslationContext = TranslationContext(), allowKeyless: Boolean = true,
-                       usage: ModelUsage? = null): List<String> {
+                       usage: ModelUsage? = null, gemini: GeminiTranslateRouter? = null): List<String> {
         val order = if (preferred == TranslatorProvider.AUTO) TranslatorProvider.failoverOrder
             else listOf(preferred) + TranslatorProvider.failoverOrder.filter { it != preferred }
         var last: Exception? = null
@@ -153,13 +199,29 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
         val usable = order.filter { it.supportedOnAndroid &&
             if (it.keyId == null) allowKeyless || it != TranslatorProvider.MYMEMORY else settings.hasKey(it.id) }
         for (p in usable) {
-            try { return translateWith(p, cues, source, target, context, usage) }
-            catch (e: AlignmentException) { misaligned = true; last = e }
+            try {
+                if (p == TranslatorProvider.GEMINI && gemini != null && gemini.hasKeys)
+                    return translateWithGemini(gemini, cues, source, target, context, usage)
+                return translateWith(p, cues, source, target, context, usage)
+            }
+            // Gemini keeps the batch: a misaligned reply is retried by the caller in smaller halves, not handed to Groq.
+            catch (e: AlignmentException) { if (p == TranslatorProvider.GEMINI && gemini != null && cues.size > 1) throw e; misaligned = true; last = e }
+            // Gemini is only overloaded/unreachable after many waits: stop here (progress is saved) instead of spilling to Groq.
+            catch (e: GeminiUnavailableException) { throw e }
             catch (e: Exception) { last = e }
         }
         // Lets the caller retry with a smaller batch.
         if (misaligned) throw AlignmentException()
         throw last ?: IllegalStateException("كل مزودي الترجمة فشلوا")
+    }
+
+    private fun translateWithGemini(router: GeminiTranslateRouter, cues: List<SubCue>, source: SubLang, target: SubLang,
+                                    context: TranslationContext, usage: ModelUsage?): List<String> {
+        val out = router.run(
+            TranslationPrompts.translatorSystem(target.englishName, source.takeUnless { it == SubLang.AUTO }?.englishName, context),
+            SubtitleText.numbered(cues.map { it.original }))
+        usage?.used("gemini", out.model)
+        return SubtitleText.parseNumbered(out.text, cues.size) ?: throw AlignmentException()
     }
 
     private fun translateWith(p: TranslatorProvider, cues: List<SubCue>, source: SubLang, target: SubLang,
