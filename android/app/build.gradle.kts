@@ -28,7 +28,8 @@ android {
         applicationId = "com.ahcrazy.video2"
         minSdk = 26
         targetSdk = 34
-        versionCode = 29
+        // CI passes VERSION_CODE (its run number) so every published build is newer than the last; the in-app updater compares it
+        versionCode = (System.getenv("VERSION_CODE")?.toIntOrNull() ?: 29)
         versionName = "2.10.1"
         // The commit this APK was built from, shown in Settings.
         buildConfigField("String", "BUILD_REF", "\"${System.getenv("GITHUB_SHA")?.take(7) ?: "local"}\"")
@@ -39,6 +40,11 @@ android {
         vectorDrawables { useSupportLibrary = true }
     }
 
+    // One fixed key for every CI build, so updates install over the previous build. An operator can still override it with their own key.
+    signingConfigs.getByName("debug").apply {
+        storeFile = file("sideload.jks"); storePassword = "video2sideload"
+        keyAlias = "video2"; keyPassword = "video2sideload"
+    }
     if (signingStore != null) signingConfigs.getByName("debug").apply {
         storeFile = file(signingStore).also { check(it.isFile) { "VIDEO2_SIGNING_STORE is not a file" } }
         storePassword = signingSecret("VIDEO2_SIGNING_STORE_PASSWORD")
