@@ -81,7 +81,7 @@ class DubbingEngine(private val library: LibraryStore, private val settings: App
 
         // 1) who speaks each line
         onStep(0.02f, "تحليل المتحدثين…")
-        val (speakers, speakerOfCue) = analyzeSpeakers(cues, multiSpeaker, work)
+        val (speakers, speakerOfCue) = analyzeSpeakers(cues, multiSpeaker, work, File(video.localPath))
 
         // 2) voices: one distinct voice per speaker, per provider
         val useGemini = provider == DubbingProvider.GEMINI_TTS || (provider == DubbingProvider.AUTO && settings.hasKey("gemini"))
@@ -171,13 +171,19 @@ class DubbingEngine(private val library: LibraryStore, private val settings: App
      * speaks each line and whether they sound male/female/child. Fails soft to a single narrator.
      * (It infers speakers from the words; it does not listen to the audio.)
      */
-    private fun analyzeSpeakers(cues: List<SubCue>, multi: Boolean, work: File): Pair<List<Speaker>, Map<Int, String>> {
+    private fun analyzeSpeakers(cues: List<SubCue>, multi: Boolean, work: File, video: File): Pair<List<Speaker>, Map<Int, String>> {
         val single = listOf(Speaker("S1", "male", "adult")) to cues.associate { it.index to "S1" }
         if (!multi) return single
         val cache = File(work, "speakers.json")
         runCatching {
             if (cache.exists()) return parseSpeakers(cache.readText(), cues) ?: error("bad cache")
         }
+        // Best: Gemini LISTENS to the audio, so gender/identity come from the voices themselves.
+        if (settings.hasKey("gemini")) {
+            val heard = runCatching { analyzeSpeakersAudio(cues, video, work) }.getOrNull()
+            if (heard != null) { cache.writeText(serializeSpeakers(heard.first, heard.second)); return heard }
+        }
+        // Fallback: infer from the dialogue text only.
         val providerId = listOf("gemini", "groq", "cerebras", "openrouter").firstOrNull { settings.hasKey(it) } ?: return single
         val key = settings.getKey(providerId) ?: return single
         val roster = LinkedHashMap<String, Speaker>()
@@ -200,9 +206,95 @@ class DubbingEngine(private val library: LibraryStore, private val settings: App
         } catch (_: Exception) { if (assign.isEmpty()) return single }
         val speakers = roster.values.toList().ifEmpty { return single }
         val map = cues.associate { it.index to (assign[it.index]?.takeIf { s -> s in roster } ?: speakers.first().id) }
-        cache.writeText(JSONObject().put("speakers", JSONArray().also { a -> speakers.forEach { a.put(JSONObject().put("id", it.id).put("gender", it.gender).put("age", it.age)) } })
-            .put("map", JSONObject().also { m -> map.forEach { (k, v) -> m.put(k.toString(), v) } }).toString())
+        cache.writeText(serializeSpeakers(speakers, map))
         return speakers to map
+    }
+
+    private fun serializeSpeakers(speakers: List<Speaker>, map: Map<Int, String>) =
+        JSONObject().put("speakers", JSONArray().also { a -> speakers.forEach { a.put(JSONObject().put("id", it.id).put("gender", it.gender).put("age", it.age)) } })
+            .put("map", JSONObject().also { m -> map.forEach { (k, v) -> m.put(k.toString(), v) } }).toString()
+
+    /**
+     * Audio diarization with Gemini: the video's audio is cut into ~4 minute windows and sent with the cue
+     * list. Gemini hears who speaks each line and whether the voice is male/female/child. Each window gets the
+     * roster (with a short voice description) so S1 stays the same person across windows; the final gender
+     * of a speaker is the majority vote over all windows. Returns null if the audio can't be read/understood.
+     */
+    private fun analyzeSpeakersAudio(cues: List<SubCue>, video: File, work: File): Pair<List<Speaker>, Map<Int, String>>? {
+        val key = settings.getKey("gemini") ?: return null
+        val windows = ArrayList<List<SubCue>>(); var cur = ArrayList<SubCue>()
+        cues.forEach { c -> if (cur.isNotEmpty() && c.endSec - cur.first().startSec > 240.0) { windows += cur; cur = ArrayList() }; cur += c }
+        if (cur.isNotEmpty()) windows += cur
+        val roster = LinkedHashMap<String, Speaker>(); val voiceDesc = HashMap<String, String>()
+        val votes = HashMap<String, HashMap<String, Int>>(); val assign = HashMap<Int, String>()
+        val system = "You are an expert audio diarization system. LISTEN to the audio clip. For every subtitle line (with its time range " +
+            "relative to the clip start) decide which speaker is talking, judging by the VOICE (pitch, timbre, age), not just the words. " +
+            "Different people must get different ids (S1, S2, ... max 6); the same person must keep the same id; reuse ids from known_speakers " +
+            "when the voice matches. For each speaker give gender (male|female) from the voice, age (child|adult|elderly) and a 5-word voice description. " +
+            "Output ONLY JSON: {\"speakers\":[{\"id\":\"S1\",\"gender\":\"male\",\"age\":\"adult\",\"voice\":\"deep calm narrator\"}],\"lines\":[{\"id\":n,\"speaker\":\"S1\"}]} covering every id."
+        for ((wi, w) in windows.withIndex()) {
+            val t0 = max(0.0, w.first().startSec - 0.5); val t1 = w.last().endSec + 0.5
+            val clip = File(work, "diar-$wi.m4a")
+            if (!extractAudioWindow(video, t0, t1, clip)) return null
+            val lines = JSONArray(); w.forEach { lines.put(JSONObject().put("id", it.index).put("start", Math.round((it.startSec - t0) * 10) / 10.0).put("end", Math.round((it.endSec - t0) * 10) / 10.0).put("text", it.original.take(160))) }
+            val known = JSONArray(); roster.values.forEach { known.put(JSONObject().put("id", it.id).put("gender", it.gender).put("voice", voiceDesc[it.id] ?: "")) }
+            val prompt = JSONObject().put("known_speakers", known).put("lines", lines).toString()
+            val b64 = android.util.Base64.encodeToString(clip.readBytes(), android.util.Base64.NO_WRAP); clip.delete()
+            val body = JSONObject().put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+                .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray()
+                    .put(JSONObject().put("inlineData", JSONObject().put("mimeType", "audio/mp4").put("data", b64)))
+                    .put(JSONObject().put("text", prompt)))))
+                .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0.1))
+            var reply: String? = null
+            for (model in listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")) {
+                try {
+                    val bytes = HttpRetry.run(attempts = 4, label = "Gemini audio") {
+                        HttpRetry.bytes(http, Request.Builder().url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                            .header("x-goog-api-key", key).post(body.toString().toRequestBody("application/json".toMediaType())).build())
+                    }
+                    reply = JSONObject(String(bytes)).getJSONArray("candidates").getJSONObject(0).getJSONObject("content")
+                        .getJSONArray("parts").getJSONObject(0).getString("text"); break
+                } catch (_: Exception) { }
+            }
+            val o = JSONObject((reply ?: return null).let { it.substring(it.indexOf('{'), it.lastIndexOf('}') + 1) })
+            o.optJSONArray("speakers")?.let { sp -> for (i in 0 until sp.length()) sp.getJSONObject(i).let { j ->
+                val id = j.getString("id")
+                roster.getOrPut(id) { Speaker(id, "male", j.optString("age", "adult").lowercase()) }
+                voiceDesc[id] = j.optString("voice", voiceDesc[id] ?: "")
+                val g = if (j.optString("gender").lowercase().startsWith("f")) "female" else "male"
+                votes.getOrPut(id) { HashMap() }.merge(g, 1, Int::plus)
+            } }
+            o.optJSONArray("lines")?.let { ls -> for (i in 0 until ls.length()) ls.getJSONObject(i).let { assign[it.getInt("id")] = it.getString("speaker") } }
+        }
+        if (roster.isEmpty() || assign.isEmpty()) return null
+        val speakers = roster.values.map { s ->
+            val v = votes[s.id]; Speaker(s.id, if ((v?.get("female") ?: 0) > (v?.get("male") ?: 0)) "female" else "male", s.age)
+        }
+        return speakers to cues.associate { it.index to (assign[it.index]?.takeIf { s -> s in roster } ?: speakers.first().id) }
+    }
+
+    /** Cuts [t0,t1] seconds of the audio track into a standalone mp4/aac file (no re-encoding). */
+    private fun extractAudioWindow(video: File, t0: Double, t1: Double, out: File): Boolean {
+        val ex = MediaExtractor()
+        return try {
+            ex.setDataSource(video.absolutePath)
+            var track = -1
+            for (i in 0 until ex.trackCount) if (ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) { track = i; break }
+            if (track < 0) return false
+            ex.selectTrack(track); ex.seekTo((t0 * 1_000_000).toLong(), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val muxer = android.media.MediaMuxer(out.absolutePath, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val mt = muxer.addTrack(ex.getTrackFormat(track)); muxer.start()
+            val buf = ByteBuffer.allocate(512 * 1024); val info = MediaCodec.BufferInfo()
+            val endUs = (t1 * 1_000_000).toLong(); var base = -1L; var any = false
+            while (true) {
+                val n = ex.readSampleData(buf, 0); if (n < 0) break
+                val t = ex.sampleTime; if (t > endUs) break
+                if (base < 0) base = t
+                info.offset = 0; info.size = n; info.presentationTimeUs = t - base; info.flags = MediaCodec.BUFFER_FLAG_KEY_FRAME
+                muxer.writeSampleData(mt, buf, info); any = true; ex.advance()
+            }
+            muxer.stop(); muxer.release(); any
+        } catch (_: Exception) { false } finally { ex.release() }
     }
 
     private fun parseSpeakers(text: String, cues: List<SubCue>): Pair<List<Speaker>, Map<Int, String>>? {

@@ -6,11 +6,17 @@ on:
     branches: [main, "arena/**"]
     paths: ["android/**", ".github/workflows/build-android.yml"]
 
+permissions:
+  contents: write
+
 jobs:
   apk:
     name: Debug APK (Android twin of Video2)
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # every build is newer than the previous one, so the in-app updater can tell
+      VERSION_CODE: ${{ github.run_number }}
     defaults:
       run:
         working-directory: android
@@ -59,3 +65,26 @@ jobs:
           name: Video2-Android
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Build release APK (for in-app updates)
+        run: |
+          chmod +x gradlew 2>/dev/null || true
+          if [ -f gradlew ]; then ./gradlew :app:assembleRelease --stacktrace; else gradle :app:assembleRelease --stacktrace; fi
+
+      - name: Upload release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Video2-Android-release
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub release (main only)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: .
+        run: |
+          cp android/app/build/outputs/apk/release/*.apk Video2-android.apk
+          gh release create "android-v${{ github.run_number }}" Video2-android.apk \
+            --title "Android build ${{ github.run_number }}" \
+            --notes "Automatic build of ${{ github.sha }}" --latest=false
