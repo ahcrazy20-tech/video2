@@ -207,8 +207,9 @@ internal suspend fun analyzeGeminiDub(cacheDir: File, source: DubSource, media: 
                 else -> DubIssue.GEMINI_AUDIO
             }) }
             catch (_: Exception) { throw DubFailure(DubIssue.GEMINI_AUDIO) }
-            GeminiDubSession(source, media, directGeminiAudio(pcm, source.plan, api, ::checkSource, stage,
-                resume?.analysis(DubResume.signature(source.file.absolutePath, source.length, source.modified, media.signature))), resume)
+            GeminiDubSession(source, media, directGeminiAudio(pcm, source.plan, api, ::checkSource,
+                resume?.analysis(DubResume.signature(source.file.absolutePath, source.length, source.modified, media.signature)),
+                stage = stage), resume)
                 .also { it.checkSource(source); resume?.saveDirection(it.signature, it.direction) }
         } finally { pcm.delete() }
     }
@@ -220,8 +221,9 @@ private val skippableToneIssues = setOf(DubIssue.GEMINI_NETWORK, DubIssue.GEMINI
     DubIssue.GEMINI_ANALYSIS, DubIssue.GEMINI_MODEL, DubIssue.GEMINI_BLOCKED, DubIssue.GEMINI_SIZE)
 
 internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubApi, checkSource: () -> Unit = {},
-                                      stage: suspend (GeminiStage) -> Unit, checkpoint: AnalysisCheckpoint? = null,
-                                      retryPause: suspend (Long) -> Unit = { delay(it) }): GeminiDirection {
+                                      checkpoint: AnalysisCheckpoint? = null,
+                                      retryPause: suspend (Long) -> Unit = { delay(it) },
+                                      stage: suspend (GeminiStage) -> Unit): GeminiDirection {
     val bytes = pcm.length()
     if (bytes < 2 || bytes % 2 != 0L) throw DubFailure(DubIssue.GEMINI_AUDIO)
     if (bytes > MAX_DUB_SECONDS * SAMPLE_RATE * 2L) throw DubFailure(DubIssue.TOO_LARGE)
