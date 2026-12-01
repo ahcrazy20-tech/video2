@@ -166,11 +166,22 @@ internal fun canonicalWav(bytes: ByteArray): ByteArray? {
             if (frames < 1) return null
             val view = ByteBuffer.wrap(bytes, body, frames * 2 * channels).order(ByteOrder.LITTLE_ENDIAN)
             val samples = ShortArray(frames) { var sum = 0; repeat(channels) { sum += view.short.toInt() }; (sum / channels).toShort() }
-            return pcmToWav(rate, samples)
+            return if (rate == DUB_SAMPLE_RATE) pcmToWav(rate, samples) else pcmToWav(DUB_SAMPLE_RATE, resampleTo(samples, rate, DUB_SAMPLE_RATE))
         }
         val next = body.toLong() + declared + (declared and 1)
         if (declared == 0xffffffffL || next > bytes.size) return null
         at = next.toInt()
     }
     return null
+}
+
+private fun resampleTo(input: ShortArray, from: Int, to: Int): ShortArray {
+    val size = (input.size.toLong() * to / from).toInt().coerceAtLeast(1)
+    return ShortArray(size) { i ->
+        val pos = i.toDouble() * from / to
+        val a = pos.toInt().coerceIn(0, input.size - 1)
+        val b = (a + 1).coerceAtMost(input.size - 1)
+        val f = pos - a
+        (input[a] * (1 - f) + input[b] * f).toInt().toShort()
+    }
 }

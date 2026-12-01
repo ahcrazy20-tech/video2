@@ -205,7 +205,7 @@ internal fun DubCard(row: DubRow, ar: Boolean, onContinue: () -> Unit, onPlay: (
                 if (left > 0) Text(if (ar) "هتكمّل بعد ${formatCooldown(left, true)}" else "Can continue in ${formatCooldown(left, false)}",
                     fontSize = 12.sp, color = V2.Gold, modifier = Modifier.testTag("dubcontrol.wait.$id"))
             }
-            if (row.skipped > 0) Text(if (ar) "${row.skipped} سطر اتخطّى عشان ضيق التوقيت" else "${row.skipped} cues skipped (too tight)",
+            if (row.skipped > 0) Text(if (ar) "${row.skipped} سطر اتخطّى (ضيق توقيت أو الصوت ما اتولّدش) — «كمّل» بيعيد محاولتهم" else "${row.skipped} cues skipped (too tight or not spoken); continue retries them",
                 fontSize = 12.sp, color = V2.Gold)
             val remaining = row.totalLines - row.doneLines
             if (row.status == DubStatus.PAUSED || row.status == DubStatus.FAILED || row.status == DubStatus.WAITING) {

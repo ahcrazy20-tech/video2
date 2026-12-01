@@ -16,6 +16,7 @@ import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
 import com.ahcrazy.video2.core.dubbing.directGeminiCast
 import com.ahcrazy.video2.core.dubbing.geminiScenes
 import com.ahcrazy.video2.core.dubbing.geminiSpeakerParts
+import com.ahcrazy.video2.core.dubbing.canonicalWav
 import com.ahcrazy.video2.core.dubbing.pcmToWav
 import com.ahcrazy.video2.core.dubbing.readBatchWav
 import com.ahcrazy.video2.core.dubbing.readSpeechWav
@@ -114,6 +115,9 @@ private class GeminiTakeCache {
 }
 
 /** Where speech goes when every Gemini key is out of quota (Groq Orpheus). It keeps the same male/female casting. */
+/** One line could not be spoken by any engine: the dub skips it and carries on, and a later continue retries it. */
+internal class SkipDubLine(val line: Int, val reason: String) : Exception("line $line: $reason")
+
 internal interface GeminiSpeechFallback {
     val active: Boolean
     suspend fun activate()
@@ -188,6 +192,23 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         synchronized(storeLock) { job.members.forEachIndexed { i, m -> store.save(m.take, wavs[i]); cache.put(m.take, wavs[i]) } }
     }
 
+    /**
+     * Speaks a line with the backup voices (Groq, then Edge) and saves the result like a Gemini line, so a restart or a
+     * retry reuses it. A line no backup voice can speak is skipped ([SkipDubLine]) instead of stopping the whole dub.
+     */
+    private suspend fun speakWithFallback(fallback: GeminiSpeechFallback, line: DubLine, take: GeminiTake, output: File): SpeechPcmHint {
+        val ctx = currentCoroutineContext()
+        val wav = try {
+            fallback.synthesize(line, direction, output)
+            ctx.ensureActive()
+            canonicalWav(output.readBytes()) ?: throw DubFailure(DubIssue.SYNTHESIS, line.number)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { throw SkipDubLine(line.number, (e.cause ?: e).message ?: e.javaClass.simpleName) }
+        output.writeBytes(wav)
+        synchronized(storeLock) { resume?.save(take, wav); cache.put(take, wav) }
+        return SpeechPcmHint.GEMINI_PCM16
+    }
+
     suspend fun synthesize(api: GeminiDubApi, options: GeminiOptions, line: DubLine, output: File,
                            fallback: GeminiSpeechFallback? = null): SpeechPcmHint {
         val ctx = currentCoroutineContext()
@@ -198,14 +219,14 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         var restored = false
         if (wav == null) wav = resume?.takeOrNull(take)?.also { restored = true }
         if (wav == null) {
-            if (fallback?.active == true) return fallback.synthesize(line, direction, output)
+            if (fallback?.active == true) return speakWithFallback(fallback, line, take, output)
             wav = try { api.synthesize(take, line.number) { checkSource(source) } }
             catch (e: GeminiHttpFailure) {
                 // The router only lets a limit through after waiting out per-minute limits and trying every key.
                 // A server that stays overloaded after retries on every key also hands over to Groq instead of failing the dub.
                 if ((e.issue != DubIssue.GEMINI_LIMIT && !e.isTransient()) || fallback == null) throw e
                 fallback.activate()
-                return fallback.synthesize(line, direction, output)
+                return speakWithFallback(fallback, line, take, output)
             }
         }
         ctx.ensureActive()
