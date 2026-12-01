@@ -53,6 +53,34 @@ class DubbingPublishTest {
         }
     }
 
+    @Test fun aHalfBuiltDubNeverReplacesAFinishedOneButIsKeptWhenThereIsNone() = fixture { ctx, library, video, previous ->
+        runBlocking {
+            val source = loadDubSource(video)
+            val half = DubbedInfo("gemini", "scene-cast", "ar", 0, 3.0, partial = true)
+            fun write(file: File) = RandomAccessFile(file, "rw").use { f ->
+                TimedDubWav(f, source.plan.frames).apply { add(24000, shortArrayOf(100)); finish() }
+            }
+            val refused = runCatching { publishDub(library, video, source, half) { write(it) } }
+            assertEquals(DubIssue.SOURCE_CHANGED, (refused.exceptionOrNull() as? DubFailure)?.issue)
+            assertTrue(previous.exists())
+            library.removeDub(video.id)
+            publishDub(library, video, source, half, infoOf = { _: Unit -> half.copy(spokenMs = listOf(1_000L, 2_500L)) }) { write(it) }
+            val saved = requireNotNull(LibraryStore(ctx).byId(video.id)).dubbedInfo!!
+            assertTrue(saved.partial)
+            assertEquals(listOf(1_000L, 2_500L), saved.spokenMs)
+        }
+    }
+
+    @Test fun spokenRangesCoverOnlyTheDubbedLinesAndStopBeforeTheNextOne() {
+        val plan = com.ahcrazy.video2.core.dubbing.planDub(
+            listOf(com.ahcrazy.video2.core.model.SubCue(0, 1.0, 2.0, "a"), com.ahcrazy.video2.core.model.SubCue(1, 2.5, 3.0, "b"),
+                com.ahcrazy.video2.core.model.SubCue(2, 6.0, 7.0, "c")), 10.0)
+        val ranges = com.ahcrazy.video2.data.dubbing.spokenRangesMs(plan, listOf(plan.lines[1].number))
+        assertEquals(4, ranges.size)
+        assertEquals(1_000L, ranges[0]); assertEquals(2_500L, ranges[1])
+        assertEquals(6_000L, ranges[2]); assertEquals(8_250L, ranges[3])
+    }
+
     @Test fun failureAndCancellationAndStaleCaptionsKeepOldDubAndLeaveNoPartFile() = fixture { ctx, library, video, previous ->
         runBlocking {
             val source = loadDubSource(video)

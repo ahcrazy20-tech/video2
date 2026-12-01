@@ -42,6 +42,7 @@ import com.ahcrazy.video2.core.dubbing.GeminiOptions
 import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.data.dubbing.AndroidDubEngine
 import com.ahcrazy.video2.data.dubbing.DubRenderReport
+import com.ahcrazy.video2.data.dubbing.savePartialDub
 import com.ahcrazy.video2.data.dubbing.DubSelection
 import com.ahcrazy.video2.data.dubbing.DubSource
 import com.ahcrazy.video2.data.dubbing.GeminiDubApi
@@ -251,6 +252,17 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         }
     }
     /** Runs the missing speech lines on several (key, model) lanes at once; the in-order render then finds them ready. */
+    val partialState = remember { object { var last = -1_000; var job: Job? = null } }
+    /** Every so often turns the lines finished so far into a playable, partly dubbed track (best effort, never fails the run). */
+    fun maybePartial(selection: DubSelection.Gemini, count: Int, every: Int = 15) {
+        if (count - partialState.last < every || partialState.job?.isActive == true) return
+        val snapshot = sourceVideo ?: return
+        val captions = source ?: return
+        partialState.last = count
+        partialState.job = scope.launch(Dispatchers.IO) {
+            if (savePartialDub(library, snapshot, captions, selection.session, selection.options)) withContext(Dispatchers.Main) { refreshSaved() }
+        }
+    }
     suspend fun speechPrefetch(selection: DubSelection.Gemini) {
         val opts = selection.options
         val pool = geminiPool ?: return
@@ -271,6 +283,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 withContext(Dispatchers.Main.immediate) {
                     lanePanel = p
                     progress = DubProgress(p.done, p.total)
+                    maybePartial(selection, p.done)
                 }
                 withContext(Dispatchers.IO) { resume.recordState(DubRunState.RUNNING) }
             }
@@ -403,7 +416,12 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 withContext(Dispatchers.IO) { checkDubSpace(library.dubsDir, captions.plan) }
                 var skipRemaining = false
                 val chosen = pick(captions)
-                if (chosen is DubSelection.Gemini) speechPrefetch(chosen)
+                if (chosen is DubSelection.Gemini) {
+                    partialState.last = 0
+                    maybePartial(chosen, 15) // lines saved by an earlier run are playable right away
+                    speechPrefetch(chosen)
+                    partialState.last = 0
+                }
                 val report = saveDub(ctx, library, snapshot, captions, chosen, onUnfittable = { line ->
                     withContext(Dispatchers.Main.immediate) {
                         if (skipRemaining) true else {
@@ -418,6 +436,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                     withContext(Dispatchers.Main.immediate) {
                         progress = DubProgress(done, total)
                         resumed = geminiSession?.resumedLines ?: 0
+                        (chosen as? DubSelection.Gemini)?.let { maybePartial(it, done, 30) }
                     }
                 }
                 withContext(Dispatchers.IO) { log?.recordState(DubRunState.DONE, skipped = report.skipped + report.unspoken) }

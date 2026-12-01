@@ -165,7 +165,12 @@ data class DetectedMedia(
 
 data class LibraryFolder(val id: String = UUID.randomUUID().toString(), val name: String, val createdAt: Long = System.currentTimeMillis())
 
-data class DubbedInfo(val provider: String, val voice: String, val language: String, val createdAt: Long, val totalDuration: Double)
+/**
+ * [partial] marks a track built while dubbing is still running: it only has the lines finished so far, and [spokenMs]
+ * (start, end pairs) says where; the player keeps the original audio everywhere else.
+ */
+data class DubbedInfo(val provider: String, val voice: String, val language: String, val createdAt: Long, val totalDuration: Double,
+                      val partial: Boolean = false, val spokenMs: List<Long> = emptyList())
 
 data class SavedVideo(
     val id: String = UUID.randomUUID().toString(), val title: String, val sourceUrl: String,

@@ -136,6 +136,8 @@ class LibraryStore(ctx: Context) {
         val current = byId(source.id)?.takeIf { it.localPath == source.localPath && it.subtitleFiles == source.subtitleFiles &&
             it.subtitleTargetLang == source.subtitleTargetLang } ?: return null
         if (!track.isFile) return null
+        // A half-built track never replaces a finished dub.
+        if (info.partial && current.dubbedInfo?.partial != true && current.hasDubbedAudio) return null
         val updated = current.copy(dubbedAudioPath = track.absolutePath, dubbedInfo = info)
         commit(_videos.value.map { if (it.id == current.id) updated else it }, verifyWrite = true)
         return current
@@ -167,7 +169,8 @@ class LibraryStore(ctx: Context) {
         put("dubbedAudioPath", v.dubbedAudioPath ?: JSONObject.NULL)
         v.dubbedInfo?.let { d ->
             put("dubbedInfo", JSONObject().put("provider", d.provider).put("voice", d.voice).put("language", d.language)
-                .put("createdAt", d.createdAt).put("totalDuration", d.totalDuration))
+                .put("createdAt", d.createdAt).put("totalDuration", d.totalDuration)
+                .put("partial", d.partial).put("spokenMs", org.json.JSONArray(d.spokenMs)))
         }
     }
 
@@ -186,7 +189,8 @@ class LibraryStore(ctx: Context) {
         dubbedAudioPath = o.optStringOrNull("dubbedAudioPath"),
         dubbedInfo = o.optJSONObject("dubbedInfo")?.let { d ->
             d.optDouble("totalDuration").takeIf { it.isFinite() && it > 0 }?.let {
-                DubbedInfo(d.optString("provider"), d.optString("voice"), d.optString("language"), d.optLong("createdAt"), it)
+                DubbedInfo(d.optString("provider"), d.optString("voice"), d.optString("language"), d.optLong("createdAt"), it,
+                    d.optBoolean("partial"), d.optJSONArray("spokenMs")?.let { a -> List(a.length()) { i -> a.optLong(i) } } ?: emptyList())
             }
         }, lastPlayedAt = o.optLong("lastPlayedAt")
     )
