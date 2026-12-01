@@ -47,10 +47,10 @@ class GeminiRetryTest {
         val used = mutableListOf<String>()
         var slept = 0
         // 500 is switched at once on every model, so the whole chain fails and only the backoff pass can recover.
-        val c = client(used) { n -> if (n < 3) 500 to "boom" else 200 to ok }
+        val c = client(used) { n -> if (n < 5) 500 to "boom" else 200 to ok }
         assertEquals("1. hi", c.chat("gemini", "k", "s", "u", cooldowns = ModelCooldowns(), sleep = { slept++ }))
         assertEquals(1, slept)
-        assertEquals(4, used.size)
+        assertEquals(6, used.size)
     }
 
     @Test fun dailyQuotaIsNotRetriedWithPauses() {
