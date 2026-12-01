@@ -79,8 +79,9 @@ internal fun DubbingPanel(
     onAzureSettings: (() -> Unit)? = null, onGeminiSettings: (() -> Unit)? = null,
     onGeminiPreview: (GeminiOptions) -> Unit = {}, onGeminiSave: (GeminiOptions) -> Unit = {},
     onGeminiDirection: (GeminiDirection) -> Unit = {}, onGeminiFallbackChange: () -> Unit = {},
+    initialProvider: DubProvider = DubProvider.ANDROID,
 ) {
-    var provider by remember { mutableStateOf(DubProvider.ANDROID) }
+    var provider by remember { mutableStateOf(initialProvider) }
     val azure = provider == DubProvider.AZURE
     val gemini = provider == DubProvider.GEMINI
     val catalog = when (provider) {

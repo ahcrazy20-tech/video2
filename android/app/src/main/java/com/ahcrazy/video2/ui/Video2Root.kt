@@ -58,6 +58,7 @@ import com.ahcrazy.video2.ui.theme.Video2Theme
 import com.ahcrazy.video2.ui.theme.Video2Appearance
 import com.ahcrazy.video2.ui.theme.galaxyBackground
 import com.ahcrazy.video2.ui.translate.ConversionScreen
+import com.ahcrazy.video2.ui.dubbing.DubbingControlScreen
 import com.ahcrazy.video2.ui.dubbing.DubbingSheet
 import com.ahcrazy.video2.ui.translate.SubtitleReviewScreen
 import com.ahcrazy.video2.ui.translate.TranslateScreen
@@ -102,6 +103,8 @@ fun Video2Root() {
     var dubTarget by remember { mutableStateOf<SavedVideo?>(null) }
     var apiKeyRequest by remember { mutableStateOf<String?>(null) }
     var showConvert by remember { mutableStateOf(false) }
+    var showDubControl by remember { mutableStateOf(false) }
+    var dubPreferGemini by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     Video2Theme(rtl = ar, appearance = Video2Appearance.fromStored(appearance)) {
@@ -115,6 +118,9 @@ fun Video2Root() {
                     startAtSec = startAtSec, onBack = { playingVideo = null; playingStream = null; startAtSec = null })
                 reviewJob != null -> SubtitleReviewScreen(reviewJob!!, ar) { reviewJob = null }
                 showConvert -> ConversionScreen(ar) { showConvert = false }
+                showDubControl -> DubbingControlScreen(ar, sheetOpen = dubTarget != null, onBack = { showDubControl = false },
+                    onContinue = { video, gemini -> dubPreferGemini = gemini; dubTarget = video },
+                    onPlay = { playingVideo = it })
                 else -> AppTabs(tab, lang, tabState, onSelect = ::selectTab,
                     immersive = tab == AppTab.BROWSER && session?.current?.fullscreen != null) { active ->
                     when (active) {
@@ -131,7 +137,8 @@ fun Video2Root() {
                             onReview = { v ->
                                 app.translations.jobs.value.firstOrNull { it.videoId == v.id }?.let { reviewJob = it }
                             },
-                            onDub = { dubTarget = it },
+                            onDub = { dubPreferGemini = false; dubTarget = it },
+                            onDubControl = { showDubControl = true },
                             onConvert = { showConvert = true })
                         AppTab.TRANSLATE -> TranslateScreen(ar, translatePreselect, { translatePreselect = null }, onReviewJob = { reviewJob = it })
                         AppTab.DOWNLOADS -> DownloadsScreen(ar, onOpenSource = { job -> browserRecovery = job; tab = AppTab.BROWSER },
@@ -148,8 +155,9 @@ fun Video2Root() {
                 onOpenBrowser = { url -> browserUrl = url; tab = AppTab.BROWSER; playingVideo = null; playingStream = null },
                 onOpenDownloads = { tab = AppTab.DOWNLOADS })
             if (!locked) dubTarget?.let { v ->
-                DubbingSheet(v, ar, onOpenSettings = { dubTarget = null; selectTab(AppTab.SETTINGS) },
-                    onOpenGeminiSettings = { dubTarget = null; apiKeyRequest = "gemini"; selectTab(AppTab.SETTINGS) }) { dubTarget = null }
+                DubbingSheet(v, ar, onOpenSettings = { dubTarget = null; showDubControl = false; selectTab(AppTab.SETTINGS) },
+                    onOpenGeminiSettings = { dubTarget = null; showDubControl = false; apiKeyRequest = "gemini"; selectTab(AppTab.SETTINGS) },
+                    preferGemini = dubPreferGemini) { dubTarget = null }
             }
         }
     }

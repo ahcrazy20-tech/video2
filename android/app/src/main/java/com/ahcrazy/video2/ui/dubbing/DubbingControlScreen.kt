@@ -1,0 +1,250 @@
+package com.ahcrazy.video2.ui.dubbing
+
+import android.content.Context
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Waves
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ahcrazy.video2.app
+import com.ahcrazy.video2.core.dubbing.DubFailure
+import com.ahcrazy.video2.core.dubbing.DubProvider
+import com.ahcrazy.video2.core.model.SavedVideo
+import com.ahcrazy.video2.data.dubbing.DubResume
+import com.ahcrazy.video2.data.dubbing.DubRow
+import com.ahcrazy.video2.data.dubbing.DubStatus
+import com.ahcrazy.video2.data.dubbing.buildDubRow
+import com.ahcrazy.video2.data.dubbing.dubCheckpointExists
+import com.ahcrazy.video2.data.dubbing.loadGeminiDubKeys
+import com.ahcrazy.video2.data.dubbing.loadGroqDubConfig
+import com.ahcrazy.video2.data.dubbing.orderDubRows
+import com.ahcrazy.video2.data.dubbing.quotaResetFor
+import com.ahcrazy.video2.ui.components.EmptyState
+import com.ahcrazy.video2.ui.components.GlassCard
+import com.ahcrazy.video2.ui.components.cooldownSeconds
+import com.ahcrazy.video2.ui.components.formatCooldown
+import com.ahcrazy.video2.ui.theme.V2
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+internal data class DubBoard(val rows: List<DubRow>, val keyCount: Int, val parkedKeys: Int, val groqReady: Boolean)
+
+/**
+ * The dubbing control screen: how much of each video is dubbed, what it's waiting for, and the buttons to carry on.
+ * It only reads what the dubbing sheet already saved (finished voice lines, speaker analysis, last state); it never calls a service.
+ */
+@Composable
+internal fun DubbingControlScreen(ar: Boolean, sheetOpen: Boolean, onBack: () -> Unit,
+                                  onContinue: (SavedVideo, Boolean) -> Unit, onPlay: (SavedVideo) -> Unit) {
+    val ctx = LocalContext.current
+    val app = (ctx as android.app.Activity).app()
+    val videos by app.library.videos.collectAsState()
+    val scope = rememberCoroutineScope()
+    var refresh by remember { mutableIntStateOf(0) }
+    var restart by remember { mutableStateOf<SavedVideo?>(null) }
+    var removeAudio by remember { mutableStateOf<SavedVideo?>(null) }
+    val board by produceState<DubBoard?>(null, videos, refresh, sheetOpen) {
+        // Re-read after the sheet closes: it may have saved more lines.
+        if (!sheetOpen) value = withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val keys = runCatching { loadGeminiDubKeys(app.settings) }.getOrNull()
+            val slots = keys?.slots?.zip(keys.configs) { slot, config -> "$slot-${config.fingerprint}" }.orEmpty()
+            val health = ctx.getSharedPreferences("gemini-key-health", Context.MODE_PRIVATE).all
+                .mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }.toMap()
+            val reset = quotaResetFor(health, slots, now)
+            val rows = videos.filter { it.hasSubtitles || it.hasDubbedAudio }.map { video ->
+                val resume = DubResume.forVideo(ctx.cacheDir, video.id)
+                buildDubRow(video, resume.readProgress(), dubCheckpointExists(resume.folder), reset, now)
+            }
+            DubBoard(orderDubRows(rows), slots.size, slots.count { (health["$it:SPEECH"] ?: 0L) > now },
+                runCatching { loadGroqDubConfig(app.settings) != null }.getOrDefault(false))
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(V2.Bg).padding(14.dp).testTag("dubcontrol.screen")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack, modifier = Modifier.testTag("dubcontrol.back")) { Text("← " + if (ar) "رجوع" else "Back") }
+            Text(if (ar) "شاشة تحكم الدبلجة" else "Dubbing control", fontWeight = FontWeight.Bold, fontSize = 18.sp,
+                modifier = Modifier.weight(1f))
+            TextButton(onClick = { refresh++ }, modifier = Modifier.testTag("dubcontrol.refresh")) { Text(if (ar) "تحديث" else "Refresh") }
+        }
+        val current = board
+        when {
+            current == null -> Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center) { CircularProgressIndicator() }
+            current.rows.isEmpty() -> EmptyState(Icons.Outlined.Waves,
+                if (ar) "مفيش فيديوهات جاهزة للدبلجة" else "No videos ready to dub",
+                if (ar) "الفيديو لازم يكون له ترجمة محفوظة الأول. بعد ما تترجمه هيظهر هنا."
+                else "A video needs saved subtitles first. Once translated it will appear here.")
+            else -> {
+                Text(if (ar) "كل فيديو بيظهر هنا بنسبة الدبلجة بتاعته. «كمّل» بيفتح الدبلجة وبيكمّل من آخر سطر اتحفظ من غير ما يصرف طلبات على السطور اللي خلصت."
+                    else "Each video shows how much of it is dubbed. “Continue” opens dubbing and resumes after the last saved line without spending requests on finished lines.",
+                    fontSize = 12.sp, color = V2.TextDim, modifier = Modifier.padding(bottom = 8.dp))
+                if (current.keyCount > 0 || current.groqReady) GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                    Text(keysLine(ar, current), fontSize = 12.sp, color = V2.TextDim, modifier = Modifier.testTag("dubcontrol.keys"))
+                }
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(current.rows, key = { it.video.id }) { row ->
+                        DubCard(row, ar, onContinue = { onContinue(row.video, row.hasCheckpoint || row.provider == DubProvider.GEMINI.id) },
+                            onPlay = { onPlay(row.video) }, onRestart = { restart = row.video }, onRemoveAudio = { removeAudio = row.video })
+                    }
+                }
+            }
+        }
+    }
+    restart?.let { video ->
+        AlertDialog(onDismissRequest = { restart = null },
+            title = { Text(if (ar) "نبدأ الدبلجة من الأول؟" else "Restart dubbing from scratch?") },
+            text = { Text(if (ar) "هيتمسح التقدم المحفوظ (السطور اللي اتولّدت وتحليل المتحدثين)، وأي كمّل بعد كده هيصرف طلبات جديدة. الدبلجة اللي محفوظة في المكتبة بتفضل لحد ما تحفظ واحدة جديدة."
+                else "Saved progress (generated lines and speaker analysis) will be erased, and continuing spends new requests. The dub already in your library stays until you save a new one.") },
+            confirmButton = { TextButton(onClick = {
+                restart = null
+                scope.launch { withContext(Dispatchers.IO) { DubResume.forVideo(ctx.cacheDir, video.id).clear() }; refresh++ }
+            }, modifier = Modifier.testTag("dubcontrol.restart.confirm")) { Text(if (ar) "ابدأ من الأول" else "Restart", color = V2.Danger) } },
+            dismissButton = { TextButton(onClick = { restart = null }) { Text(if (ar) "إلغاء" else "Cancel") } })
+    }
+    removeAudio?.let { video ->
+        AlertDialog(onDismissRequest = { removeAudio = null },
+            title = { Text(if (ar) "نمسح صوت الدبلجة؟" else "Delete the dubbed audio?") },
+            text = { Text(if (ar) "هيتمسح صوت الدبلجة المحفوظ للفيديو ده بس. الفيديو والترجمة والتقدم المحفوظ مش هيتأثروا، وتقدر تعمل الدبلجة تاني من غير طلبات جديدة للسطور اللي خلصت."
+                else "Only this video's saved dubbed audio is removed. The video, subtitles and saved progress stay, and you can rebuild it without new requests for finished lines.") },
+            confirmButton = { TextButton(onClick = {
+                removeAudio = null
+                scope.launch { withContext(Dispatchers.IO) { app.library.removeDub(video.id) }; refresh++ }
+            }, modifier = Modifier.testTag("dubcontrol.remove.confirm")) { Text(if (ar) "امسح" else "Delete", color = V2.Danger) } },
+            dismissButton = { TextButton(onClick = { removeAudio = null }) { Text(if (ar) "إلغاء" else "Cancel") } })
+    }
+}
+
+private fun keysLine(ar: Boolean, board: DubBoard): String {
+    val waiting = board.parkedKeys
+    return if (ar) {
+        "مفاتيح Gemini: ${board.keyCount}" + (if (waiting > 0) " ($waiting منها واقف لحد تجديد الحصة)" else "") +
+            " · " + if (board.groqReady) "Groq جاهز كاحتياطي" else "مفيش مفتاح Groq"
+    } else {
+        "Gemini keys: ${board.keyCount}" + (if (waiting > 0) " ($waiting waiting for quota reset)" else "") +
+            " · " + if (board.groqReady) "Groq ready as fallback" else "No Groq key"
+    }
+}
+
+internal fun formatDubTime(seconds: Double): String {
+    val total = seconds.toLong().coerceAtLeast(0)
+    val h = total / 3600; val m = total / 60 % 60; val s = total % 60
+    return if (h > 0) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s) else String.format(Locale.ROOT, "%d:%02d", m, s)
+}
+
+internal fun DubStatus.label(ar: Boolean) = when (this) {
+    DubStatus.NOT_STARTED -> if (ar) "لسه ما بدأتش" else "Not started"
+    DubStatus.RUNNING -> if (ar) "شغّالة دلوقتي" else "In progress"
+    DubStatus.WAITING -> if (ar) "مستنية الحصة" else "Waiting for quota"
+    DubStatus.PAUSED -> if (ar) "واقفة في النص" else "Paused"
+    DubStatus.FAILED -> if (ar) "وقفت بسبب خطأ" else "Failed"
+    DubStatus.PARTIAL -> if (ar) "مدبلجة مع سطور متخطّية" else "Dubbed, some cues skipped"
+    DubStatus.COMPLETE -> if (ar) "مكتملة" else "Complete"
+}
+
+private fun DubStatus.color(): Color = when (this) {
+    DubStatus.COMPLETE -> V2.Mint
+    DubStatus.FAILED -> V2.Danger
+    DubStatus.WAITING, DubStatus.PAUSED, DubStatus.PARTIAL -> V2.Gold
+    DubStatus.RUNNING -> V2.Mint
+    DubStatus.NOT_STARTED -> V2.TextDim
+}
+
+@Composable
+internal fun DubCard(row: DubRow, ar: Boolean, onContinue: () -> Unit, onPlay: () -> Unit, onRestart: () -> Unit, onRemoveAudio: () -> Unit) {
+    val id = row.video.id
+    GlassCard(Modifier.fillMaxWidth().testTag("dubcontrol.card.$id")) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(row.video.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(row.status.label(ar) + if (row.percent > 0 || row.totalLines > 0) " · ${row.percent}%" else "",
+                fontSize = 12.sp, color = row.status.color(), modifier = Modifier.testTag("dubcontrol.status.$id"))
+            if (row.status != DubStatus.NOT_STARTED) LinearProgressIndicator(progress = { row.fraction },
+                modifier = Modifier.fillMaxWidth().testTag("dubcontrol.progress.$id"), color = V2.Accent)
+            if (row.totalLines > 0) Text(if (ar) "${row.doneLines} من ${row.totalLines} سطر اتدبلج · ${formatDubTime(row.doneSec)} من ${formatDubTime(row.totalSec)}"
+                else "${row.doneLines} of ${row.totalLines} lines dubbed · ${formatDubTime(row.doneSec)} of ${formatDubTime(row.totalSec)}",
+                fontSize = 12.sp, color = V2.TextDim, modifier = Modifier.testTag("dubcontrol.counts.$id"))
+            else if (row.video.hasDubbedAudio) Text(if (ar) "الدبلجة محفوظة (${formatDubTime(row.totalSec)})" else "Dub saved (${formatDubTime(row.totalSec)})",
+                fontSize = 12.sp, color = V2.TextDim)
+            if (row.waitUntilMs > 0) {
+                val left = cooldownSeconds(row.waitUntilMs)
+                if (left > 0) Text(if (ar) "هتكمّل بعد ${formatCooldown(left, true)}" else "Can continue in ${formatCooldown(left, false)}",
+                    fontSize = 12.sp, color = V2.Gold, modifier = Modifier.testTag("dubcontrol.wait.$id"))
+            }
+            if (row.skipped > 0) Text(if (ar) "${row.skipped} سطر اتخطّى عشان ضيق التوقيت" else "${row.skipped} cues skipped (too tight)",
+                fontSize = 12.sp, color = V2.Gold)
+            val remaining = row.totalLines - row.doneLines
+            if (row.status == DubStatus.PAUSED || row.status == DubStatus.FAILED || row.status == DubStatus.WAITING) {
+                if (remaining > 0) Text(if (ar) "باقي $remaining سطر" else "$remaining lines left", fontSize = 12.sp, color = V2.TextDim)
+            }
+            row.issue?.let { Text(DubFailure(it).dubMessage(ar), fontSize = 12.sp, color = V2.Danger, maxLines = 4, overflow = TextOverflow.Ellipsis) }
+            if (row.video.hasDubbedAudio) Text(if (ar) "المزوّد: ${providerName(row.provider)}" else "Provider: ${providerName(row.provider)}",
+                fontSize = 11.sp, color = V2.TextDim)
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (row.status != DubStatus.COMPLETE) Button(onClick = onContinue, enabled = row.canContinue,
+                    modifier = Modifier.weight(1f).testTag("dubcontrol.continue.$id")) {
+                    Text(when (row.status) {
+                        DubStatus.NOT_STARTED -> if (ar) "ابدأ الدبلجة" else "Start dubbing"
+                        DubStatus.PARTIAL -> if (ar) "دبلج تاني" else "Dub again"
+                        else -> if (ar) "كمّل من مكان ما وقفت" else "Continue where it stopped"
+                    }, fontSize = 12.sp)
+                } else OutlinedButton(onClick = onContinue, modifier = Modifier.weight(1f).testTag("dubcontrol.continue.$id")) {
+                    Text(if (ar) "إعادة الدبلجة" else "Dub again", fontSize = 12.sp)
+                }
+                if (row.video.hasDubbedAudio) OutlinedButton(onClick = onPlay, modifier = Modifier.weight(1f).testTag("dubcontrol.play.$id")) {
+                    Text(if (ar) "شغّل" else "Play", fontSize = 12.sp)
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (row.hasCheckpoint) TextButton(onClick = onRestart, modifier = Modifier.testTag("dubcontrol.restart.$id")) {
+                    Text(if (ar) "ابدأ من الأول" else "Restart", fontSize = 12.sp, color = V2.Danger)
+                }
+                if (row.video.hasDubbedAudio) TextButton(onClick = onRemoveAudio, modifier = Modifier.testTag("dubcontrol.remove.$id")) {
+                    Text(if (ar) "امسح صوت الدبلجة" else "Delete dubbed audio", fontSize = 12.sp, color = V2.Danger)
+                }
+            }
+        }
+    }
+}
+
+private fun providerName(provider: String?) = when (provider) {
+    DubProvider.GEMINI.id -> "Gemini"
+    DubProvider.AZURE.id -> "Azure"
+    DubProvider.ANDROID.id -> "Android"
+    null, "" -> "—"
+    else -> provider
+}
