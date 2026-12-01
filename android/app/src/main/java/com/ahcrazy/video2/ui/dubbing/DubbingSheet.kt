@@ -250,7 +250,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         val opts = selection.options
         val pool = geminiPool ?: return
         val settings = TtsSettings(
-            models = listOfNotNull(GeminiDubModel.SPEAK.takeIf { opts.speechFlash }, GeminiDubModel.SPEAK_LITE.takeIf { opts.speechLite }),
+            models = listOfNotNull(GeminiDubModel.SPEAK.takeIf { opts.speechFlash }, GeminiDubModel.SPEAK_LITE.takeIf { opts.speechLite }, GeminiDubModel.SPEAK_31.takeIf { opts.speech31 }),
             maxLanes = opts.parallelLanes, mixModels = opts.mixModels)
         // Keys that a key test showed to be from one Google project share a quota and count as one lane per model.
         val projects = withContext(Dispatchers.IO) { geminiKeyInfos(ctx, loadGeminiDubKeys(app.settings).slots) }.map { it.project }
@@ -323,7 +323,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
 
     fun errorNotice(error: Exception): DubNotice {
         val stage = geminiStage?.label(ar) ?: when ((error as? GeminiHttpFailure)?.model) {
-            GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE -> GeminiTask.SPEECH.label(ar)
+            GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE, GeminiDubModel.SPEAK_31 -> GeminiTask.SPEECH.label(ar)
             else -> null
         }
         val pool = geminiPool
