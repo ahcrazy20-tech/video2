@@ -141,6 +141,14 @@ class LibraryStore(ctx: Context) {
         return current
     }
 
+    /** Remove only the dubbed audio of a video; the video, captions and everything else stay as they are. */
+    @Synchronized internal fun removeDub(id: String) {
+        val video = byId(id) ?: return
+        val path = video.dubbedAudioPath ?: return
+        commit(_videos.value.map { if (it.id == id) it.copy(dubbedAudioPath = null, dubbedInfo = null) else it }, verifyWrite = true)
+        runCatching { File(path).delete() }
+    }
+
     @Synchronized fun createFolder(name: String) = commit(_videos.value, _folders.value + LibraryFolder(name = name))
     @Synchronized fun deleteFolder(folder: LibraryFolder) {
         commit(_videos.value.map { if (it.folderId == folder.id) it.copy(folderId = null) else it },

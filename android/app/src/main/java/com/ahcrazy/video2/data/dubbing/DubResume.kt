@@ -10,7 +10,9 @@ import com.ahcrazy.video2.core.dubbing.GeminiSpeechWord
 import com.ahcrazy.video2.core.dubbing.GeminiTake
 import com.ahcrazy.video2.core.dubbing.GeminiTone
 import com.ahcrazy.video2.core.dubbing.DubPlan
+import com.ahcrazy.video2.core.dubbing.GeminiOptions
 import com.ahcrazy.video2.core.dubbing.geminiPresets
+import com.ahcrazy.video2.core.dubbing.take
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -66,6 +68,46 @@ internal class DubResume(private val dir: File, private val now: () -> Long = Sy
 
     fun clear() { runCatching { dir.deleteRecursively() } }
 
+    // --- Progress record for the dubbing control screen (plan.json = which lines, state.json = what the render is doing) ---
+
+    /** Remember which lines this render needs and where each one's audio is kept, so progress can be counted without a run. */
+    fun recordPlan(plan: DubPlan, direction: GeminiDirection, options: GeminiOptions) {
+        runCatching {
+            val marks = plan.lines.mapNotNull { line ->
+                direction.take(line, options)?.let { DubLineMark(line.number, takeFile(it).name, dubMsOf(line.start, line.end)) }
+            }
+            writeAtomically("plan.json", dubMarksToJson(marks).toString())
+        }
+    }
+
+    fun recordState(state: DubRunState, issue: String? = null, retryAtMs: Long = 0L, skipped: List<Int>? = null) {
+        runCatching {
+            synchronized(stateLock) {
+                val keep = if (skipped != null) emptyList() else runCatching {
+                    File(dir, "state.json").takeIf { it.isFile }?.let { dubProgressFromJson(emptyList(), JSONObject(it.readText())).skipped }
+                }.getOrNull().orEmpty()
+                writeAtomically("state.json", dubStateToJson(state, issue, retryAtMs, skipped, now(), keep).toString())
+            }
+        }
+    }
+
+    fun readProgress(): DubProgressRecord? = runCatching {
+        val plan = File(dir, "plan.json").takeIf { it.isFile && it.length() < 8L * 1024 * 1024 }
+        val state = File(dir, "state.json").takeIf { it.isFile && it.length() < 1024 * 1024 }
+        if (plan == null && state == null) return null
+        dubProgressFromJson(plan?.let { dubMarksFromJson(JSONObject(it.readText())) }.orEmpty(), state?.let { JSONObject(it.readText()) })
+    }.getOrNull()
+
+    /** Folder that holds the saved voice lines, for existence checks. */
+    val folder: File get() = dir
+
+    private fun writeAtomically(name: String, text: String) {
+        dir.mkdirs()
+        val tmp = File(dir, "$name.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(File(dir, name))) tmp.delete()
+    }
+
     /** Finished speaker parts and tone scenes of the analysis for this exact source (see [AnalysisCheckpoint]). */
     fun analysis(signature: String) = AnalysisCheckpoint(dir, signature)
 
@@ -75,6 +117,7 @@ internal class DubResume(private val dir: File, private val now: () -> Long = Sy
     }.getOrDefault(0)
 
     companion object {
+        private val stateLock = Any()
         fun forVideo(cacheDir: File, videoId: String) = DubResume(File(cacheDir, "kadr-dub-resume/" + sha(videoId)))
         fun signature(vararg parts: Any?): String = sha(parts.joinToString("|"))
     }

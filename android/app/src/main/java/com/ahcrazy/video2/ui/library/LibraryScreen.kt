@@ -78,7 +78,7 @@ import java.util.UUID
 fun LibraryScreen(
     ar: Boolean, onPlay: (SavedVideo) -> Unit, onTranslate: (SavedVideo) -> Unit,
     onReview: (SavedVideo) -> Unit, onDub: (SavedVideo) -> Unit, onConvert: () -> Unit,
-    onPlayAt: (SavedVideo, Double) -> Unit = { video, _ -> onPlay(video) }
+    onPlayAt: (SavedVideo, Double) -> Unit = { video, _ -> onPlay(video) }, onDubControl: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val app = (ctx as android.app.Activity).app()
@@ -205,6 +205,9 @@ fun LibraryScreen(
                             DropdownMenuItem(text = { Text(if (ar) "مجلد جديد" else "New folder") },
                                 leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, null) },
                                 onClick = { menu = false; titleInput = ""; newFolder = true })
+                            DropdownMenuItem(text = { Text(if (ar) "شاشة تحكم الدبلجة" else "Dubbing control") },
+                                leadingIcon = { Icon(Icons.Outlined.Waves, null) }, modifier = Modifier.testTag("library.dubcontrol"),
+                                onClick = { menu = false; onDubControl() })
                             DropdownMenuItem(text = { Text(if (ar) "تحويل ملف" else "Convert a file") },
                                 leadingIcon = { Icon(Icons.Outlined.Transform, null) }, onClick = { menu = false; onConvert() })
                         }

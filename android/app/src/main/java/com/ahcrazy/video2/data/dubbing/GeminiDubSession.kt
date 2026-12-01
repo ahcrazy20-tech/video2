@@ -132,6 +132,9 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
     fun withDirection(direction: GeminiDirection) = GeminiDubSession(source, media, direction, cache, resume)
         .also { resume?.saveDirection(it.signature, direction) }
 
+    /** Saves which lines this render covers so the dubbing control screen can show progress between runs. */
+    fun recordPlan(options: GeminiOptions) { resume?.recordPlan(source.plan, direction, options) }
+
     /** Call at the start of a render so the counter only reflects that run. */
     fun startRender() { resumedLines = 0 }
 
