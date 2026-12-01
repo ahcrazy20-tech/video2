@@ -7,6 +7,7 @@ import com.ahcrazy.video2.core.dubbing.GeminiDirection
 import com.ahcrazy.video2.core.dubbing.groqSpeechText
 import com.ahcrazy.video2.core.dubbing.groqVoiceFor
 import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
+import com.ahcrazy.video2.core.dubbing.canonicalWav
 import com.ahcrazy.video2.core.dubbing.groqChunks
 import com.ahcrazy.video2.core.dubbing.isMostlyArabic
 import com.ahcrazy.video2.core.dubbing.monoPcm16Header
@@ -96,7 +97,10 @@ internal class GroqDubEngine(private val config: GroqDubConfig, private val http
     suspend fun synthesize(model: String, voice: String, text: String, line: Int, output: File): SpeechPcmHint {
         val pieces = groqChunks(text)
         if (pieces.isEmpty()) throw DubFailure(DubIssue.SYNTHESIS, line)
-        val wavs = pieces.map { speak(model, voice, it, line) }
+        val dir = output.absoluteFile.parentFile
+        // Whatever the server sends (streaming WAV headers, stereo, even MP3) is turned into a clean mono WAV here, so
+        // a quirk of its header can't make the rest of the pipeline reject the line.
+        val wavs = pieces.map { toCleanWav(speak(model, voice, it, line), dir, line) }
         currentCoroutineContext().ensureActive()
         if (wavs.size == 1) { output.writeBytes(wavs[0]); return SpeechPcmHint.HEADER }
         joinWavs(wavs, output, line)
@@ -176,3 +180,7 @@ internal class GroqDubEngine(private val config: GroqDubConfig, private val http
         output.outputStream().use { it.write(monoPcm16Header(rate, total * 2L)); it.write(buffer.array()) }
     }
 }
+
+private fun toCleanWav(bytes: ByteArray, dir: File, line: Int): ByteArray =
+    canonicalWav(bytes) ?: try { mp3ToWav(bytes, dir) } catch (e: DubFailure) { throw DubFailure(e.issue, line) }
+    catch (_: Exception) { throw DubFailure(DubIssue.AUDIO_FORMAT, line) }

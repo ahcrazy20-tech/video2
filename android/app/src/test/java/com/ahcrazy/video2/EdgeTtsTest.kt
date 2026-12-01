@@ -92,7 +92,7 @@ class EdgeTtsTest {
     @Test fun edgeSpeaksWhenGroqCannot_andGroqIsSkippedForTheNextLines() = runBlocking<Unit> {
         var now = 0L
         val groq = Fake(DubFailure(DubIssue.GROQ_TERMS)); val edge = Fake()
-        val chain = ChainedSpeechFallback(groq, edge) { now }
+        val chain = ChainedSpeechFallback(groq, edge, validate = { _, _ -> }, now = { now })
         val d = direction(listOf(GeminiRegister.MASCULINE))
         repeat(3) { chain.synthesize(line, d, File("x")) }
         assertEquals(1, groq.calls) // asked once, then skipped
@@ -104,14 +104,21 @@ class EdgeTtsTest {
 
     @Test fun withoutGroqEdgeIsTheOnlyFallback() = runBlocking<Unit> {
         val edge = Fake()
-        ChainedSpeechFallback(null, edge).synthesize(line, direction(listOf(GeminiRegister.FEMININE)), File("x"))
+        ChainedSpeechFallback(null, edge, validate = { _, _ -> }).synthesize(line, direction(listOf(GeminiRegister.FEMININE)), File("x"))
         assertEquals(1, edge.calls)
         assertTrue(ChainedSpeechFallback(null, edge).active)
     }
 
+    @Test fun groqAudioThatCannotBeReadFallsThroughToEdge() = runBlocking<Unit> {
+        val groq = Fake(); val edge = Fake()
+        val chain = ChainedSpeechFallback(groq, edge, validate = { _, _ -> throw DubFailure(DubIssue.AUDIO_FORMAT) })
+        chain.synthesize(line, direction(listOf(GeminiRegister.MASCULINE)), File("x"))
+        assertEquals(1, groq.calls); assertEquals(1, edge.calls)
+    }
+
     @Test fun workingGroqIsUsedAndEdgeIsLeftAlone() = runBlocking<Unit> {
         val groq = Fake(); val edge = Fake()
-        ChainedSpeechFallback(groq, edge).synthesize(line, direction(listOf(GeminiRegister.MASCULINE)), File("x"))
+        ChainedSpeechFallback(groq, edge, validate = { _, _ -> }).synthesize(line, direction(listOf(GeminiRegister.MASCULINE)), File("x"))
         assertEquals(1, groq.calls); assertEquals(0, edge.calls)
     }
 }

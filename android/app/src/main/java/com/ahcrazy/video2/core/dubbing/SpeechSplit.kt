@@ -138,3 +138,39 @@ private fun trimEdges(samples: ShortArray, frame: Int, fromFrame: Int, toFrame: 
     val b = (toFrame * frame + pad).coerceAtMost(samples.size)
     return samples.copyOfRange(a, b)
 }
+
+/**
+ * Turns a WAV from an online engine into a canonical mono 16-bit WAV, tolerating what streaming servers write:
+ * RIFF/data sizes of 0 or 0xFFFFFFFF (meaning "until the end of the file"), extra chunks, and stereo. Null if it is not
+ * 16-bit PCM WAV at all.
+ */
+internal fun canonicalWav(bytes: ByteArray): ByteArray? {
+    if (bytes.size < 46 || String(bytes, 0, 4, Charsets.US_ASCII) != "RIFF" || String(bytes, 8, 4, Charsets.US_ASCII) != "WAVE") return null
+    val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+    var at = 12
+    var rate = 0; var channels = 0; var ok = false
+    while (at + 8 <= bytes.size) {
+        val tag = String(bytes, at, 4, Charsets.US_ASCII)
+        val declared = buf.getInt(at + 4).toLong() and 0xffffffffL
+        val body = at + 8
+        if (tag == "fmt " && declared >= 16 && body + 16 <= bytes.size) {
+            val encoding = buf.getShort(body).toInt() and 0xffff
+            channels = buf.getShort(body + 2).toInt(); rate = buf.getInt(body + 4); val bits = buf.getShort(body + 14).toInt()
+            // 0xFFFE is "extensible": the real format is 16-bit PCM in practice.
+            ok = (encoding == 1 || encoding == 0xFFFE) && channels in 1..2 && bits == 16 && rate in 8_000..96_000
+        } else if (tag == "data") {
+            if (!ok) return null
+            val remaining = (bytes.size - body).toLong()
+            val size = if (declared == 0L || declared > remaining) remaining else declared
+            val frames = (size / (2 * channels)).toInt()
+            if (frames < 50) return null
+            val view = ByteBuffer.wrap(bytes, body, frames * 2 * channels).order(ByteOrder.LITTLE_ENDIAN)
+            val samples = ShortArray(frames) { var sum = 0; repeat(channels) { sum += view.short.toInt() }; (sum / channels).toShort() }
+            return pcmToWav(rate, samples)
+        }
+        val next = body.toLong() + declared + (declared and 1)
+        if (declared == 0xffffffffL || next > bytes.size) return null
+        at = next.toInt()
+    }
+    return null
+}

@@ -1,6 +1,7 @@
 package com.ahcrazy.video2
 
 import com.ahcrazy.video2.core.dubbing.GeminiTake
+import com.ahcrazy.video2.core.dubbing.canonicalWav
 import com.ahcrazy.video2.core.dubbing.pcmToWav
 import com.ahcrazy.video2.core.dubbing.readBatchWav
 import com.ahcrazy.video2.core.dubbing.splitBatchPcm
@@ -97,5 +98,37 @@ class SpeechSplitTest {
         val long = "ا".repeat(300)
         val out = batchJobs(listOf(job(1, text = long), job(2, text = long)), listOf(1, 2))
         assertEquals(2, out.size)
+    }
+
+    private fun rawWav(rate: Int, channels: Int, pcm: ShortArray, riffSize: Int, dataSize: Int): ByteArray {
+        val b = java.nio.ByteBuffer.allocate(44 + pcm.size * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        b.put("RIFF".toByteArray()).putInt(riffSize).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(channels.toShort())
+            .putInt(rate).putInt(rate * 2 * channels).putShort((2 * channels).toShort()).putShort(16)
+            .put("data".toByteArray()).putInt(dataSize)
+        pcm.forEach { b.putShort(it) }
+        return b.array()
+    }
+
+    @Test fun streamingWavHeadersWithPlaceholderSizesAreAccepted() {
+        val s = speech(300)
+        for (size in listOf(-1, 0)) {
+            val clean = canonicalWav(rawWav(rate, 1, s, size, size))!!
+            val back = readBatchWav(clean)!!
+            assertEquals(rate, back.rate); assertArrayEquals(s, back.samples)
+        }
+    }
+
+    @Test fun stereoIsMixedDownToMono() {
+        val frames = 400
+        val stereo = ShortArray(frames * 2) { if (it % 2 == 0) 1000 else 3000 }
+        val back = readBatchWav(canonicalWav(rawWav(48_000, 2, stereo, 36 + stereo.size * 2, stereo.size * 2))!!)!!
+        assertEquals(48_000, back.rate)
+        assertEquals(frames, back.samples.size)
+        assertTrue(back.samples.all { it.toInt() == 2000 })
+    }
+
+    @Test fun nonWavBytesAreNotAccepted() {
+        assertNull(canonicalWav(ByteArray(100) { 7 }))
+        assertNull(canonicalWav("RIFF....WAVE".toByteArray() + ByteArray(60)))
     }
 }

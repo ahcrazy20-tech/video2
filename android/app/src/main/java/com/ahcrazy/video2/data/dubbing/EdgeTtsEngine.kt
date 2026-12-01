@@ -13,6 +13,7 @@ import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
 import com.ahcrazy.video2.core.dubbing.groqSpeechText
 import com.ahcrazy.video2.core.dubbing.isMostlyArabic
 import com.ahcrazy.video2.core.dubbing.pcmToWav
+import com.ahcrazy.video2.core.dubbing.readSpeechWav
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -274,6 +275,7 @@ internal class EdgeSpeechFallback(private val engine: EdgeTtsEngine, private val
  * with [last] (Edge). After a Groq failure it is skipped for a few minutes so each line doesn't wait for it again.
  */
 internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, private val last: GeminiSpeechFallback,
+                                     private val validate: (File, SpeechPcmHint) -> Unit = { file, hint -> readSpeechWav(file, hint) },
                                      private val now: () -> Long = System::currentTimeMillis) : GeminiSpeechFallback {
     private var skipFirstUntil = 0L
     override val active: Boolean get() = first?.active == true || last.active
@@ -283,9 +285,14 @@ internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, p
     override suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint {
         if (first != null && now() >= skipFirstUntil) {
             first.activate()
-            try { return first.synthesize(line, direction, output) }
+            try {
+                val hint = first.synthesize(line, direction, output)
+                // A file the pipeline cannot read counts as a Groq failure, so Edge speaks the line instead of the dub stopping.
+                validate(output, hint)
+                return hint
+            }
             catch (e: CancellationException) { throw e }
-            catch (e: DubFailure) { skipFirstUntil = now() + GROQ_SKIP_MS }
+            catch (_: Exception) { skipFirstUntil = now() + GROQ_SKIP_MS }
         }
         last.activate()
         return last.synthesize(line, direction, output)
