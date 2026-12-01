@@ -67,6 +67,12 @@ import com.ahcrazy.video2.data.dubbing.withEvent
 import com.ahcrazy.video2.data.dubbing.isTransient
 import com.ahcrazy.video2.data.dubbing.DubRunState
 import com.ahcrazy.video2.data.dubbing.GeminiKeyPool
+import com.ahcrazy.video2.data.dubbing.GeminiKeyInfo
+import com.ahcrazy.video2.data.dubbing.TtsProgress
+import com.ahcrazy.video2.data.dubbing.TtsScheduler
+import com.ahcrazy.video2.data.dubbing.TtsSettings
+import com.ahcrazy.video2.data.dubbing.buildTtsLanes
+import com.ahcrazy.video2.data.dubbing.geminiKeyInfos
 import com.ahcrazy.video2.data.dubbing.GroqDubEngine
 import com.ahcrazy.video2.data.dubbing.GroqSpeechFallback
 import com.ahcrazy.video2.data.dubbing.loadGeminiDubKeys
@@ -123,6 +129,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     var attempts by remember { mutableStateOf<List<GeminiAttempt>>(emptyList()) }
     var lastRun by remember { mutableStateOf<GeminiRunKind?>(null) }
     var geminiPool by remember { mutableStateOf<GeminiKeyPool?>(null) }
+    var lanePanel by remember { mutableStateOf<TtsProgress?>(null) }
+    var keyInfos by remember { mutableStateOf<List<GeminiKeyInfo>>(emptyList()) }
     fun refreshSaved() { savedSteps = DubResume.forVideo(ctx.cacheDir, video.id).analysisSteps() }
     var geminiKeyError by remember { mutableStateOf<String?>(null) }
     var geminiMedia by remember { mutableStateOf<GeminiDubMedia?>(null) }
@@ -182,6 +190,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             val credential = gemini.await()
             geminiConfigured = credential.isSuccess
             geminiKeyCount = credential.getOrNull()?.configs?.size ?: 0
+            keyInfos = withContext(Dispatchers.IO) { geminiKeyInfos(ctx, credential.getOrNull()?.slots.orEmpty()) }
             groqReady = groq.await()
             geminiKeyError = credential.exceptionOrNull()?.dubMessage(ar)
             geminiMedia = media?.getOrNull()
@@ -235,6 +244,32 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             geminiPool = pool
             GeminiDubApi(keys.configs.first(), router = router, extraConfigs = keys.configs.drop(1)).also { geminiApi = it }
         }
+    }
+    /** Runs the missing speech lines on several (key, model) lanes at once; the in-order render then finds them ready. */
+    suspend fun speechPrefetch(selection: DubSelection.Gemini) {
+        val opts = selection.options
+        val pool = geminiPool ?: return
+        val settings = TtsSettings(
+            models = listOfNotNull(GeminiDubModel.SPEAK.takeIf { opts.speechFlash }, GeminiDubModel.SPEAK_LITE.takeIf { opts.speechLite }),
+            maxLanes = opts.parallelLanes, mixModels = opts.mixModels)
+        // Keys that a key test showed to be from one Google project share a quota and count as one lane per model.
+        val projects = withContext(Dispatchers.IO) { geminiKeyInfos(ctx, loadGeminiDubKeys(app.settings).slots) }.map { it.project }
+        val lanes = buildTtsLanes(selection.api.keyCount, settings) { projects.getOrNull(it) }
+        if (lanes.size < 2) return
+        val scheduler = TtsScheduler(lanes, settings, paceMs = GEMINI_PACE_MS,
+            park = { lane, until -> pool.parkLane(lane.key, lane.model.id, until) },
+            parked = { lane -> !pool.isLaneAvailable(lane.key, lane.model.id) },
+            projectOf = { projects.getOrNull(it) })
+        val resume = DubResume.forVideo(ctx.cacheDir, video.id)
+        try {
+            selection.session.prefetchSpeech(selection.api, opts, scheduler) { p ->
+                withContext(Dispatchers.Main.immediate) {
+                    lanePanel = p
+                    progress = DubProgress(p.done, p.total)
+                }
+                withContext(Dispatchers.IO) { resume.recordState(DubRunState.RUNNING) }
+            }
+        } finally { lanePanel = null }
     }
     suspend fun geminiSelection(captions: DubSource, options: GeminiOptions): DubSelection {
         if (!options.consented) throw DubFailure(DubIssue.GEMINI_CONSENT)
@@ -358,7 +393,9 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 // Fail before spending analysis quota if the complete output would not fit.
                 withContext(Dispatchers.IO) { checkDubSpace(library.dubsDir, captions.plan) }
                 var skipRemaining = false
-                val report = saveDub(ctx, library, snapshot, captions, pick(captions), onUnfittable = { line ->
+                val chosen = pick(captions)
+                if (chosen is DubSelection.Gemini) speechPrefetch(chosen)
+                val report = saveDub(ctx, library, snapshot, captions, chosen, onUnfittable = { line ->
                     withContext(Dispatchers.Main.immediate) {
                         if (skipRemaining) true else {
                             val choice = TightCueChoice(line, CompletableDeferred())
@@ -394,7 +431,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             preview, progress, notice, azureConfigured, androidError,
             GeminiPanelState(geminiConfigured, geminiInputError, geminiSession?.direction, geminiStage, geminiKeyError, alternates, waiting,
                 route, keyNote, usingGroq, groqWait, resumed, analysisRestored, geminiKeyCount, groqReady, savedSteps, overloaded,
-                attempts, lastRun != null && notice?.failed == true)),
+                attempts, lastRun != null && notice?.failed == true, lanePanel, keyInfos)),
             onPreview = { voice ->
                 val engine = catalog?.preferredEngine
                 startPreview { selection(voice, engine) }

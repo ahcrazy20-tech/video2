@@ -40,6 +40,7 @@ import com.ahcrazy.video2.core.net.KeyTestStore
 import com.ahcrazy.video2.core.net.KeyTester
 import com.ahcrazy.video2.data.AppSettings
 import com.ahcrazy.video2.data.dubbing.GeminiDubModel
+import com.ahcrazy.video2.data.dubbing.GeminiKeyMeta
 import com.ahcrazy.video2.data.dubbing.GeminiTask
 import com.ahcrazy.video2.ui.dubbing.dubMessage
 import com.ahcrazy.video2.ui.theme.V2
@@ -268,6 +269,8 @@ internal fun ApiKeysScreen(
     }
 }
 
+private fun slotName(id: String) = if (id == "gemini") "Gemini 1" else "Gemini ${id.removePrefix("gemini")}"
+
 @Composable
 private fun KeyEditor(ar: Boolean, provider: KeyProvider, saved: Boolean, busy: Boolean, status: String?, writeFailed: Boolean,
                       checks: GeminiKeyChecks?, result: KeyTestResult?, onTest: (suspend () -> Unit)?, onChange: (String?) -> Unit) {
@@ -283,6 +286,10 @@ private fun KeyEditor(ar: Boolean, provider: KeyProvider, saved: Boolean, busy: 
     var confirmSpeech by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     val locked = busy || checking || testing
+    val isGeminiKey = provider.id in AppSettings.geminiSlots
+    val appContext = LocalContext.current
+    val keyMeta = remember { GeminiKeyMeta(appContext) }
+    var note by remember(provider.id) { mutableStateOf(if (isGeminiKey) keyMeta.label(provider.id) else "") }
     fun save() {
         if (draft.isBlank() || locked) return
         val key = draft.trim()
@@ -337,6 +344,9 @@ private fun KeyEditor(ar: Boolean, provider: KeyProvider, saved: Boolean, busy: 
             Text(if (ar) "احصل على مفتاح مجاني ↗" else "Get a free key ↗")
         }
         keyNotes[provider.id]?.let { Text(if (ar) it.first else it.second, color = V2.TextDim, style = MaterialTheme.typography.bodySmall) }
+        if (isGeminiKey && saved) OutlinedTextField(note, { note = it.take(GeminiKeyMeta.MAX_LABEL); keyMeta.setLabel(provider.id, note) },
+            Modifier.fillMaxWidth().testTag("settings.apiKeys.label"), singleLine = true,
+            label = { Text(if (ar) "ملاحظة للمفتاح (مثلاً: حساب A)" else "Key note (e.g. Account A)") })
         Button(onClick = ::save, enabled = draft.isNotBlank() && !locked,
             modifier = Modifier.fillMaxWidth().testTag("settings.apiKeys.save")) { Text(if (ar) "حفظ المفتاح" else "Save key") }
         if (saved && checks != null) {
@@ -369,6 +379,24 @@ private fun KeyEditor(ar: Boolean, provider: KeyProvider, saved: Boolean, busy: 
             result?.let { r ->
                 Text(keyStatusLabel(ar, r.status), color = if (r.status == KeyStatus.VALID || r.status == KeyStatus.RATE_LIMITED) V2.Mint else V2.Danger,
                     modifier = Modifier.testTag("settings.apiKeys.status").semantics { liveRegion = LiveRegionMode.Polite })
+                if (isGeminiKey && r.status != KeyStatus.INVALID) {
+                    val others = remember(r) {
+                        val tests = KeyTestStore(appContext)
+                        AppSettings.geminiSlots.filter { it != provider.id }.mapNotNull { id ->
+                            tests.load(id)?.project?.let { id to it }
+                        }
+                    }
+                    val same = r.project?.let { p -> others.filter { it.second == p }.map { slotName(it.first) } }.orEmpty()
+                    Text(when {
+                        r.project == null -> if (ar) "مشروع Google: غير معروف (جوجل ما كشفش رقم المشروع ولا اسمه ولا إيميلك)"
+                            else "Google project: unknown (Google didn't reveal the project number; it never reveals a name or email)"
+                        else -> if (ar) "رقم مشروع Google: \u2066${r.project}\u2069 (الرقم بس، مش اسم المشروع ولا الإيميل)"
+                            else "Google project number: ${r.project} (number only; the API doesn't reveal the project name or email)"
+                    }, color = V2.TextDim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("settings.apiKeys.project"))
+                    if (same.isNotEmpty()) Text(if (ar) "تحذير: نفس المشروع مع ${same.joinToString("، ")}. المفاتيح دي بتشارك نفس الحصة، فمش هتزوّد السرعة ولا الحد اليومي."
+                        else "Warning: same project as ${same.joinToString(", ")}. These keys share one quota, so they won't add speed or a bigger daily limit.",
+                        color = V2.Gold, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("settings.apiKeys.sharedProject"))
+                }
                 if (r.models.isNotEmpty()) {
                     Text(if (ar) "الموديلات الشغالة بالمفتاح ده:" else "Models that work with this key:", style = MaterialTheme.typography.bodyMedium)
                     r.models.forEach { Text("• \u2066$it\u2069", color = V2.TextDim, style = MaterialTheme.typography.bodySmall) }

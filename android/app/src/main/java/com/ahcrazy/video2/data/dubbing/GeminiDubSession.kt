@@ -150,6 +150,29 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         return if (preview) direction.preview(plan) else plan
     }
 
+    private val storeLock = Any()
+
+    /**
+     * Generates every missing speech line on several (key, model) lanes at once and saves each to the checkpoint,
+     * so the normal in-order render below finds them ready. Lines no lane could finish are left to that normal path
+     * (other keys, then Groq). Returns null when there is nothing to do or no checkpoint to keep results in.
+     */
+    internal suspend fun prefetchSpeech(api: GeminiDubApi, options: GeminiOptions, scheduler: TtsScheduler,
+                                        onProgress: suspend (TtsProgress) -> Unit): TtsOutcome? {
+        val store = resume ?: return null
+        val seen = mutableSetOf<GeminiTake>()
+        val jobs = plan(options, preview = false).lines.mapNotNull { line ->
+            val take = direction.take(line, options) ?: return@mapNotNull null
+            if (!seen.add(take) || cache[take] != null || store.takeOrNull(take) != null) null else TtsJob(line.number, take)
+        }
+        if (jobs.isEmpty()) return null
+        return scheduler.run(jobs, synth = { job, lane -> api.synthesizeOn(job.take, job.number, lane.key, lane.model) { checkSource(source) } },
+            onDone = { job, wav ->
+                currentCoroutineContext().ensureActive()
+                synchronized(storeLock) { store.save(job.take, wav); cache.put(job.take, wav) }
+            }, onProgress = onProgress)
+    }
+
     suspend fun synthesize(api: GeminiDubApi, options: GeminiOptions, line: DubLine, output: File,
                            fallback: GeminiSpeechFallback? = null): SpeechPcmHint {
         val ctx = currentCoroutineContext()
