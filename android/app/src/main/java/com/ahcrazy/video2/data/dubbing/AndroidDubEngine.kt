@@ -99,3 +99,12 @@ internal class AndroidDubEngine private constructor(private val tts: TextToSpeec
         }
     }
 }
+
+/** The phone's own voice as the last engine for a line: offline, free and unlimited, but one voice for every speaker. */
+internal class DeviceSpeechFallback(private val engine: AndroidDubEngine) : GeminiSpeechFallback {
+    override var active: Boolean = false
+        private set
+    override suspend fun activate() { active = true }
+    override suspend fun synthesize(line: com.ahcrazy.video2.core.dubbing.DubLine, direction: com.ahcrazy.video2.core.dubbing.GeminiDirection,
+                                    output: File): SpeechPcmHint = engine.synthesize(line, output)
+}

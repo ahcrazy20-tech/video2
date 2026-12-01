@@ -111,7 +111,8 @@ class EdgeTtsTest {
 
     @Test fun groqAudioThatCannotBeReadFallsThroughToEdge() = runBlocking<Unit> {
         val groq = Fake(); val edge = Fake()
-        val chain = ChainedSpeechFallback(groq, edge, validate = { _, _ -> throw DubFailure(DubIssue.AUDIO_FORMAT) })
+        var checks = 0
+        val chain = ChainedSpeechFallback(groq, edge, validate = { _, _ -> if (checks++ == 0) throw DubFailure(DubIssue.AUDIO_FORMAT) })
         chain.synthesize(line, direction(listOf(GeminiRegister.MASCULINE)), File("x"))
         assertEquals(1, groq.calls); assertEquals(1, edge.calls)
     }
@@ -120,5 +121,22 @@ class EdgeTtsTest {
         val groq = Fake(); val edge = Fake()
         ChainedSpeechFallback(groq, edge, validate = { _, _ -> }).synthesize(line, direction(listOf(GeminiRegister.MASCULINE)), File("x"))
         assertEquals(1, groq.calls); assertEquals(0, edge.calls)
+    }
+
+    @Test fun thePhoneVoiceSpeaksWhenGroqAndEdgeBothFail_andEdgeIsSkippedAfterwards() = runBlocking<Unit> {
+        var now = 0L
+        val groq = Fake(DubFailure(DubIssue.GROQ_TERMS)); val edge = Fake(DubFailure(DubIssue.SYNTHESIS)); val phone = Fake()
+        val chain = ChainedSpeechFallback(groq, edge, validate = { _, _ -> }, now = { now }, device = phone)
+        val d = direction(listOf(GeminiRegister.MASCULINE))
+        repeat(3) { chain.synthesize(line, d, File("x")) }
+        assertEquals(1, groq.calls); assertEquals(1, edge.calls); assertEquals(3, phone.calls)
+        assertEquals("GROQ_TERMS", chain.notes["Groq"]); assertEquals("SYNTHESIS", chain.notes["Edge"])
+    }
+
+    @Test fun whenEveryEngineFailsTheErrorSaysWhyForEachOne() = runBlocking<Unit> {
+        val chain = ChainedSpeechFallback(Fake(DubFailure(DubIssue.GROQ_TERMS)), Fake(DubFailure(DubIssue.SYNTHESIS)), validate = { _, _ -> })
+        val e = runCatching { chain.synthesize(line, direction(listOf(GeminiRegister.MASCULINE)), File("x")) }.exceptionOrNull()
+        assertTrue(e is com.ahcrazy.video2.data.dubbing.EngineChainFailure)
+        assertTrue(e!!.message!!.contains("Groq: GROQ_TERMS") && e.message!!.contains("Edge: SYNTHESIS"))
     }
 }

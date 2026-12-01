@@ -34,7 +34,9 @@ internal data class LaneStatus(val lane: TtsLane, val state: LaneState, val done
                                val error: LaneError? = null, val probeAtMs: Long = 0L)
 
 internal data class TtsProgress(val done: Int, val total: Int, val lanes: List<LaneStatus>, val linesPerMin: Double,
-                                val etaSeconds: Int?, val otherModelLines: Int)
+                                val etaSeconds: Int?, val otherModelLines: Int,
+                                /** Requests this run needs (batches count once) and batches that could not be cut back into lines. */
+                                val requests: Int = 0, val badBatches: Int = 0)
 
 internal data class TtsSettings(
     val models: List<GeminiDubModel> = listOf(GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE, GeminiDubModel.SPEAK_31, GeminiDubModel.SPEAK_25),
@@ -139,6 +141,7 @@ internal class TtsScheduler(
     private var otherModel = 0
     private var batchesOk = 0
     private var batchesBad = 0
+    private var jobCount = 0
     private var startedAt = 0L
 
     private fun live(r: LaneRuntime) = r.state != LaneState.RETIRED
@@ -206,7 +209,7 @@ internal class TtsScheduler(
         val eta = if (rate > 0.0 && remaining > 0) (remaining / rate * 60).toInt() else null
         return TtsProgress(doneLines.size, total, runtime.values.map {
             LaneStatus(it.lane, it.state, it.done, it.until, it.busy, it.error, it.probeAt)
-        }, rate, eta, otherModel)
+        }, rate, eta, otherModel, jobCount, batchesBad)
     }
 
     private fun finished() = inFlight == 0 && (pending.isEmpty() || runtime.values.none(::live))
@@ -221,6 +224,7 @@ internal class TtsScheduler(
         lock.withLock {
             pending.clear(); pending.addAll(jobs.sortedBy { it.number })
             total = jobs.sumOf { it.numbers.size }
+            jobCount = jobs.size
             batchesOk = 0; batchesBad = 0
             startedAt = clock()
             // A stop saved by an earlier run is a hint, not a fact (it may have been a misread limit): each such lane

@@ -368,6 +368,14 @@ internal fun LaneStatusList(ar: Boolean, p: TtsProgress) {
         val eta = p.etaSeconds?.let { s -> if (s >= 90) "${(s + 30) / 60} ${if (ar) "د" else "min"}" else "$s ${if (ar) "ث" else "s"}" } ?: "…"
         Text(if (ar) "${p.done} من ${p.total} · $rate سطر/دقيقة · الباقي تقريباً $eta"
             else "${p.done} of ${p.total} · $rate lines/min · about $eta left", style = MaterialTheme.typography.bodySmall, color = V2.Text)
+        if (p.requests > 0 && p.total > 0) {
+            val per = "%.1f".format(p.total.toDouble() / p.requests)
+            Text(if (ar) "التجميع: ${p.total} سطر في ${p.requests} طلب بس (حوالي $per سطر في الطلب)" +
+                    (if (p.badBatches > 0) " · ${p.badBatches} تجميعة اتقسمت لسطور لوحدها" else "")
+                else "Batching: ${p.total} lines in ${p.requests} requests (about $per lines per request)" +
+                    (if (p.badBatches > 0) " · ${p.badBatches} batches fell back to single lines" else ""),
+                style = MaterialTheme.typography.bodySmall, color = V2.Text, modifier = Modifier.testTag("dubbing.gemini.batching"))
+        }
         p.lanes.forEach { l ->
             val state = when (l.state) {
                 com.ahcrazy.video2.data.dubbing.LaneState.ACTIVE -> if (l.busy) (if (ar) "شغال" else "working") else (if (ar) "جاهز" else "ready")
