@@ -192,6 +192,19 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         synchronized(storeLock) { job.members.forEachIndexed { i, m -> store.save(m.take, wavs[i]); cache.put(m.take, wavs[i]) } }
     }
 
+    /** Whether this line's speech is already saved (from any engine) in the checkpoint. */
+    fun hasStoredSpeech(options: GeminiOptions, line: DubLine): Boolean {
+        val take = direction.take(line, options) ?: return false
+        return resume?.takeOrNull(take) != null
+    }
+
+    /** Writes the saved speech of a line to [output], or null when it isn't finished yet. Reads only the on-disk checkpoint. */
+    fun storedSpeech(options: GeminiOptions, line: DubLine, output: File): SpeechPcmHint? {
+        val take = direction.take(line, options) ?: return null
+        output.writeBytes(resume?.takeOrNull(take) ?: return null)
+        return SpeechPcmHint.GEMINI_PCM16
+    }
+
     /**
      * Speaks a line with the backup voices (Groq, then Edge) and saves the result like a Gemini line, so a restart or a
      * retry reuses it. A line no backup voice can speak is skipped ([SkipDubLine]) instead of stopping the whole dub.

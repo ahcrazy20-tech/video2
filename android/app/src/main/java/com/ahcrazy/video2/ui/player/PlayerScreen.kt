@@ -312,7 +312,10 @@ fun PlayerScreen(
     }
     val dubLength = dubPlayback?.duration ?: 0L
     val dubActive = dubOn && dub != null && dubPlayback?.error == null && (dubLength == 0L || position < dubLength)
-    val audibleDub = dubActive && playback.playing && dubPlayback?.playing == true
+    // A half-built dub only covers the lines finished so far: the original stays audible everywhere else.
+    val spokenRanges = remember(video?.dubbedInfo) { video?.dubbedInfo?.takeIf { it.partial }?.spokenMs?.chunked(2) }
+    val inSpoken = spokenRanges == null || spokenRanges.any { it.size == 2 && position >= it[0] && position < it[1] }
+    val audibleDub = dubActive && playback.playing && dubPlayback?.playing == true && inSpoken
     LaunchedEffect(player, dub, muted, audibleDub) {
         // If the dubbed file hasn't loaded, failed, or ended before the video, don't leave the original muted.
         player.volume = if (muted || audibleDub) 0f else 1f

@@ -10,6 +10,7 @@ import com.ahcrazy.video2.core.dubbing.DubFailure
 import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.dubbing.DubLine
 import com.ahcrazy.video2.core.dubbing.DubPlan
+import kotlinx.coroutines.CancellationException
 import com.ahcrazy.video2.core.dubbing.DubProvider
 import com.ahcrazy.video2.core.dubbing.DubVoice
 import com.ahcrazy.video2.core.dubbing.GeminiOptions
@@ -253,7 +254,43 @@ internal suspend fun saveDub(context: Context, library: LibraryStore, video: Sav
 }
 
 /** The library only sees a fully built track; errors and cancellation leave its previous track in place. */
+/**
+ * Builds a track from only the lines already saved, so the video can be played, dubbed where ready and original
+ * elsewhere, while the rest is still being generated. Returns false when nothing could be attached.
+ */
+internal suspend fun savePartialDub(library: LibraryStore, video: SavedVideo, source: DubSource, session: GeminiDubSession,
+                                    options: GeminiOptions): Boolean {
+    val plan = session.plan(options, preview = false)
+    if (plan.lines.none { session.hasStoredSpeech(options, it) }) return false
+    val base = DubbedInfo(DubProvider.GEMINI.id, "scene-cast", options.language ?: source.language ?: "auto",
+        System.currentTimeMillis(), source.plan.frames.toDouble() / DUB_SAMPLE_RATE, partial = true)
+    return try {
+        publishDub<DubRenderReport>(library, video, source, base, infoOf = { report ->
+            base.copy(spokenMs = spokenRangesMs(plan, report.skipped + report.unspoken))
+        }) { staged ->
+            renderDub(plan, staged, File(staged.path + ".scratch"), { line, out ->
+                session.storedSpeech(options, line, out) ?: throw SkipDubLine(line.number, "pending")
+            }, onUnfittable = { true })
+        }
+        true
+    } catch (e: CancellationException) { throw e }
+    catch (_: Exception) { false }
+}
+
+/** (start, end) pairs in ms of every line that was dubbed, ending where its speech may spill into the gap at most. */
+internal fun spokenRangesMs(plan: DubPlan, missing: List<Int>): List<Long> {
+    val out = mutableListOf<Long>()
+    plan.lines.forEachIndexed { i, line ->
+        if (line.number in missing) return@forEachIndexed
+        val next = plan.lines.getOrNull(i + 1)?.start ?: plan.frames
+        val end = minOf(next, plan.frames, line.end + MAX_GAP_FRAMES).coerceAtLeast(line.end)
+        out += line.start * 1000 / DUB_SAMPLE_RATE; out += end * 1000 / DUB_SAMPLE_RATE
+    }
+    return out
+}
+
 internal suspend fun <T> publishDub(library: LibraryStore, video: SavedVideo, source: DubSource, info: DubbedInfo,
+                                    infoOf: ((T) -> DubbedInfo)? = null,
                                     render: suspend (File) -> T): T = withContext(Dispatchers.IO) {
     if (!source.stillExists()) throw DubFailure(DubIssue.SOURCE_CHANGED)
     val dir = File(library.dubsDir, video.id)
@@ -268,7 +305,7 @@ internal suspend fun <T> publishDub(library: LibraryStore, video: SavedVideo, so
         currentCoroutineContext().ensureActive()
         if (!source.stillExists()) throw DubFailure(DubIssue.SOURCE_CHANGED)
         if (!staged.renameTo(result)) throw DubFailure(DubIssue.DISK)
-        val old = library.attachDub(video, result, info.copy(createdAt = System.currentTimeMillis()))
+        val old = library.attachDub(video, result, (infoOf?.invoke(report) ?: info).copy(createdAt = System.currentTimeMillis()))
             ?: throw DubFailure(DubIssue.SOURCE_CHANGED)
         attached = true
         // Clean only a previous audio file owned by this video's dubbing folder, after the index is committed.
