@@ -96,6 +96,8 @@ import java.util.UUID
 
 /** About 13 requests a minute per key, comfortably under the free tier's per-minute limits. */
 private const val GEMINI_PACE_MS = 4_500L
+/** Free-tier speech models allow 3 requests a minute per key (measured), so each parallel lane sends one every ~20 s. */
+private const val GEMINI_LANE_PACE_MS = 20_500L
 
 private data class TightCueChoice(val line: Int, val answer: CompletableDeferred<Boolean>)
 
@@ -250,13 +252,13 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         val opts = selection.options
         val pool = geminiPool ?: return
         val settings = TtsSettings(
-            models = listOfNotNull(GeminiDubModel.SPEAK.takeIf { opts.speechFlash }, GeminiDubModel.SPEAK_LITE.takeIf { opts.speechLite }, GeminiDubModel.SPEAK_31.takeIf { opts.speech31 }),
+            models = listOfNotNull(GeminiDubModel.SPEAK.takeIf { opts.speechFlash }, GeminiDubModel.SPEAK_LITE.takeIf { opts.speechLite }, GeminiDubModel.SPEAK_31.takeIf { opts.speech31 }, GeminiDubModel.SPEAK_25.takeIf { opts.speech25 }),
             maxLanes = opts.parallelLanes, mixModels = opts.mixModels)
         // Keys that a key test showed to be from one Google project share a quota and count as one lane per model.
         val projects = withContext(Dispatchers.IO) { geminiKeyInfos(ctx, loadGeminiDubKeys(app.settings).slots) }.map { it.project }
         val lanes = buildTtsLanes(selection.api.keyCount, settings) { projects.getOrNull(it) }
         if (lanes.size < 2) return
-        val scheduler = TtsScheduler(lanes, settings, paceMs = GEMINI_PACE_MS,
+        val scheduler = TtsScheduler(lanes, settings, paceMs = GEMINI_LANE_PACE_MS,
             park = { lane, until -> pool.parkLane(lane.key, lane.model.id, until) },
             parked = { lane -> !pool.isLaneAvailable(lane.key, lane.model.id) },
             projectOf = { projects.getOrNull(it) })
@@ -323,7 +325,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
 
     fun errorNotice(error: Exception): DubNotice {
         val stage = geminiStage?.label(ar) ?: when ((error as? GeminiHttpFailure)?.model) {
-            GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE, GeminiDubModel.SPEAK_31 -> GeminiTask.SPEECH.label(ar)
+            GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE, GeminiDubModel.SPEAK_31, GeminiDubModel.SPEAK_25 -> GeminiTask.SPEECH.label(ar)
             else -> null
         }
         val pool = geminiPool

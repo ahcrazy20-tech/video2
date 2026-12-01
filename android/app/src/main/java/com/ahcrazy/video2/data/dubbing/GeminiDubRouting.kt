@@ -14,7 +14,7 @@ import kotlin.math.ceil
 /** Allowlist from the Gemini Developer API Free Tier, not a promise of quota or price for a given key. */
 internal enum class GeminiDubModel(val id: String) {
     TRANSCRIBE("gemini-3.5-transcribe"), DIRECT("gemini-3.8-flash"), SPEAK("gemini-3.8-flash-tts"),
-    DIRECT_LITE("gemini-3.5-flash-lite"), SPEAK_LITE("gemini-3.8-flash-lite-tts"), SPEAK_31("gemini-3.1-flash-tts-preview"),
+    DIRECT_LITE("gemini-3.5-flash-lite"), SPEAK_LITE("gemini-3.8-flash-lite-tts"), SPEAK_31("gemini-3.1-flash-tts-preview"), SPEAK_25("gemini-2.5-flash-preview-tts"),
     DIRECT_25("gemini-2.5-flash"),
 }
 
