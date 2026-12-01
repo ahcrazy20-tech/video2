@@ -7,19 +7,33 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Moonshine is used only with saved files, not the microphone. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
+
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00402000" android:required="false" />
+
+    <!-- Android 11+ package visibility for the device's selected TTS engine. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 
     <application
         android:name=".Video2Application"
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher_foreground"
-        android:label="فيديو ٢"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.Video2"
         android:usesCleartextTraffic="true"
         tools:targetApi="34">
 
+        <activity android:name="ai.moonshine.voice.MicrophonePermissionActivity" tools:node="remove" />
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
@@ -41,12 +55,54 @@
                 <data android:mimeType="video/*" />
                 <data android:mimeType="audio/*" />
             </intent-filter>
+            <!-- «شارك إلى كادر»: a link shared from YouTube, Chrome, Facebook... -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!-- Widget and quick tile: paste the copied link and start. -->
+            <intent-filter>
+                <action android:name="com.ahcrazy.video2.PASTE_LINK" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
+
+        <receiver
+            android:name=".widget.PasteLinkWidget"
+            android:exported="true"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/paste_link_widget" />
+        </receiver>
+
+        <service
+            android:name=".widget.PasteLinkTile"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_download"
+            android:label="@string/tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".data.DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".data.offline.OfflineWorkService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".ui.player.PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

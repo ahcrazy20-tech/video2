@@ -2,12 +2,14 @@ package com.ahcrazy.video2.core.util
 
 import com.ahcrazy.video2.core.model.SubCue
 import java.io.File
+import java.util.Locale
+import kotlin.math.roundToLong
 
 /** SRT parse/write — port of SubtitleCodec.swift. */
 object SrtCodec {
     fun srtTime(sec: Double): String {
-        val ms = (sec.coerceAtLeast(0.0) * 1000).toLong()
-        return String.format("%02d:%02d:%02d,%03d", ms / 3_600_000, (ms / 60_000) % 60, (ms / 1000) % 60, ms % 1000)
+        val ms = (sec.coerceAtLeast(0.0) * 1000).roundToLong()
+        return String.format(Locale.ROOT, "%02d:%02d:%02d,%03d", ms / 3_600_000, (ms / 60_000) % 60, (ms / 1000) % 60, ms % 1000)
     }
 
     private fun parseTime(s: String): Double {
@@ -49,7 +51,66 @@ object SrtCodec {
         return sb.toString()
     }
 
-    fun cueAt(cues: List<SubCue>, timeSec: Double, translated: Boolean = false): String? =
-        cues.firstOrNull { timeSec >= it.startSec && timeSec <= it.endSec }
-            ?.let { if (translated) it.translated.ifBlank { null } else it.original.ifBlank { null } }
+    /**
+     * The text to show at [timeSec]. A long cue is shown piece by piece (about [maxChars] each) as
+     * the cue plays, so the screen never cuts it with "…" and never covers the picture.
+     */
+    fun cueAt(cues: List<SubCue>, timeSec: Double, translated: Boolean = false, maxChars: Int = CAPTION_CHARS): String? {
+        val cue = cues.firstOrNull { timeSec >= it.startSec && timeSec <= it.endSec } ?: return null
+        val text = (if (translated) cue.translated else cue.original).ifBlank { return null }
+        return pieceAt(text, cue.startSec, cue.endSec, timeSec, maxChars)
+    }
+
+    const val CAPTION_CHARS = 84
+
+    /** Splits [text] at sentence or comma ends (then spaces) into pieces of at most [maxChars]. */
+    fun pieces(text: String, maxChars: Int = CAPTION_CHARS): List<String> {
+        val clean = text.replace(Regex("\\s+"), " ").trim()
+        if (clean.length <= maxChars) return listOf(clean)
+        val out = mutableListOf<String>()
+        var rest = clean
+        while (rest.length > maxChars) {
+            val window = rest.substring(0, maxChars + 1)
+            // Prefer a sentence end, then a comma, then any space; never cut a word in half.
+            val cut = listOf(".!?؟…", ",،;؛:").firstNotNullOfOrNull { marks ->
+                window.indices.reversed().firstOrNull { i -> i >= maxChars / 3 && window[i] in marks &&
+                    (i + 1 >= window.length || window[i + 1] == ' ') }?.plus(1)
+            } ?: window.lastIndexOf(' ').takeIf { it > 0 } ?: maxChars
+            out += rest.substring(0, cut).trim()
+            rest = rest.substring(cut).trim()
+        }
+        if (rest.isNotEmpty()) out += rest
+        return out.filter { it.isNotEmpty() }
+    }
+
+    /** Long transcript cues become several timed cues (time shared by length); short ones stay as they are. */
+    fun splitLong(cues: List<SubCue>, maxChars: Int = CAPTION_CHARS): List<SubCue> {
+        val out = mutableListOf<SubCue>()
+        for (c in cues) {
+            val parts = pieces(c.original, maxChars)
+            if (parts.size == 1 || c.endSec <= c.startSec) { out += SubCue(out.size, c.startSec, c.endSec, c.original, c.translated); continue }
+            val total = parts.sumOf { it.length }.toDouble()
+            var t = c.startSec
+            parts.forEachIndexed { i, part ->
+                val end = if (i == parts.lastIndex) c.endSec else t + (c.endSec - c.startSec) * part.length / total
+                out += SubCue(out.size, t, end, part)
+                t = end
+            }
+        }
+        return out
+    }
+
+    /** The piece of a long cue that belongs to [timeSec], with time shared by piece length. */
+    fun pieceAt(text: String, startSec: Double, endSec: Double, timeSec: Double, maxChars: Int = CAPTION_CHARS): String {
+        val parts = pieces(text, maxChars)
+        if (parts.size == 1 || endSec <= startSec) return parts.first()
+        val fraction = ((timeSec - startSec) / (endSec - startSec)).coerceIn(0.0, 1.0)
+        val total = parts.sumOf { it.length }.toDouble()
+        var seen = 0.0
+        for (part in parts) {
+            seen += part.length
+            if (fraction * total < seen) return part
+        }
+        return parts.last()
+    }
 }

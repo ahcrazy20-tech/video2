@@ -1,12 +1,15 @@
 package com.ahcrazy.video2
 
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.ahcrazy.video2.core.model.MediaKind
+import com.ahcrazy.video2.core.util.IncomingLink
 import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.ui.Video2Root
 import java.io.File
@@ -14,14 +17,34 @@ import java.io.File
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
         handleIncomingFile(intent)
+        handleIncomingLink(intent)
         setContent { Video2Root() }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingFile(intent)
+        handleIncomingLink(intent)
+    }
+
+    /** «شارك إلى كادر» (a link from another app), and the widget / quick tile «الصق الرابط». */
+    private fun handleIncomingLink(intent: Intent?) {
+        when (intent?.action) {
+            Intent.ACTION_SEND -> {
+                if (intent.type?.startsWith("text/") != true) return
+                IncomingLink.extract(intent.getCharSequenceExtra(Intent.EXTRA_TEXT))?.let(IncomingLink::offer)
+                intent.action = null // Do not handle the same share again after a rotation.
+            }
+            "com.ahcrazy.video2.PASTE_LINK" -> {
+                IncomingLink.requestPaste()
+                intent.action = null
+            }
+        }
     }
 
     /** Files opened from a file manager land directly in the Library (iOS document-types parity). */

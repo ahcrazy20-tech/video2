@@ -1,435 +1,507 @@
 package com.ahcrazy.video2.ui.browser
 
-import android.annotation.SuppressLint
-import android.graphics.Bitmap
-import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowForward
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Radar
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Tab
-import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.ahcrazy.video2.app
-import com.ahcrazy.video2.core.model.DRMKind
+import com.ahcrazy.video2.core.media.BrowserAdMode
+import com.ahcrazy.video2.core.media.BrowserAdRules
+import com.ahcrazy.video2.core.media.httpMediaUrl
+import com.ahcrazy.video2.core.media.isYouTubePage
+import com.ahcrazy.video2.core.media.manifestKind
+import com.ahcrazy.video2.core.media.YouTubeVideo
 import com.ahcrazy.video2.core.model.DetectedMedia
-import com.ahcrazy.video2.core.model.DownloadAuth
+import com.ahcrazy.video2.core.model.DownloadJob
+import com.ahcrazy.video2.core.model.HlsVariant
 import com.ahcrazy.video2.core.model.MediaKind
-import com.ahcrazy.video2.core.util.L10n
-import com.ahcrazy.video2.ui.components.EmptyState
-import com.ahcrazy.video2.ui.components.GlassCard
+import com.ahcrazy.video2.data.PeerTubeVideo
+import com.ahcrazy.video2.data.ResolverType
+import com.ahcrazy.video2.data.SmartCandidate
+import com.ahcrazy.video2.data.SmartDownloadRequest
+import com.ahcrazy.video2.data.isSmartCandidate
 import com.ahcrazy.video2.ui.theme.V2
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
-import org.json.JSONObject
-import java.util.UUID
-
-class BrowserTab(val id: String = UUID.randomUUID().toString()) {
-    var title by mutableStateOf("تبويب جديد")
-    var url by mutableStateOf("")
-    var progress by mutableStateOf(0f)
-    var loading by mutableStateOf(false)
-    val detected = mutableStateListOf<DetectedMedia>()
-    var drm by mutableStateOf(DRMKind.NONE)
-    var webView: WebView? = null
-}
-
-private fun score(m: DetectedMedia): Int {
-    var s = 0
-    if (m.kind.isCompleteVideo) s += 50
-    if (m.kind.exoSupported) s += 20
-    if ((m.durationSec ?: 0.0) > 5) s += 15
-    if (m.extractionMethod.contains("html5")) s += 25
-    s += minOf((m.height ?: 0) / 10, 40)
-    if (m.drm.isProtected) s -= 80
-    return s
-}
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 @OptIn(ExperimentalMaterial3Api::class)
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun BrowserScreen(ar: Boolean, openUrl: String?, onConsumeOpenUrl: () -> Unit, onPlayStream: (String, String) -> Unit) {
+internal fun BrowserScreen(
+    ar: Boolean, session: BrowserSession, openUrl: String?, onConsumeOpenUrl: () -> Unit,
+    onPlayStream: (BrowserStream) -> Unit, onOpenDownloads: () -> Unit = {},
+    recoverFrom: DownloadJob? = null, onConsumeRecovery: () -> Unit = {}
+) {
     val ctx = LocalContext.current
-    val activity = ctx as android.app.Activity
-    val app = activity.app()
+    val app = (ctx as android.app.Activity).app()
+    val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    val tabs = remember { mutableStateListOf(BrowserTab().also { it.url = "" }) }
-    var currentId by remember { mutableStateOf(tabs.first().id) }
-    val tab = tabs.firstOrNull { it.id == currentId } ?: tabs.first()
-    var address by remember { mutableStateOf("") }
-    var showDetector by remember { mutableStateOf(false) }
-    var showTabs by remember { mutableStateOf(false) }
-    var showPaste by remember { mutableStateOf(false) }
-    var showRadar by remember { mutableStateOf(false) }
+    val tab = session.current
+    val snackbars = remember { SnackbarHostState() }
+    val filterAds by app.settings.adBlockFilterVideoAds.collectAsState(initial = true)
+    val adMode by app.settings.browserAdMode.collectAsState(initial = null)
+    val adPaused = tab.adBlockPaused
+    val effectiveAdMode = adMode ?: tab.savedAdMode
+    val preferredHeight by app.settings.downloadMaxHeight.collectAsState(initial = 0)
+    var shown by remember { mutableStateOf("") }
+    var recovering by remember { mutableStateOf(false) }
+    var external by remember { mutableStateOf<ExternalVideoChoice?>(null) }
+    val captureRevision = tab.captureRevision
+    var smart by remember(tab.id, captureRevision) { mutableStateOf<SmartDownloadRequest?>(null) }
+    var smartFromCapture by remember { mutableStateOf(false) }
+    val fullscreen = tab.fullscreen
+    var qualityFor by remember(tab.id, captureRevision) { mutableStateOf<String?>(null) }
+    var checkingUrls by remember(tab.id, captureRevision) { mutableStateOf(emptyList<String>()) }
     var pasteUrl by remember { mutableStateOf("") }
     var pasteTitle by remember { mutableStateOf("") }
-    val extractorJs = remember { ctx.assets.open("extractor.js").bufferedReader().readText() }
-    val adHosts = remember { ctx.assets.open("adblock_hosts.txt").bufferedReader().readLines().map { it.trim() }.filter { it.isNotEmpty() }.toSet() }
-    var adEnabled by remember { mutableStateOf(true) }
-    var filterAds by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
-        app.settings.adBlockEnabled.collect { adEnabled = it }
+    val extractor = remember { ctx.assets.open("extractor.js").bufferedReader().use { it.readText() } }
+    val cosmetics = remember { ctx.assets.open("adblock_strict.js").bufferedReader().use { it.readText() } }
+    val adRules = remember {
+        fun hosts(asset: String) = ctx.assets.open(asset).bufferedReader().use { it.readLines() }
+        BrowserAdRules(hosts("adblock_hosts.txt"), hosts("adblock_strict_hosts.txt"))
+    }
+    val detected = tab.detected.filter { !filterAds || !it.fromAd }.sortedByDescending(::mediaScore)
+
+    val currentPlan = remember(tab.url, detected, tab.drm) {
+        if (tab.drm.isProtected) null else captureSmartPlan(tab.url, detected)
     }
 
+    fun startSmart(item: DetectedMedia? = null, fromCapture: Boolean = true) {
+        if (tab.drm.isProtected || smart != null) return
+        val plan = captureSmartPlan(tab.url, detected, item) ?: return
+        focus.clearFocus()
+        shown = ""
+        qualityFor = null
+        checkingUrls = emptyList()
+        smartFromCapture = fromCapture
+        smart = SmartDownloadRequest(plan.video, item?.title ?: plan.media.firstOrNull()?.title ?: tab.title,
+            direct = plan.media.map { SmartCandidate(it, tab.auth(it)) }, peerTube = plan.peerTube)
+    }
+
+    BackHandler(enabled = fullscreen != null || tab.canGoBack) { if (fullscreen != null) tab.exitFullscreen() else tab.goBack() }
     LaunchedEffect(openUrl) {
-        if (!openUrl.isNullOrBlank()) { loadInto(tab, openUrl); onConsumeOpenUrl() }
+        if (!openUrl.isNullOrBlank()) { session.current.open(openUrl); onConsumeOpenUrl() }
     }
-
-    fun ingest(json: String) {
-        runCatching {
-            val o = JSONObject(json); val item = o.getJSONObject("item")
-            val url = item.getString("url")
-            val kind = runCatching { MediaKind.valueOf(item.optString("kind", "OTHER")) }.getOrDefault(MediaKind.OTHER)
-            val drm = runCatching { DRMKind.valueOf(item.optString("drm", "NONE")) }.getOrDefault(DRMKind.NONE)
-            if (filterAds && (url.contains("doubleclick") || url.contains("googlesyndication") || url.contains("preroll"))) return
-            val media = DetectedMedia(
-                url = url, title = o.optString("title").ifBlank { url.substringAfterLast("/").substringBefore("?") },
-                kind = kind, drm = drm, pageUrl = o.optString("page"),
-                extractionMethod = item.optString("method", "html5"),
-                durationSec = item.optDouble("duration").takeIf { item.has("duration") && it > 0 },
-                height = item.optInt("height").takeIf { item.has("height") && it > 0 },
-                width = item.optInt("width").takeIf { item.has("width") && it > 0 })
-            if (media.isFragment) return
-            val idx = tab.detected.indexOfFirst { it.url == url }
-            if (idx >= 0) {
-                val old = tab.detected[idx]
-                tab.detected[idx] = old.copy(drm = if (media.drm.isProtected) media.drm else old.drm,
-                    durationSec = old.durationSec ?: media.durationSec, height = old.height ?: media.height)
-            } else {
-                tab.detected.add(0, media)
-                tab.detected.sortByDescending { score(it) }
-            }
-            if (drm.isProtected) tab.drm = drm
+    LaunchedEffect(recoverFrom) {
+        val job = recoverFrom ?: return@LaunchedEffect
+        val provider = ResolverType.forMedia(job.media)
+        val watch = YouTubeVideo.fromMedia(job.media)
+        val peerTube = PeerTubeVideo.parse(job.media.publicPageUrl ?: job.media.pageUrl)
+        if ((watch != null || peerTube != null) && !job.media.drm.isProtected &&
+            (provider != null || peerTube != null || job.problem?.needsNewLink == true) && job.httpStatus !in setOf(401, 429)) {
+            shown = ""
+            smartFromCapture = false
+            smart = SmartDownloadRequest(watch, job.media.title,
+                excludedUrls = setOfNotNull(job.media.url, job.media.joinedTracks?.audioUrl), replaceFailedId = job.id,
+                skipJoinedTracks = job.media.joinedTracks != null, peerTube = peerTube)
+            onConsumeRecovery()
+            return@LaunchedEffect
         }
+        val page = job.media.pageUrl ?: job.media.requestReferer
+        val sourceTab = page?.let(session::reopenSource)
+        if (sourceTab != null) {
+            // A manually selected HLS variant failing does not make the parent master unavailable.
+            if (job.preferredVariantUrl == null) sourceTab.noteDownloadFailure(job.media.url, job.problem, job.httpStatus)
+            if (sourceTab.detected.isNotEmpty() || watch != null) {
+                recovering = true
+                shown = "capture"
+                sourceTab.rescan()
+            }
+        }
+        onConsumeRecovery()
     }
-
-    Column(Modifier.fillMaxSize().background(V2.Bg)) {
-        // Toolbar
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { tab.webView?.goBack() }) { Icon(Icons.Filled.ArrowBack, null, tint = Color.White) }
-            IconButton(onClick = { tab.webView?.goForward() }) { Icon(Icons.Filled.ArrowForward, null, tint = Color.White) }
-            OutlinedTextField(
-                value = address, onValueChange = { address = it },
-                placeholder = { Text(if (ar) "ابحث أو اكتب عنوان موقع" else "Search or type a URL", fontSize = 12.sp) },
-                singleLine = true, modifier = Modifier.weight(1f),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { if (address.isNotBlank()) loadInto(tab, address) })
-            )
-            IconButton(onClick = { tab.webView?.reload() }) { Icon(Icons.Filled.Refresh, null, tint = Color.White) }
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-            BadgedBox(badge = { if (tab.detected.isNotEmpty()) Badge(containerColor = V2.Accent) { Text("${tab.detected.size}", fontSize = 9.sp) } }) {
-                IconButton(onClick = { showDetector = true }) { Icon(Icons.Filled.VideoLibrary, null, tint = V2.Gold) }
-            }
-            IconButton(onClick = { showRadar = true }) { Icon(Icons.Filled.Radar, null, tint = V2.Mint) }
-            IconButton(onClick = { showPaste = true }) { Icon(Icons.Filled.ContentPaste, null, tint = V2.Accent) }
-            BadgedBox(badge = { Badge(containerColor = V2.CardSoft) { Text("${tabs.size}", fontSize = 9.sp) } }) {
-                IconButton(onClick = { showTabs = true }) { Icon(Icons.Filled.Tab, null, tint = Color.White) }
-            }
-            IconButton(onClick = { val t = BrowserTab(); tabs.add(t); currentId = t.id; address = "" }) {
-                Icon(Icons.Filled.Add, null, tint = Color.White)
-            }
-        }
-        if (tab.loading) LinearProgressIndicator(progress = { tab.progress }, Modifier.fillMaxWidth(), color = V2.Accent)
-        if (tab.drm.isProtected) {
-            Row(Modifier.fillMaxWidth().background(V2.Accent.copy(alpha = 0.16f)).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Shield, null, tint = V2.Accent)
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(if (ar) "محتوى محمي بـ DRM" else "DRM-protected content", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Text(if (ar) "التطبيق لا يكسر الحماية ولن يُحمّل هذا المحتوى. تقدر تشاهده هنا لو الموقع سمح." else "This app never breaks DRM and will not download it.", fontSize = 11.sp, color = V2.TextDim)
+    LaunchedEffect(tab.id, captureRevision, shown, checkingUrls) {
+        if (shown != "capture" || checkingUrls.isEmpty()) return@LaunchedEffect
+        val slots = Semaphore(3)
+        tab.detected.filter { !it.drm.isProtected && it.url in checkingUrls }.map { candidate ->
+            async {
+                slots.withPermit {
+                    val result = app.downloads.probe(candidate, tab.auth(candidate), preferredHeight.takeIf { it > 0 })
+                    if (tab.captureRevision == captureRevision && tab.detected.any { it.url == candidate.url }) tab.ingest(result)
                 }
-                TextButton(onClick = { tab.drm = DRMKind.NONE }) { Text(if (ar) "إخفاء" else "Hide") }
             }
+        }.awaitAll()
+        checkingUrls = emptyList()
+    }
+
+    fun verify(url: String?) {
+        if (checkingUrls.isNotEmpty()) return
+        checkingUrls = if (url != null) listOf(url) else detected.filterNot { it.drm.isProtected || it.probeProblem?.needsNewLink == true }
+            .sortedBy { it.downloadChecked() }.take(6).map { it.url }
+    }
+
+    fun queued() {
+        scope.launch {
+            if (snackbars.showSnackbar(if (ar) "اتضاف لقائمة التحميلات" else "Added to Downloads",
+                actionLabel = if (ar) "التحميلات" else "Downloads", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) onOpenDownloads()
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            AndroidView(
-                factory = { c ->
-                    WebView(c).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.mediaPlaybackRequiresUserGesture = false
-                        settings.userAgentString = DownloadAuth.CHROME_UA
-                        CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        addJavascriptInterface(object {
-                            @JavascriptInterface fun postMessage(msg: String) {
-                                (c as? android.app.Activity)?.runOnUiThread { ingest(msg) }
-                            }
-                        }, "Video2Bridge")
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(v: WebView?, p: Int) { tab.progress = p / 100f }
-                            override fun onReceivedTitle(v: WebView?, t: String?) { if (!t.isNullOrBlank()) tab.title = t }
+    }
+
+    fun download(item: DetectedMedia, variant: HlsVariant? = null, auto: Boolean = false) {
+        val current = tab.detected.firstOrNull { it.url == item.url } ?: return
+        if (!current.canDownload) return
+        if (!current.downloadChecked()) { verify(current.url); return }
+        val maxHeight = variant?.height ?: preferredHeight.takeIf { it > 0 && !auto }
+        val job = app.downloads.enqueue(current, tab.auth(current), maxHeight, variant?.url, variant?.let { it.audioGroup.orEmpty() })
+        shown = ""
+        qualityFor = null
+        checkingUrls = emptyList()
+        recovering = false
+        if (job.state.isBusy) queued()
+    }
+
+    fun play(item: DetectedMedia) {
+        val current = tab.detected.firstOrNull { it.url == item.url } ?: return
+        if (!current.canPlay) return
+        shown = ""
+        onPlayStream(BrowserStream(current, tab.auth(current)))
+    }
+
+    fun submitAddress() {
+        if (tab.address.isBlank()) return
+        focus.clearFocus()
+        if (!tab.open(tab.address)) scope.launch {
+            snackbars.showSnackbar(if (ar) "اكتب رابط HTTP أو HTTPS صالح، أو كلمة للبحث." else "Enter a valid HTTP or HTTPS URL, or a search term.")
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(V2.Bg)) {
+        Column(Modifier.fillMaxSize()) {
+            if (fullscreen == null) Surface(color = V2.Bg) {
+                Column {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = tab::goBack, enabled = tab.canGoBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, if (ar) "رجوع" else "Back", tint = if (tab.canGoBack) Color.White else V2.TextDim)
                         }
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageStarted(v: WebView?, u: String?, f: Bitmap?) {
-                                tab.loading = true; tab.url = u ?: ""; address = u ?: ""
-                                tab.detected.clear(); tab.drm = DRMKind.NONE
-                            }
-                            override fun onPageFinished(v: WebView?, u: String?) {
-                                tab.loading = false; tab.url = u ?: ""
-                                v?.evaluateJavascript(extractorJs, null)
-                            }
-                            override fun shouldInterceptRequest(v: WebView?, req: WebResourceRequest?): android.webkit.WebResourceResponse? {
-                                val host = req?.url?.host ?: return null
-                                if (adEnabled && adHosts.any { host == it || host.endsWith(".$it") }) {
-                                    return android.webkit.WebResourceResponse("text/plain", "utf-8", "".byteInputStream())
+                        IconButton(onClick = tab::goForward, enabled = tab.canGoForward) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, if (ar) "للأمام" else "Forward", tint = if (tab.canGoForward) Color.White else V2.TextDim)
+                        }
+                        OutlinedTextField(tab.address, { tab.address = it },
+                            placeholder = { Text(if (ar) "بحث أو رابط" else "Search or URL", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            singleLine = true, modifier = Modifier.weight(1f).testTag("browser.address"),
+                            shape = RoundedCornerShape(21.dp),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.ContentOrLtr),
+                            colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = V2.CardSoft, unfocusedContainerColor = V2.Card,
+                                unfocusedBorderColor = V2.Outline),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(onGo = { submitAddress() }),
+                            trailingIcon = {
+                                IconButton(onClick = { submitAddress() }, enabled = tab.address.isNotBlank(), modifier = Modifier.testTag("browser.go")) {
+                                    Icon(Icons.Filled.Search, if (ar) "فتح الرابط أو البحث" else "Open URL or search")
                                 }
-                                return null
+                            })
+                        IconButton(onClick = tab::reload, enabled = tab.url.isNotBlank()) {
+                            Icon(Icons.Filled.Refresh, if (ar) "تحديث" else "Reload", tint = if (tab.url.isNotBlank()) Color.White else V2.TextDim)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 5.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FilledTonalButton(onClick = { focus.clearFocus(); recovering = false; shown = "capture"; tab.rescan() },
+                            modifier = Modifier.weight(1f).testTag("browser.capture"), contentPadding = PaddingValues(horizontal = 12.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(containerColor = V2.Mint.copy(alpha = .14f), contentColor = V2.Mint)) {
+                            Icon(Icons.Filled.Radar, null, Modifier.size(19.dp)); Spacer(Modifier.width(6.dp))
+                            Text(if (ar) "الالتقاط" else "Capture", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (detected.isNotEmpty()) {
+                                Spacer(Modifier.width(6.dp))
+                                Badge(containerColor = V2.Mint, contentColor = V2.Bg) { Text("${detected.size}") }
                             }
                         }
-                        tab.webView = this
-                        if (tab.url.isNotBlank()) loadUrl(tab.url)
+                        if (currentPlan != null) IconButton(onClick = { startSmart(fromCapture = false) },
+                            modifier = Modifier.testTag("browser.smartDownload")) {
+                            Icon(Icons.Filled.CloudDownload, if (ar) "تحميل ذكي" else "Smart download", tint = V2.Mint)
+                        }
+                        IconButton(onClick = { shown = "paste" }) { Icon(Icons.Filled.ContentPaste, if (ar) "تحميل رابط مباشر" else "Direct download", tint = V2.Sky) }
+                        BadgedBox(badge = { if (session.tabs.size > 1) Badge(containerColor = V2.CardSoft) { Text("${session.tabs.size}") } }) {
+                            IconButton(onClick = { shown = "tabs" }) { Icon(Icons.Filled.Tab, if (ar) "التبويبات" else "Tabs") }
+                        }
+                        if (tab.url.isBlank()) {
+                            IconButton(onClick = { session.add() }) { Icon(Icons.Filled.Add, if (ar) "تبويب جديد" else "New tab") }
+                        } else {
+                            IconButton(onClick = { shown = "adblock" }, modifier = Modifier.testTag("browser.shield")) {
+                                Icon(Icons.Filled.Shield, if (ar) "مانع الإعلانات" else "Ad blocker",
+                                    tint = if (effectiveAdMode == BrowserAdMode.OFF || adPaused) V2.TextDim else V2.Accent)
+                            }
+                        }
                     }
-                },
-                modifier = Modifier.fillMaxSize(),
-                update = { wv -> if (wv !== tab.webView) { /* tab switched: rebind */ } }
-            )
-            // Keep one WebView per tab visually: when tab changes we load its URL into the shown WebView
-            LaunchedEffect(currentId) {
-                val wv = tab.webView
-                if (wv != null && wv.url != tab.url && tab.url.isNotBlank()) wv.loadUrl(tab.url)
-                address = tab.url
+                    if (tab.loading) LinearProgressIndicator(progress = { tab.progress.coerceIn(0f, 1f) }, Modifier.fillMaxWidth(), color = V2.Mint)
+                    else HorizontalDivider(color = V2.Outline)
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                if (tab.url.isBlank()) {
+                    BrowserStart(ar, onSearch = { focus.clearFocus(); tab.open("https://www.google.com/") }, onDirect = { shown = "paste" })
+                } else {
+                    // The native view is clipped to the page; it never covers Compose's toolbars or tab buttons.
+                    key(tab.id) {
+                        AndroidView(
+                            factory = { c -> FrameLayout(c).apply { clipChildren = true; clipToPadding = true } },
+                            modifier = Modifier.fillMaxSize().testTag("browser.viewport"),
+                            onReset = null,
+                            onRelease = tab::unmount,
+                            update = { tab.mount(it, extractor, adRules, cosmetics, adMode) }
+                        )
+                    }
+                    tab.failure?.let { BrowserFailure(ar, it, onRetry = tab::reload, onHome = tab::goHome) }
+                    if (fullscreen != null) {
+                        key(fullscreen.view) {
+                            AndroidView(
+                                factory = { c -> FrameLayout(c).apply { setBackgroundColor(android.graphics.Color.BLACK) } },
+                                modifier = Modifier.fillMaxSize(), onReset = null,
+                                onRelease = { it.removeAllViews() },
+                                update = { box ->
+                                    val custom = fullscreen.view
+                                    if (custom.parent !== box) {
+                                        (custom.parent as? ViewGroup)?.removeView(custom)
+                                        box.addView(custom, FrameLayout.LayoutParams(-1, -1))
+                                    }
+                                }
+                            )
+                        }
+                        Row(Modifier.align(Alignment.TopEnd).padding(8.dp).clip(RoundedCornerShape(16.dp))
+                            .background(Color.Black.copy(alpha = .70f))) {
+                            IconButton(onClick = { recovering = false; shown = "capture"; tab.rescan() }) { Icon(Icons.Filled.Radar, if (ar) "الالتقاط" else "Capture", tint = V2.Mint) }
+                            IconButton(onClick = tab::exitFullscreen) { Icon(Icons.Filled.FullscreenExit, if (ar) "خروج من ملء العرض" else "Exit full screen", tint = Color.White) }
+                        }
+                    }
+                }
             }
         }
+        SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter))
     }
 
-    if (showDetector) {
-        ModalBottomSheet(onDismissRequest = { showDetector = false }) {
-            DetectorSheet(tab, ar, onClose = { showDetector = false },
-                onPlay = { m -> showDetector = false; onPlayStream(m.url, m.title) },
-                onDownload = { m, maxH ->
-                    scope.launch {
-                        val auth = snapshotAuth(tab, m.url)
-                        app.downloads.enqueue(m, auth, maxH)
-                    }
-                })
-        }
-    }
-    if (showRadar) {
-        ModalBottomSheet(onDismissRequest = { showRadar = false }) {
-            RadarSheet(tab, ar, onPlay = { showRadar = false; onPlayStream(it.url, it.title) },
-                onDownload = { m -> scope.launch { app.downloads.enqueue(m, snapshotAuth(tab, m.url), null) }; showRadar = false })
-        }
-    }
-    if (showTabs) {
-        ModalBottomSheet(onDismissRequest = { showTabs = false }) {
-            Column(Modifier.padding(18.dp)) {
-                Text(if (ar) "التبويبات" else "Tabs", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                Spacer(Modifier.height(10.dp))
-                LazyColumn {
-                    items(tabs) { t ->
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                            .background(if (t.id == currentId) V2.CardSoft else V2.Card)
-                            .clickable { currentId = t.id; showTabs = false }.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(t.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                Text(t.url.ifBlank { "about:blank" }, fontSize = 11.sp, color = V2.TextDim, maxLines = 1)
-                            }
-                            IconButton(onClick = {
-                                tabs.remove(t)
-                                if (tabs.isEmpty()) tabs.add(BrowserTab())
-                                if (currentId == t.id) currentId = tabs.first().id
-                            }) { Icon(Icons.Filled.Close, null, tint = V2.Accent) }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                    }
-                }
-                Button(onClick = { val t = BrowserTab(); tabs.add(t); currentId = t.id; showTabs = false }, Modifier.fillMaxWidth()) {
-                    Text(if (ar) "تبويب جديد" else "New tab")
-                }
-            }
-        }
-    }
-    if (showPaste) {
-        AlertDialog(onDismissRequest = { showPaste = false },
-            title = { Text(if (ar) "تحميل من رابط مباشر" else "Download from a direct link") },
-            text = {
-                Column {
-                    OutlinedTextField(pasteUrl, { pasteUrl = it }, label = { Text("URL") }, singleLine = true)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(pasteTitle, { pasteTitle = it }, label = { Text(if (ar) "العنوان (اختياري)" else "Title (optional)") }, singleLine = true)
-                    Text(if (ar) "الصق رابط ملف فيديو أو قائمة HLS وهيتحمل على طول للمكتبة." else "Paste a video file or HLS playlist URL.", fontSize = 11.sp, color = V2.TextDim)
-                }
+    if (shown == "capture") {
+        val quality = detected.firstOrNull { it.url == qualityFor }
+        val peerTube = currentPlan?.peerTube != null
+        CaptureSheet(ar, tab.url, if (peerTube) emptyList() else detected, if (peerTube) CaptureMessage(
+            if (ar) "تنزيل من PeerTube" else "Download from PeerTube",
+            if (ar) "استخدم تحميل ذكي لعرض النسخ اللي صاحب الفيديو أتاحها." else "Smart Download shows the renditions the uploader made available.") else captureMessage(ar, tab.url, tab.playbackHint, tab.drm.isProtected, tab.detected.size - detected.size),
+            checkingUrls.isNotEmpty(), quality, preferredHeight, recovering = recovering,
+            onClose = { shown = ""; recovering = false; qualityFor = null; checkingUrls = emptyList() },
+            onScan = tab::rescan, onVerify = ::verify, onPlay = ::play, onDownload = ::download,
+            onQuality = {
+                qualityFor = it?.url
+                if (it != null && !it.downloadChecked()) verify(it.url)
             },
+            onYoutubeHelp = {
+                shown = ""; checkingUrls = emptyList()
+                session.add(); session.current.open("https://support.google.com/youtube/answer/56100")
+            }, onSmart = if (tab.drm.isProtected) null else { item -> startSmart(item) },
+            smartPrimary = currentPlan != null,
+            onExternal = if (tab.drm.isProtected || peerTube) null else { item ->
+                val selected = YouTubeVideo.forCapture(tab.url, detected, item)
+                shown = ""
+                qualityFor = null
+                checkingUrls = emptyList()
+                external = ExternalVideoChoice(selected, item?.title)
+            })
+    }
+
+    smart?.let { request ->
+        SmartDownloadDialog(ar, request, preferredHeight,
+            onClose = { smart = null; if (smartFromCapture) shown = "capture" },
+            onQueued = { smart = null; shown = ""; recovering = false; onOpenDownloads() },
+            onManual = request.video?.let { video -> { smart = null; external = ExternalVideoChoice(video, request.title) } },
+            onDirectChecked = { checked ->
+                if (tab.captureRevision == captureRevision && tab.detected.any { it.url == checked.url }) tab.ingest(checked)
+            })
+    }
+
+    external?.let { choice ->
+        ExternalDownloadSheet(ar, choice, preferredHeight, onClose = { external = null; shown = "capture" }, onDownload = { media ->
+            val job = app.downloads.enqueue(media, maxHeight = preferredHeight.takeIf { it > 0 })
+            external = null
+            shown = ""
+            recovering = false
+            if (job.state.isBusy) queued() else onOpenDownloads()
+        })
+    }
+
+    if (shown == "adblock") {
+        AlertDialog(onDismissRequest = { shown = "" }, title = { Text(if (ar) "مانع الإعلانات" else "Ad blocker") },
+            text = { Text(when {
+                effectiveAdMode == BrowserAdMode.OFF -> if (ar) "الحجب مقفول من الإعدادات." else "Blocking is off in Settings."
+                adPaused -> if (ar) "الحجب متوقف في التبويب ده بس. تفعيله هيعيد تحميل الصفحة." else
+                    "Blocking is paused in this tab only. Resuming it reloads the page."
+                effectiveAdMode == BrowserAdMode.STRICT -> if (ar) "صارم: بيحجب شبكات إعلان أكتر، وبعض مساحات الإعلان، والنوافذ الجديدة. لو الموقع ما اشتغلش، وقّفه في التبويب ده." else
+                    "Strict: blocks more ad networks, some ad slots and new windows. Pause it in this tab if the site stops working."
+                else -> if (ar) "متوازن: بيحجب طلبات وتحويلات لنطاقات إعلانية معروفة. لو الموقع ما اشتغلش، وقّفه في التبويب ده." else
+                    "Balanced: blocks requests and navigations to known ad hosts. Pause it in this tab if the site stops working."
+            }) },
             confirmButton = {
-                TextButton(onClick = {
-                    if (pasteUrl.isNotBlank()) { app.downloads.enqueueManual(pasteUrl.trim(), pasteTitle, tab.url); showPaste = false }
-                }) { Text(if (ar) "تحميل" else "Download") }
-            },
-            dismissButton = { TextButton(onClick = { showPaste = false }) { Text(if (ar) "إلغاء" else "Cancel") } })
+                if (effectiveAdMode != BrowserAdMode.OFF) TextButton(onClick = {
+                    shown = ""; tab.adBlockPaused = !adPaused
+                }) { Text(if (adPaused) (if (ar) "فعّل الحجب" else "Resume blocking") else if (ar) "وقّف في التبويب ده" else "Pause in this tab") }
+            }, dismissButton = { TextButton(onClick = { shown = "" }) { Text(if (ar) "إغلاق" else "Close") } })
     }
-}
-
-private fun loadInto(tab: BrowserTab, raw: String) {
-    var t = raw.trim(); if (t.isEmpty()) return
-    if (!t.contains("://")) {
-        t = if (t.contains(".") && !t.contains(" ")) "https://$t"
-            else "https://www.google.com/search?q=" + java.net.URLEncoder.encode(t, "UTF-8")
-    }
-    tab.url = t; tab.detected.clear(); tab.drm = DRMKind.NONE
-    tab.webView?.loadUrl(t)
-}
-
-private fun snapshotAuth(tab: BrowserTab, mediaUrl: String): DownloadAuth {
-    val cookies = CookieManager.getInstance().getCookie(mediaUrl).orEmpty()
-    val pageCookies = CookieManager.getInstance().getCookie(tab.url).orEmpty()
-    val merged = listOf(cookies, pageCookies).filter { it.isNotBlank() }.joinToString("; ")
-    return DownloadAuth(DownloadAuth.CHROME_UA, tab.url.ifBlank { null }, merged.ifBlank { null })
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun DetectorSheet(tab: BrowserTab, ar: Boolean, onClose: () -> Unit,
-                          onPlay: (DetectedMedia) -> Unit, onDownload: (DetectedMedia, Int?) -> Unit) {
-    var onlyPlayable by remember { mutableStateOf(false) }
-    var qualityFor by remember { mutableStateOf<DetectedMedia?>(null) }
-    val filteredItems = tab.detected.filter { !onlyPlayable || it.kind.exoSupported }
-    Column(Modifier.fillMaxSize().padding(18.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (ar) "الوسائط المكتشفة" else "Detected media", fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
-            TextButton(onClick = { tab.detected.clear() }) { Text(if (ar) "مسح الكل" else "Clear") }
-            TextButton(onClick = onClose) { Text(if (ar) "إغلاق" else "Close") }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (ar) "القابل للتشغيل بس" else "Only playable", fontSize = 12.sp, modifier = Modifier.weight(1f))
-            Switch(checked = onlyPlayable, onCheckedChange = { onlyPlayable = it })
-        }
-        Text("${filteredItems.size} " + if (ar) "مصدر" else "sources", fontSize = 12.sp, color = V2.TextDim)
-        Spacer(Modifier.height(10.dp))
-        if (filteredItems.isEmpty()) EmptyState(Icons.Filled.VideoLibrary,
-            if (ar) "لسه مفيش وسائط" else "No media yet",
-            if (ar) "شغّل الفيديو في الصفحة وهيظهر هنا على طول" else "Play the video on the page and it will appear here")
-        LazyColumn {
-            items(filteredItems) { m -> MediaCard(m, ar, onPlay = { onPlay(m) }, onDownload = { onDownload(m, null) }, onQuality = { qualityFor = m }) }
-        }
-    }
-    qualityFor?.let { m ->
-        AlertDialog(onDismissRequest = { qualityFor = null },
-            title = { Text(if (ar) "اختيار الجودة" else "Pick quality") },
-            text = {
-                Column {
-                    (listOf<Int?>(null) + listOf(1080, 720, 480, 360)).forEach { h ->
-                        TextButton(onClick = { onDownload(m, h); qualityFor = null }) {
-                            Text(if (h == null) (if (ar) "تلقائي (الأعلى)" else "Auto (highest)") else "${h}p")
+    if (shown == "tabs") {
+        ModalBottomSheet(onDismissRequest = { shown = "" }) {
+            Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 22.dp)) {
+                Text(if (ar) "التبويبات" else "Tabs", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                LazyColumn(Modifier.heightIn(max = 430.dp)) {
+                    items(session.tabs, key = { it.id }) { item ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(10.dp))
+                            .background(if (item.id == session.currentId) V2.CardSoft else V2.Card)
+                            .clickable { session.currentId = item.id; shown = "" }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(item.title, fontSize = 13.sp, maxLines = 1)
+                                Text(item.url, fontSize = 11.sp, color = V2.TextDim, maxLines = 1)
+                            }
+                            IconButton(onClick = { session.close(item) }) { Icon(Icons.Filled.Close, if (ar) "إغلاق التبويب" else "Close tab", tint = V2.Accent) }
                         }
                     }
                 }
-            }, confirmButton = {}, dismissButton = { TextButton(onClick = { qualityFor = null }) { Text("✕") } })
+                Button(onClick = { session.add(); shown = "" }, Modifier.fillMaxWidth()) { Text(if (ar) "تبويب جديد" else "New tab") }
+            }
+        }
+    }
+    if (shown == "paste") {
+        val target = httpMediaUrl(pasteUrl.trim())
+        AlertDialog(onDismissRequest = { shown = "" }, title = { Text(if (ar) "تحميل من رابط مباشر" else "Download from a direct link") },
+            text = {
+                Column {
+                    OutlinedTextField(pasteUrl, { pasteUrl = it }, label = { Text("HTTP / HTTPS") }, singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Ltr))
+                    OutlinedTextField(pasteTitle, { pasteTitle = it }, label = { Text(if (ar) "العنوان (اختياري)" else "Title (optional)") }, singleLine = true)
+                    Text(if (ar) "الصق رابط ملف فيديو أو بث HLS، مش عنوان صفحة المشاهدة." else "Paste a media file or HLS URL, not the watch page.", color = V2.TextDim)
+                }
+            },
+            confirmButton = { TextButton(enabled = target != null, onClick = {
+                if (target != null) {
+                    val captured = tab.detected.firstOrNull { it.url == target.toString() }
+                    val page = (target.isYouTubePage() || PeerTubeVideo.parse(target.toString()) != null) && target.manifestKind() == null && captured == null
+                    if (page) {
+                        shown = ""
+                        tab.open(target.toString())
+                    } else if (captured?.kind == MediaKind.HLS || MediaKind.infer(target.toString(), null) == MediaKind.HLS) {
+                        val stream = captured ?: DetectedMedia(target.toString(), pasteTitle.ifBlank { "HLS" }, MediaKind.HLS,
+                            pageUrl = tab.url.ifBlank { null }, extractionMethod = "manual")
+                        if (captured == null) tab.ingest(stream)
+                        pasteUrl = ""; pasteTitle = ""; shown = "capture"; recovering = false
+                        qualityFor = stream.url
+                        if (!stream.downloadChecked()) verify(stream.url)
+                    } else {
+                        val maxHeight = preferredHeight.takeIf { it > 0 }
+                        val job = if (captured != null) app.downloads.enqueue(captured.copy(title = pasteTitle.ifBlank { captured.title }), tab.auth(captured), maxHeight)
+                            else app.downloads.enqueueManual(target.toString(), pasteTitle, tab.url.ifBlank { null }, tab.auth(targetUrl = target.toString()), maxHeight)
+                        pasteUrl = ""; pasteTitle = ""; shown = ""
+                        if (job.state.isBusy) queued() else onOpenDownloads()
+                    }
+                }
+            }) {
+                val detectedTarget = detected.firstOrNull { it.url == target?.toString() }
+                Text(when {
+                    target != null && (target.isYouTubePage() || PeerTubeVideo.parse(target.toString()) != null) && target.manifestKind() == null && detectedTarget == null ->
+                        if (ar) "افتح صفحة المشاهدة" else "Open watch page"
+                    detectedTarget?.kind == MediaKind.HLS || target != null && MediaKind.infer(target.toString(), null) == MediaKind.HLS ->
+                        if (ar) "اعرض الجودات" else "See qualities"
+                    else -> if (ar) "تحميل" else "Download"
+                })
+            } },
+            dismissButton = { TextButton(onClick = { shown = "" }) { Text(if (ar) "إلغاء" else "Cancel") } })
     }
 }
 
 @Composable
-private fun RadarSheet(tab: BrowserTab, ar: Boolean, onPlay: (DetectedMedia) -> Unit, onDownload: (DetectedMedia) -> Unit) {
-    val groups = tab.detected.groupBy { runCatching { java.net.URL(it.url).host }.getOrDefault("—") }
-    Column(Modifier.fillMaxSize().padding(18.dp)) {
-        Text(if (ar) "الرادار الذكي للوسائط" else "Smart Media Radar", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-        Text(if (ar) "بيجمع كل اللي اترصد في الصفحة دي حسب المصدر، وبأعلى جودة الأول." else "Everything sniffed on this page, grouped by source, best quality first.", fontSize = 12.sp, color = V2.TextDim)
-        Spacer(Modifier.height(10.dp))
-        if (groups.isEmpty()) EmptyState(Icons.Filled.Radar, if (ar) "الرادار فاضي" else "Radar is empty",
-            if (ar) "افتح صفحة فيديو وشغّله وهنا هيتجمع كل حاجة" else "Open a video page and press play")
-        LazyColumn {
-            groups.forEach { (host, list) ->
-                item { Text("🌐 $host · ${list.size}", fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
-                items(list) { m -> MediaCard(m, ar, onPlay = { onPlay(m) }, onDownload = { onDownload(m) }, onQuality = { onDownload(m) }) }
-            }
+private fun BrowserStart(ar: Boolean, onSearch: () -> Unit, onDirect: () -> Unit) {
+    BrowserPanel(Modifier.testTag("browser.start")) {
+        Surface(shape = RoundedCornerShape(25.dp), color = V2.CardSoft) {
+            Icon(Icons.Filled.Explore, null, Modifier.padding(18.dp).size(42.dp), tint = V2.Mint)
+        }
+        Text(if (ar) "متصفح كادر" else "Kadr Browser", style = MaterialTheme.typography.headlineMedium)
+        Text(if (ar) "افتح صفحة وشغّل الفيديو، وبعدها اضغط «الالتقاط» عشان تشوف المصادر المتاحة."
+            else "Open a page and play the video, then tap Capture to see available sources.",
+            color = V2.TextDim, textAlign = TextAlign.Center)
+        Button(onClick = onSearch) { Text(if (ar) "افتح Google" else "Open Google") }
+        TextButton(onClick = onDirect, modifier = Modifier.testTag("browser.start.direct")) {
+            Text(if (ar) "عندي رابط تحميل مباشر" else "I have a direct download URL")
         }
     }
 }
 
 @Composable
-fun MediaCard(m: DetectedMedia, ar: Boolean, onPlay: () -> Unit, onDownload: () -> Unit, onQuality: () -> Unit) {
-    GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-        Column {
-            Text(m.title.ifBlank { m.url }, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
-            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Chip(m.kind.titleAr, V2.Gold)
-                (m.resolutionText(ar))?.let { Chip(it, V2.Mint) }
-                if (m.durationSec != null) Chip(m.durationText, V2.TextDim)
-                Chip(m.extractionMethod, V2.TextDim)
-                if (m.drm.isProtected) Chip("DRM", V2.Accent)
-            }
-            Text(m.url, fontSize = 10.sp, color = V2.TextDim, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
-            Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onPlay, enabled = m.kind.exoSupported) {
-                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(16.dp)); Text(if (ar) "تشغيل" else "Play", fontSize = 12.sp)
-                }
-                Button(onClick = onDownload, enabled = m.canDownload) {
-                    Icon(Icons.Filled.Download, null, Modifier.size(16.dp)); Text(if (ar) "تحميل" else "Download", fontSize = 12.sp)
-                }
-                if (m.kind == MediaKind.HLS) TextButton(onClick = onQuality) { Text(if (ar) "بالجودة…" else "Quality…", fontSize = 12.sp) }
-            }
-            if (m.drm.isProtected) Text(if (ar) "محمي بـ DRM — مش هيتحمل." else "DRM protected — won't download.", fontSize = 11.sp, color = V2.Accent)
-            if (m.url.startsWith("blob:")) Text("blob: — شغّله في المتصفح بس", fontSize = 11.sp, color = V2.Gold)
-        }
+private fun BrowserFailure(ar: Boolean, failure: BrowserPageError, onRetry: () -> Unit, onHome: () -> Unit) {
+    val (title, details) = when (failure) {
+        BrowserPageError.LOAD_FAILED -> if (ar) "الصفحة ما اتفتحتش" to "اتأكد من الاتصال بالإنترنت أو جرّب رابط تاني."
+            else "Couldn't open the page" to "Check your connection or try a different URL."
+        BrowserPageError.WEBVIEW_UNAVAILABLE -> if (ar) "محرك المتصفح غير متاح" to "حدّث Android System WebView أو Chrome، وجرب تاني."
+            else "Browser engine unavailable" to "Update Android System WebView or Chrome, then try again."
+        BrowserPageError.RENDERER_STOPPED -> if (ar) "عرض الصفحة اتوقف" to "جرب تفتح الصفحة من جديد."
+            else "Page rendering stopped" to "Try opening the page again."
+    }
+    BrowserPanel(Modifier.testTag("browser.error")) {
+        Icon(Icons.Filled.ErrorOutline, null, Modifier.size(42.dp), tint = V2.Gold)
+        Text(title, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        Text(details, color = V2.TextDim, textAlign = TextAlign.Center, fontSize = 13.sp)
+        Button(onClick = onRetry) { Text(if (ar) "حاول تاني" else "Retry") }
+        TextButton(onClick = onHome) { Text(if (ar) "صفحة البداية" else "Start page") }
+    }
+}
+
+@Composable
+private fun BrowserPanel(modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Box(modifier.fillMaxSize().background(V2.Bg), contentAlignment = Alignment.Center) {
+        Column(Modifier.widthIn(max = 390.dp).verticalScroll(rememberScrollState()).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = content)
     }
 }
 
 @Composable fun Chip(text: String, color: Color) {
-    Box(Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.15f)).padding(horizontal = 7.dp, vertical = 3.dp)) {
-        Text(text, fontSize = 10.sp, color = color, fontWeight = FontWeight.Bold)
+    Surface(shape = RoundedCornerShape(50), color = color.copy(alpha = 0.15f), contentColor = color) {
+        Text(text, Modifier.padding(horizontal = 7.dp, vertical = 3.dp), style = MaterialTheme.typography.labelMedium)
     }
 }
 
-private fun DetectedMedia.resolutionText(ar: Boolean): String? =
-    qualityLabel ?: height?.let { "${it}p" }
+internal data class CaptureSmartPlan(val video: YouTubeVideo?, val media: List<DetectedMedia>, val peerTube: PeerTubeVideo? = null)
+
+/** Do not pick an arbitrary search result when several unrelated players were preloaded. */
+internal fun captureSmartPlan(page: String, sources: List<DetectedMedia>, selected: DetectedMedia? = null): CaptureSmartPlan? {
+    if (selected?.let { it.fromAd || it.drm.isProtected } == true) return null
+    val media = sources.filterNot { it.fromAd }
+    if (selected == null && media.none { it.drm.isProtected }) PeerTubeVideo.parse(page)?.let {
+        return CaptureSmartPlan(null, emptyList(), peerTube = it)
+    }
+    val video = YouTubeVideo.forCapture(page, media, selected)
+    val matches = if (video != null) media.filter { YouTubeVideo.fromMedia(it) == video }
+        else {
+            val groups = captureGroups(media)
+            (if (selected == null) groups.singleOrNull() else groups.firstOrNull { group -> group.items.any { it.url == selected.url } })
+                ?.items.orEmpty()
+        }
+    if (matches.any { it.drm.isProtected } || video == null && matches.none { it.isSmartCandidate() }) return null
+    return CaptureSmartPlan(video, matches)
+}

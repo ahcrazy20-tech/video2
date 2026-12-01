@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">كادر</string>
+    <string name="widget_label">الصق وحمّل</string>
+    <string name="widget_button">الصق الرابط وحمّل</string>
+    <string name="tile_label">الصق الرابط</string>
+</resources>

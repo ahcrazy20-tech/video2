@@ -4,3 +4,18 @@ DerivedData/
 *.xcuserstate
 xcuserdata/
 *.ipa
+
+# Local Android build / delivery artifacts
+/android/.gradle/
+/android/local.properties
+/artifacts/*.apk
+/artifacts/*-Concept.png
+
+# Never commit signing keys or local device backup archives.
+*.jks
+*.keystore
+video2-offline*.tar
+video2-offline*.tar.json
+
+# Local Python tool/test caches
+__pycache__/

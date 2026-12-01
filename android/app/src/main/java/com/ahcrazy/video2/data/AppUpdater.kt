@@ -46,7 +46,7 @@ class AppUpdater(private val ctx: Context) {
             for (j in 0 until assets.length()) {
                 val a = assets.getJSONObject(j)
                 if (a.optString("name").endsWith(".apk") && (best == null || code > best.versionCode))
-                    best = UpdateInfo(code, "1.0.$code", r.optString("body"), a.getString("browser_download_url"), a.optLong("size"))
+                    best = UpdateInfo(code, "build $code", r.optString("body"), a.getString("browser_download_url"), a.optLong("size"))
             }
         }
         return best?.takeIf { it.versionCode > currentVersionCode() }

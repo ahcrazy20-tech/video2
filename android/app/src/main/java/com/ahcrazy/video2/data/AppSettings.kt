@@ -2,12 +2,15 @@ package com.ahcrazy.video2.data
 
 import android.content.Context
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.ahcrazy.video2.core.media.BrowserAdMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.security.MessageDigest
 
@@ -17,23 +20,49 @@ private val Context.dataStore by preferencesDataStore("video2_prefs")
 class AppSettings(private val ctx: Context) {
     private object K {
         val LANG = stringPreferencesKey("lang")
+        val APPEARANCE = stringPreferencesKey("ui.appearance")
         val DOWNLOAD_MAX_HEIGHT = intPreferencesKey("dl.maxHeight")
+        // Scope this opt-in to the disclosed provider/regions; a changed provider needs a new opt-in.
+        val SMART_SERVERS = booleanPreferencesKey("dl.smart.chocolatemoo.us-eu.v1")
         val STT_CONCURRENCY = intPreferencesKey("stt.concurrency")
         val ADBLOCK_ENABLED = stringPreferencesKey("adblock.enabled")
         val ADBLOCK_MODE = stringPreferencesKey("adblock.mode")
         val ADBLOCK_FILTER_VIDEO_ADS = stringPreferencesKey("adblock.filterVideoAds")
         val AZURE_REGION = stringPreferencesKey("azure.region")
+        val BACKGROUND_PLAYBACK = booleanPreferencesKey("player.backgroundPlayback")
+        val AUTO_PIP = booleanPreferencesKey("player.autoPip")
+        fun resolver(type: ResolverType) = stringPreferencesKey("dl.external.${type.name.lowercase()}")
         fun model(purpose: String, provider: String) = stringPreferencesKey("model.$purpose.$provider")
     }
 
+    internal val resolverEndpoints: Flow<Map<ResolverType, String>> = ctx.dataStore.data.map { preferences ->
+        ResolverType.entries.mapNotNull { type -> preferences[K.resolver(type)]?.let { type to it } }.toMap()
+    }
+    internal suspend fun setResolverEndpoint(type: ResolverType, value: String) = ctx.dataStore.edit { it[K.resolver(type)] = value }
+
+    val appearance: Flow<String> = ctx.dataStore.data.map { it[K.APPEARANCE] ?: "galaxy" }
     val lang: Flow<String> = ctx.dataStore.data.map { it[K.LANG] ?: "ar" }
+    internal val smartServersAllowed = ctx.dataStore.data.map { it[K.SMART_SERVERS] ?: false }
+    internal suspend fun setSmartServersAllowed(value: Boolean) = ctx.dataStore.edit { it[K.SMART_SERVERS] = value }
+
     val downloadMaxHeight: Flow<Int> = ctx.dataStore.data.map { it[K.DOWNLOAD_MAX_HEIGHT] ?: 0 }
     val sttConcurrency: Flow<Int> = ctx.dataStore.data.map { it[K.STT_CONCURRENCY] ?: 3 }
     val adBlockEnabled: Flow<Boolean> = ctx.dataStore.data.map { (it[K.ADBLOCK_ENABLED] ?: "true") == "true" }
     val adBlockMode: Flow<String> = ctx.dataStore.data.map { it[K.ADBLOCK_MODE] ?: "balanced" }
+    internal val browserAdMode = ctx.dataStore.data.map {
+        BrowserAdMode.fromPreferences((it[K.ADBLOCK_ENABLED] ?: "true") == "true", it[K.ADBLOCK_MODE])
+    }.distinctUntilChanged()
     val adBlockFilterVideoAds: Flow<Boolean> = ctx.dataStore.data.map { (it[K.ADBLOCK_FILTER_VIDEO_ADS] ?: "true") == "true" }
     val azureRegion: Flow<String> = ctx.dataStore.data.map { it[K.AZURE_REGION] ?: "eastus" }
 
+    /** Keep sound playing (with a media notification) when the user leaves the app. On by default. */
+    val backgroundPlayback: Flow<Boolean> = ctx.dataStore.data.map { it[K.BACKGROUND_PLAYBACK] ?: true }
+    /** Shrink the video into a small floating window when the user leaves the app. On by default. */
+    val autoPip: Flow<Boolean> = ctx.dataStore.data.map { it[K.AUTO_PIP] ?: true }
+    suspend fun setBackgroundPlayback(v: Boolean) = ctx.dataStore.edit { it[K.BACKGROUND_PLAYBACK] = v }
+    suspend fun setAutoPip(v: Boolean) = ctx.dataStore.edit { it[K.AUTO_PIP] = v }
+
+    suspend fun setAppearance(v: String) = ctx.dataStore.edit { it[K.APPEARANCE] = v }
     suspend fun setLang(v: String) = ctx.dataStore.edit { it[K.LANG] = v }
     suspend fun setDownloadMaxHeight(v: Int) = ctx.dataStore.edit { it[K.DOWNLOAD_MAX_HEIGHT] = v }
     suspend fun setSttConcurrency(v: Int) = ctx.dataStore.edit { it[K.STT_CONCURRENCY] = v.coerceIn(1, 4) }
@@ -89,8 +118,8 @@ class AppSettings(private val ctx: Context) {
             Triple("lara", "مفتاح Lara Translate", "https://laratranslate.com/"),
             Triple("siliconflow", "مفتاح SiliconFlow", "https://cloud.siliconflow.com/account/ak"),
             Triple("elevenlabs", "مفتاح ElevenLabs", "https://elevenlabs.io/app/settings/api-keys"),
-            Triple("assemblyai", "مفتاح AssemblyAI", "https://www.assemblyai.com/app/api-keys"),
-            Triple("deepgram", "مفتاح Deepgram", "https://console.deepgram.com/"),
+            Triple("assemblyai", "مفتاح AssemblyAI", "https://www.assemblyai.com/dashboard/signup"),
+            Triple("deepgram", "مفتاح Deepgram", "https://console.deepgram.com/signup"),
             Triple("azure", "مفتاح Azure Speech", "https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices"),
             Triple("deepl", "مفتاح DeepL", "https://www.deepl.com/pro-api"),
             Triple("sttai", "مفتاح STT.ai", "https://stt.ai/"),

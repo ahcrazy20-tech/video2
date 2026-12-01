@@ -1,69 +1,69 @@
 package com.ahcrazy.video2.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.ClosedCaption
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ahcrazy.video2.app
+import com.ahcrazy.video2.core.model.DetectedMedia
+import com.ahcrazy.video2.core.model.DownloadAuth
+import com.ahcrazy.video2.core.model.DownloadJob
+import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.core.model.TranslationJob
-import com.ahcrazy.video2.core.util.L10n
 import com.ahcrazy.video2.ui.browser.BrowserScreen
+import com.ahcrazy.video2.ui.browser.BrowserSession
+import com.ahcrazy.video2.ui.browser.BrowserSessionStore
+import com.ahcrazy.video2.ui.browser.BrowserStream
 import com.ahcrazy.video2.ui.downloads.DownloadsScreen
 import com.ahcrazy.video2.ui.library.LibraryScreen
 import com.ahcrazy.video2.ui.magic.MagicSearchScreen
+import com.ahcrazy.video2.ui.magic.MagicSearchState
 import com.ahcrazy.video2.ui.player.PlayerScreen
 import com.ahcrazy.video2.ui.settings.SettingsScreen
 import com.ahcrazy.video2.ui.theme.V2
 import com.ahcrazy.video2.ui.theme.Video2Theme
+import com.ahcrazy.video2.ui.theme.Video2Appearance
+import com.ahcrazy.video2.ui.theme.galaxyBackground
 import com.ahcrazy.video2.ui.translate.ConversionScreen
-import com.ahcrazy.video2.ui.translate.DubbingSheet
+import com.ahcrazy.video2.ui.dubbing.DubbingSheet
 import com.ahcrazy.video2.ui.translate.SubtitleReviewScreen
 import com.ahcrazy.video2.ui.translate.TranslateScreen
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-
-private data class TabDef(val index: Int, val key: String, val icon: ImageVector)
+import kotlinx.coroutines.withContext
 
 @Composable
 fun Video2Root() {
@@ -71,92 +71,88 @@ fun Video2Root() {
     val app = activity.app()
     val lang by app.settings.lang.collectAsState(initial = "ar")
     val ar = lang != "en"
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val appearance by app.settings.appearance.collectAsState(initial = "galaxy")
+    var tab by rememberSaveable { mutableStateOf(AppTab.BROWSER) }
+    val tabState = rememberSaveableStateHolder()
     var locked by remember { mutableStateOf(app.settings.hasAppPassword()) }
     var playingVideo by remember { mutableStateOf<SavedVideo?>(null) }
-    var playingStream by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var startAtSec by remember { mutableStateOf<Double?>(null) }
+    var playingStream by remember { mutableStateOf<BrowserStream?>(null) }
+    val browserStore = remember(app) { BrowserSessionStore(app) }
+    // Own live WebViews above all app tabs. If Android recreates the Activity, restore addresses
+    // before mounting the browser; the new WebView loads the page only when the tab is visible.
+    val browser by produceState<BrowserSession?>(null, browserStore) {
+        val pages = withContext(Dispatchers.IO) { browserStore.load() }
+        value = BrowserSession(pages)
+    }
+    val session = browser
+    val magicSearch = remember { MagicSearchState() }
+    DisposableEffect(session) { onDispose { session?.destroy() } }
+    LaunchedEffect(session) {
+        if (session != null) snapshotFlow { session.pages() }.collect(browserStore::save)
+    }
+    fun selectTab(next: AppTab) {
+        if (tab == AppTab.BROWSER && next != tab) session?.pages()?.let(browserStore::save)
+        tab = next
+    }
     var browserUrl by remember { mutableStateOf<String?>(null) }
+    var browserRecovery by remember { mutableStateOf<DownloadJob?>(null) }
     var translatePreselect by remember { mutableStateOf<SavedVideo?>(null) }
     var reviewJob by remember { mutableStateOf<TranslationJob?>(null) }
     var dubTarget by remember { mutableStateOf<SavedVideo?>(null) }
+    var apiKeyRequest by remember { mutableStateOf<String?>(null) }
     var showConvert by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    val tabs = listOf(
-        TabDef(0, "tab.browser", Icons.Filled.Explore),
-        TabDef(1, "tab.library", Icons.Filled.PlayCircle),
-        TabDef(2, "tab.translate", Icons.Filled.ClosedCaption),
-        TabDef(3, "tab.downloads", Icons.Filled.CloudDownload),
-        TabDef(4, "tab.settings", Icons.Filled.Settings),
-        TabDef(5, "tab.magic", Icons.Filled.AutoAwesome)
-    )
-
-    Video2Theme(rtl = ar) {
-        Box(Modifier.fillMaxSize().background(V2.Bg)) {
+    Video2Theme(rtl = ar, appearance = Video2Appearance.fromStored(appearance)) {
+        Box(Modifier.fillMaxSize().galaxyBackground()) {
+            if (!locked) UpdatePrompt(ar)
             when {
+                locked -> LockScreen(ar, onUnlock = { locked = false })
                 playingVideo != null || playingStream != null -> PlayerScreen(
-                    video = playingVideo, streamUrl = playingStream?.first, streamTitle = playingStream?.second, ar = ar,
-                    onBack = { playingVideo = null; playingStream = null })
+                    video = playingVideo, streamUrl = playingStream?.media?.url, streamTitle = playingStream?.media?.title, ar = ar,
+                    streamKind = playingStream?.media?.kind, streamAuth = playingStream?.auth,
+                    startAtSec = startAtSec, onBack = { playingVideo = null; playingStream = null; startAtSec = null })
                 reviewJob != null -> SubtitleReviewScreen(reviewJob!!, ar) { reviewJob = null }
                 showConvert -> ConversionScreen(ar) { showConvert = false }
-                else -> {
-                    Box(Modifier.fillMaxSize().padding(bottom = 62.dp)) {
-                        // Keep every tab alive (like the iOS custom tab bar) — only visibility toggles.
-                        TabHost(visible = tab == 0) {
-                            BrowserScreen(ar, browserUrl, { browserUrl = null }, onPlayStream = { u, t -> playingStream = u to t })
-                        }
-                        TabHost(visible = tab == 1) {
-                            LibraryScreen(ar,
-                                onPlay = { playingVideo = it },
-                                onTranslate = { translatePreselect = it; tab = 2 },
-                                onReview = { v ->
-                                    app.translations.jobs.value.firstOrNull { it.videoId == v.id }?.let { reviewJob = it }
-                                },
-                                onDub = { dubTarget = it },
-                                onConvert = { showConvert = true })
-                        }
-                        TabHost(visible = tab == 2) {
-                            TranslateScreen(ar, translatePreselect, { translatePreselect = null }, onReviewJob = { reviewJob = it })
-                        }
-                        TabHost(visible = tab == 3) { DownloadsScreen(ar) }
-                        TabHost(visible = tab == 4) {
-                            SettingsScreen(ar, onLangChange = { code -> scope.launch { app.settings.setLang(code) } },
-                                onLockNow = { locked = true })
-                        }
-                        TabHost(visible = tab == 5) {
-                            MagicSearchScreen(ar,
-                                onPlayStream = { u, t -> playingStream = u to t },
-                                onOpenInBrowser = { u -> browserUrl = u; tab = 0 })
-                        }
-                    }
-                    // Custom 6-tab bar — never a system "More" tab (same fix as iOS)
-                    Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(62.dp)
-                        .background(V2.Card.copy(alpha = 0.98f)).padding(horizontal = 2.dp, vertical = 6.dp)) {
-                        tabs.forEach { def ->
-                            val active = tab == def.index
-                            Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
-                                .clickable { tab = def.index }.padding(vertical = 4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(def.icon, null, tint = if (active) V2.Accent else V2.TextDim, modifier = Modifier.size(21.dp))
-                                Text(L10n.t(lang, def.key), fontSize = 9.sp, fontWeight = FontWeight.SemiBold,
-                                    color = if (active) V2.Accent else V2.TextDim)
-                                if (active) Box(Modifier.padding(top = 2.dp).size(5.dp).clip(RoundedCornerShape(50)).background(V2.Accent))
+                else -> AppTabs(tab, lang, tabState, onSelect = ::selectTab,
+                    immersive = tab == AppTab.BROWSER && session?.current?.fullscreen != null) { active ->
+                    when (active) {
+                        AppTab.BROWSER -> if (session == null) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(if (ar) "بنرجّع صفحة المتصفح…" else "Restoring the browser…", color = V2.TextDim)
                             }
-                        }
+                        } else BrowserScreen(ar, session, browserUrl, { browserUrl = null }, onPlayStream = { playingStream = it },
+                            onOpenDownloads = { selectTab(AppTab.DOWNLOADS) }, recoverFrom = browserRecovery, onConsumeRecovery = { browserRecovery = null })
+                        AppTab.LIBRARY -> LibraryScreen(ar,
+                            onPlay = { playingVideo = it },
+                            onPlayAt = { video, seconds -> startAtSec = seconds; playingVideo = video },
+                            onTranslate = { translatePreselect = it; tab = AppTab.TRANSLATE },
+                            onReview = { v ->
+                                app.translations.jobs.value.firstOrNull { it.videoId == v.id }?.let { reviewJob = it }
+                            },
+                            onDub = { dubTarget = it },
+                            onConvert = { showConvert = true })
+                        AppTab.TRANSLATE -> TranslateScreen(ar, translatePreselect, { translatePreselect = null }, onReviewJob = { reviewJob = it })
+                        AppTab.DOWNLOADS -> DownloadsScreen(ar, onOpenSource = { job -> browserRecovery = job; tab = AppTab.BROWSER },
+                            onOpenLibrary = { tab = AppTab.LIBRARY })
+                        AppTab.SETTINGS -> SettingsScreen(ar, onLangChange = { code -> scope.launch { app.settings.setLang(code) } },
+                            onLockNow = { locked = true }, apiKeyRequest = apiKeyRequest, onApiKeyRequestHandled = { apiKeyRequest = null })
+                        AppTab.MAGIC -> MagicSearchScreen(ar, magicSearch, scope,
+                            onPlayStream = { u, t -> playingStream = BrowserStream(DetectedMedia(u, t, MediaKind.infer(u, null)), DownloadAuth.default) },
+                            onOpenInBrowser = { u -> browserUrl = u; tab = AppTab.BROWSER }, onOpenDownloads = { tab = AppTab.DOWNLOADS })
                     }
                 }
             }
-
-            dubTarget?.let { v -> DubbingSheet(v, ar) { dubTarget = null } }
-
-            if (locked) LockScreen(ar, onUnlock = { locked = false })
+            IncomingLinkHost(ar, active = !locked, bannerAllowed = !locked && playingVideo == null && playingStream == null,
+                onOpenBrowser = { url -> browserUrl = url; tab = AppTab.BROWSER; playingVideo = null; playingStream = null },
+                onOpenDownloads = { tab = AppTab.DOWNLOADS })
+            if (!locked) dubTarget?.let { v ->
+                DubbingSheet(v, ar, onOpenSettings = { dubTarget = null; selectTab(AppTab.SETTINGS) },
+                    onOpenGeminiSettings = { dubTarget = null; apiKeyRequest = "gemini"; selectTab(AppTab.SETTINGS) }) { dubTarget = null }
+            }
         }
     }
-}
-
-@Composable
-private fun TabHost(visible: Boolean, content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize().then(if (visible) Modifier else Modifier.alpha(0f).clearAndSetSemantics { })) { content() }
 }
 
 @Composable
@@ -179,7 +175,7 @@ private fun LockScreen(ar: Boolean, onUnlock: () -> Unit) {
                 Text(if (ar) "دخول" else "Unlock")
             }
             Spacer(Modifier.height(30.dp))
-            Text("فيديو ٢ · Video2", color = V2.TextDim, fontSize = 11.sp)
+            Text(if (ar) "كادر" else "Kadr", color = V2.TextDim, fontSize = 11.sp)
         }
     }
 }

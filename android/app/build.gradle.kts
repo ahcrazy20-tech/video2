@@ -1,36 +1,59 @@
+import java.util.zip.ZipFile
+import org.gradle.api.tasks.testing.TestDescriptor
+import org.gradle.api.tasks.testing.TestListener
+import org.gradle.api.tasks.testing.TestResult
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
+val offlineLibs = layout.buildDirectory.dir("generated/offline/jniLibs")
+val offlineNotices = layout.buildDirectory.dir("generated/offline/assets")
+// A local/release operator can use the original signing key without putting it in the repo.
+// Unconfigured CI still uses its own debug signing key; that is not an upgrade guarantee.
+val signingStore = providers.environmentVariable("VIDEO2_SIGNING_STORE").orNull
+fun signingSecret(name: String): String = providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
+    ?: error("$name is required with VIDEO2_SIGNING_STORE")
+
 android {
+    sourceSets.getByName("main").jniLibs.srcDir(offlineLibs)
+    sourceSets.getByName("main").assets.srcDir(offlineNotices)
     namespace = "com.ahcrazy.video2"
     compileSdk = 34
+    ndkVersion = "27.3.13750724"
 
     defaultConfig {
         applicationId = "com.ahcrazy.video2"
         minSdk = 26
         targetSdk = 34
-        // CI passes VERSION_CODE (the run number) so every published build is newer than the last one
-        val vc = (System.getenv("VERSION_CODE") ?: "1").toInt()
-        versionCode = vc
-        versionName = "1.0.$vc"
+        // CI passes VERSION_CODE (its run number) so every published build is newer than the last; the in-app updater compares it
+        versionCode = (System.getenv("VERSION_CODE")?.toIntOrNull() ?: 29)
+        versionName = "2.10.1"
+        // The commit this APK was built from, shown in Settings.
+        buildConfigField("String", "BUILD_REF", "\"${System.getenv("GITHUB_SHA")?.take(7) ?: "local"}\"")
+        // Keep the same ABI as the existing offline APK. The Moonshine AAR also
+        // ships other ABIs, but they don't have the rest of Kadr's local runtimes.
+        ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
     }
 
-    // One fixed key for every build, otherwise Android refuses to install an update over the old app.
-    signingConfigs {
-        create("sideload") {
-            storeFile = file("sideload.jks"); storePassword = "video2sideload"
-            keyAlias = "video2"; keyPassword = "video2sideload"
-        }
+    // One fixed key for every CI build, so updates install over the previous build. An operator can still override it with their own key.
+    signingConfigs.getByName("debug").apply {
+        storeFile = file("sideload.jks"); storePassword = "video2sideload"
+        keyAlias = "video2"; keyPassword = "video2sideload"
     }
+    if (signingStore != null) signingConfigs.getByName("debug").apply {
+        storeFile = file(signingStore).also { check(it.isFile) { "VIDEO2_SIGNING_STORE is not a file" } }
+        storePassword = signingSecret("VIDEO2_SIGNING_STORE_PASSWORD")
+        keyAlias = signingSecret("VIDEO2_SIGNING_KEY_ALIAS")
+        keyPassword = signingSecret("VIDEO2_SIGNING_KEY_PASSWORD")
+    }
+
     buildTypes {
-        debug { signingConfig = signingConfigs.getByName("sideload") }
         release {
-            signingConfig = signingConfigs.getByName("sideload")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
@@ -40,14 +63,79 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { test ->
+            test.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            if (System.getenv("GITHUB_ACTIONS") == "true") test.addTestListener(object : TestListener {
+                override fun beforeSuite(suite: TestDescriptor) = Unit
+                override fun beforeTest(test: TestDescriptor) = Unit
+                override fun afterSuite(suite: TestDescriptor, result: TestResult) = Unit
+                override fun afterTest(test: TestDescriptor, result: TestResult) {
+                    if (result.resultType == TestResult.ResultType.FAILURE) {
+                        val detail = "${test.className}.${test.name}: ${result.exception}".take(900)
+                            .replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                        println("::error title=Android test failure::$detail")
+                    }
+                }
+            })
+        }
+    }
     packaging {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     }
 }
 
+val sdkDir = androidComponents.sdkComponents.sdkDirectory
+val compileOfflineRuntimes by tasks.registering(Exec::class) {
+    val script = rootProject.file("tools/build-offline.sh")
+    inputs.file(script)
+    inputs.dir(rootProject.file("native"))
+    outputs.dirs(offlineLibs, offlineNotices)
+    doFirst {
+        commandLine("bash", script, "android", layout.buildDirectory.dir("intermediates/offline").get().asFile,
+            offlineLibs.get().asFile, sdkDir.get().asFile, offlineNotices.get().asFile)
+    }
+}
+// Order packaging's jniLibs merge explicitly as well as preBuild.
+tasks.named("preBuild") { dependsOn(compileOfflineRuntimes) }
+tasks.matching { it.name.startsWith("merge") && (it.name.endsWith("JniLibFolders") || it.name.endsWith("Assets")) }
+    .configureEach { dependsOn(compileOfflineRuntimes) }
+
+// The existing APK workflow verifies that the assembled debug APK includes the baseline and accelerated engines.
+val verifyOfflineDebugApk by tasks.registering {
+    dependsOn("packageDebug")
+    doLast {
+        val apks = layout.buildDirectory.dir("outputs/apk/debug").get().asFile.listFiles()
+            .orEmpty().filter { it.extension == "apk" }
+        check(apks.isNotEmpty()) { "No debug APK was produced" }
+        for (apk in apks) ZipFile(apk).use { zip ->
+            for (engine in listOf("whisper", "whisper_fp16", "whisper_fp16_dotprod", "whisper_vulkan", "hymt", "hymt_dotprod")) {
+                check(zip.getEntry("lib/arm64-v8a/libvideo2_$engine.so") != null) {
+                    "${apk.name} is missing the on-device $engine runtime"
+                }
+            }
+            for (engine in listOf("foxlet", "moonshine-jni")) {
+                check(zip.getEntry("lib/arm64-v8a/lib$engine.so") != null) { "${apk.name} is missing the $engine runtime" }
+            }
+            check(zip.getEntry("assets/licenses/foxlet-THIRD-PARTY.txt") != null) { "Missing Foxlet notices" }
+            check(zip.entries().asSequence().none { it.name.endsWith(".gguf") ||
+                it.name.substringAfterLast('/') in setOf("encoder.ort", "decoder_kv.ort", "model.enar.intgemm.alphas.bin") ||
+                it.name.substringAfterLast('/').let { name -> name.startsWith("ggml-") && name.endsWith(".bin") } }) {
+                "Model weights must remain outside the APK"
+            }
+        }
+    }
+}
+tasks.matching { it.name == "assembleDebug" }.configureEach { dependsOn(verifyOfflineDebugApk) }
+
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.webkit)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
@@ -63,12 +151,21 @@ dependencies {
     implementation(libs.androidx.media3.dash)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.session)
+    implementation(libs.androidx.media3.transformer)
+    implementation(libs.androidx.media3.effect)
     implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.okhttp)
+    // Bundles ORT 1.23.2. Re-audit the CPU guard in MoonshineCompatibility.kt before upgrading.
+    implementation("ai.moonshine:moonshine-voice:0.1.6")
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.security.crypto)
     implementation(libs.coil.compose)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
     testImplementation(libs.junit)
+    testImplementation(libs.mockwebserver)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.robolectric)
 }

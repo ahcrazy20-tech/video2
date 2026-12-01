@@ -1,6 +1,8 @@
 package com.ahcrazy.video2.data
 
 import android.content.Context
+import android.util.AtomicFile
+import com.ahcrazy.video2.core.model.DubbedInfo
 import com.ahcrazy.video2.core.model.LibraryFolder
 import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.core.model.SavedVideo
@@ -9,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 
 /** JSON-index library store in app-private storage — same idea as iOS LibraryStore. */
 class LibraryStore(ctx: Context) {
@@ -16,7 +19,7 @@ class LibraryStore(ctx: Context) {
     val thumbsDir: File = File(ctx.filesDir, "Thumbs").apply { mkdirs() }
     val subtitlesDir: File = File(ctx.filesDir, "Subtitles").apply { mkdirs() }
     val dubsDir: File = File(ctx.filesDir, "Dubbing").apply { mkdirs() }
-    private val indexFile = File(ctx.filesDir, "library.json")
+    private val indexFile = AtomicFile(File(ctx.filesDir, "library.json"))
 
     private val _videos = MutableStateFlow<List<SavedVideo>>(emptyList())
     val videos: StateFlow<List<SavedVideo>> = _videos
@@ -25,51 +28,123 @@ class LibraryStore(ctx: Context) {
 
     init { load() }
 
-    fun load() {
-        if (!indexFile.exists()) return
+    @Synchronized fun load() {
         runCatching {
-            val root = JSONObject(indexFile.readText())
+            val root = JSONObject(indexFile.openRead().bufferedReader().use { it.readText() })
             val va = root.optJSONArray("videos") ?: JSONArray()
-            _videos.value = (0 until va.length()).map { videoFromJson(va.getJSONObject(it)) }
+            val videos = (0 until va.length()).map { videoFromJson(va.getJSONObject(it)) }
                 .sortedByDescending { it.createdAt }
             val fa = root.optJSONArray("folders") ?: JSONArray()
-            _folders.value = (0 until fa.length()).map {
+            val folders = (0 until fa.length()).map {
                 val o = fa.getJSONObject(it)
                 LibraryFolder(o.getString("id"), o.getString("name"), o.optLong("createdAt"))
             }
+            _videos.value = videos
+            _folders.value = folders
         }
     }
 
-    @Synchronized fun save() {
+    // Call only while holding the store lock; publish the new state after the complete index is written.
+    private fun commit(videos: List<SavedVideo>, folders: List<LibraryFolder> = _folders.value, verifyWrite: Boolean = false) {
         val root = JSONObject()
-        root.put("videos", JSONArray().apply { _videos.value.forEach { put(videoToJson(it)) } })
+        root.put("videos", JSONArray().apply { videos.forEach { put(videoToJson(it)) } })
         root.put("folders", JSONArray().apply {
-            _folders.value.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("createdAt", it.createdAt)) }
+            folders.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("createdAt", it.createdAt)) }
         })
-        indexFile.writeText(root.toString())
+        val data = root.toString().toByteArray(Charsets.UTF_8)
+        val out = indexFile.startWrite()
+        try {
+            out.write(data)
+            if (verifyWrite) out.fd.sync()
+            indexFile.finishWrite(out)
+        } catch (e: Exception) {
+            indexFile.failWrite(out)
+            throw e
+        }
+        // AtomicFile can log a failed final rename instead of throwing. Don't retire the old dub in that case.
+        if (verifyWrite && !indexFile.openRead().use { it.readBytes().contentEquals(data) }) {
+            throw IOException("Unable to commit the library index")
+        }
+        _videos.value = videos
+        _folders.value = folders
     }
 
-    fun add(video: SavedVideo) { _videos.value = (listOf(video) + _videos.value); save() }
-    fun update(video: SavedVideo) { _videos.value = _videos.value.map { if (it.id == video.id) video else it }; save() }
+    @Synchronized internal fun archiveSnapshot() = _videos.value to _folders.value
+
+    @Synchronized internal fun addRestored(restored: List<Pair<SavedVideo, String?>>) {
+        val current = _videos.value
+        val existing = current.mapTo(mutableSetOf()) { it.id }
+        val folders = _folders.value.toMutableList()
+        val additions = restored.map { (video, folderName) ->
+            require(existing.add(video.id))
+            val folder = folderName?.let { name ->
+                folders.firstOrNull { it.name == name } ?: LibraryFolder(name = name).also(folders::add)
+            }
+            video.copy(folderId = folder?.id)
+        }
+        commit((additions + current).sortedByDescending { it.createdAt }, folders, verifyWrite = true)
+    }
+
+    internal fun isRestoredItem(video: SavedVideo): Boolean {
+        if (video.extractionMethod != "library-restore") return false
+        val item = File(video.localPath).parentFile ?: return false
+        val pack = item.parentFile ?: return false
+        return item.name == video.id && pack.parentFile == videosDir && RESTORED_DIRECTORY.matches(pack.name)
+    }
+
+    @Synchronized fun add(video: SavedVideo) = commit(listOf(video) + _videos.value.filterNot { it.id == video.id })
+    @Synchronized fun update(video: SavedVideo) = commit(_videos.value.map { if (it.id == video.id) video else it })
     fun byId(id: String): SavedVideo? = _videos.value.firstOrNull { it.id == id }
 
-    fun delete(video: SavedVideo) {
+    @Synchronized fun delete(item: SavedVideo) {
+        val video = byId(item.id) ?: return
+        commit(_videos.value.filter { it.id != video.id })
         val f = File(video.localPath)
-        if (video.kind == MediaKind.HLS || f.extension == "m3u8") f.parentFile?.deleteRecursively() else f.delete()
+        val parent = f.parentFile
+        // A playlist imported as a regular file lives directly in Videos, not a download's bundle.
+        if (parent != null && isRestoredItem(video)) {
+            parent.deleteRecursively()
+            parent.parentFile?.delete() // Only remove the containing pack if now empty.
+        } else if (video.kind == MediaKind.HLS && f.name == "index.m3u8" && parent != null && parent.parentFile == videosDir && parent.name == video.id) {
+            parent.deleteRecursively()
+        } else f.delete()
         video.thumbnailPath?.let { File(it).delete() }
         video.subtitleFiles.values.forEach { File(it).delete() }
+        File(subtitlesDir, video.id).deleteRecursively()
         video.dubbedAudioPath?.let { File(it).delete() }
-        _videos.value = _videos.value.filter { it.id != video.id }; save()
     }
 
-    fun rename(video: SavedVideo, newTitle: String) = update(video.copy(title = newTitle))
-    fun setFolder(video: SavedVideo, folderId: String?) = update(video.copy(folderId = folderId))
-    fun updatePosition(video: SavedVideo, posSec: Double, durationSec: Double?) =
-        update(video.copy(lastPositionSec = posSec, durationSec = durationSec ?: video.durationSec))
-    fun createFolder(name: String) { _folders.value += LibraryFolder(name = name); save() }
-    fun deleteFolder(folder: LibraryFolder) {
-        _videos.value = _videos.value.map { if (it.folderId == folder.id) it.copy(folderId = null) else it }
-        _folders.value = _folders.value.filter { it.id != folder.id }; save()
+    @Synchronized fun rename(video: SavedVideo, newTitle: String) {
+        byId(video.id)?.let { update(it.copy(title = newTitle)) }
+    }
+    @Synchronized fun setFolder(video: SavedVideo, folderId: String?) {
+        byId(video.id)?.let { update(it.copy(folderId = folderId)) }
+    }
+    @Synchronized fun updatePosition(video: SavedVideo, posSec: Double, durationSec: Double?) {
+        byId(video.id)?.let {
+            update(it.copy(lastPositionSec = posSec, durationSec = durationSec ?: it.durationSec,
+                lastPlayedAt = System.currentTimeMillis()))
+        }
+    }
+    @Synchronized internal fun attachSubtitles(id: String, path: String, files: Map<String, String>, target: String): Boolean {
+        val video = byId(id)?.takeIf { it.localPath == path } ?: return false
+        update(video.copy(subtitleFiles = files, subtitleTargetLang = target))
+        return true
+    }
+    /** Attach a finished track without replacing the current video's position, folder or captions. */
+    @Synchronized internal fun attachDub(source: SavedVideo, track: File, info: DubbedInfo): SavedVideo? {
+        val current = byId(source.id)?.takeIf { it.localPath == source.localPath && it.subtitleFiles == source.subtitleFiles &&
+            it.subtitleTargetLang == source.subtitleTargetLang } ?: return null
+        if (!track.isFile) return null
+        val updated = current.copy(dubbedAudioPath = track.absolutePath, dubbedInfo = info)
+        commit(_videos.value.map { if (it.id == current.id) updated else it }, verifyWrite = true)
+        return current
+    }
+
+    @Synchronized fun createFolder(name: String) = commit(_videos.value, _folders.value + LibraryFolder(name = name))
+    @Synchronized fun deleteFolder(folder: LibraryFolder) {
+        commit(_videos.value.map { if (it.folderId == folder.id) it.copy(folderId = null) else it },
+            _folders.value.filter { it.id != folder.id })
     }
 
     private fun videoToJson(v: SavedVideo) = JSONObject().apply {
@@ -77,11 +152,15 @@ class LibraryStore(ctx: Context) {
         put("pageUrl", v.pageUrl ?: JSONObject.NULL); put("localPath", v.localPath)
         put("thumbnailPath", v.thumbnailPath ?: JSONObject.NULL); put("kind", v.kind.name)
         put("createdAt", v.createdAt); put("durationSec", v.durationSec ?: JSONObject.NULL)
-        put("fileSize", v.fileSize); put("lastPositionSec", v.lastPositionSec)
+        put("fileSize", v.fileSize); put("lastPositionSec", v.lastPositionSec); put("lastPlayedAt", v.lastPlayedAt)
         put("extractionMethod", v.extractionMethod); put("folderId", v.folderId ?: JSONObject.NULL)
         put("subtitleFiles", JSONObject(v.subtitleFiles as Map<*, *>))
         put("subtitleTargetLang", v.subtitleTargetLang ?: JSONObject.NULL)
         put("dubbedAudioPath", v.dubbedAudioPath ?: JSONObject.NULL)
+        v.dubbedInfo?.let { d ->
+            put("dubbedInfo", JSONObject().put("provider", d.provider).put("voice", d.voice).put("language", d.language)
+                .put("createdAt", d.createdAt).put("totalDuration", d.totalDuration))
+        }
     }
 
     private fun videoFromJson(o: JSONObject) = SavedVideo(
@@ -96,9 +175,18 @@ class LibraryStore(ctx: Context) {
             buildMap { j.keys().forEach { k -> put(k, j.getString(k)) } }
         } ?: emptyMap(),
         subtitleTargetLang = o.optStringOrNull("subtitleTargetLang"),
-        dubbedAudioPath = o.optStringOrNull("dubbedAudioPath")
+        dubbedAudioPath = o.optStringOrNull("dubbedAudioPath"),
+        dubbedInfo = o.optJSONObject("dubbedInfo")?.let { d ->
+            d.optDouble("totalDuration").takeIf { it.isFinite() && it > 0 }?.let {
+                DubbedInfo(d.optString("provider"), d.optString("voice"), d.optString("language"), d.optLong("createdAt"), it)
+            }
+        }, lastPlayedAt = o.optLong("lastPlayedAt")
     )
 
     private fun JSONObject.optStringOrNull(k: String): String? =
         if (!has(k) || isNull(k)) null else optString(k).takeIf { it.isNotEmpty() }
+
+    private companion object {
+        val RESTORED_DIRECTORY = Regex("restore-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+    }
 }

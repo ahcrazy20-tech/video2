@@ -1,68 +1,332 @@
 package com.ahcrazy.video2.data
 
 import android.content.Context
-import android.media.MediaExtractor
-import android.media.MediaFormat
-import android.media.MediaMuxer
+import com.ahcrazy.video2.core.model.MediaKind
+import com.ahcrazy.video2.core.model.OfflinePreset
 import com.ahcrazy.video2.core.model.RefinerProvider
 import com.ahcrazy.video2.core.model.STTProvider
 import com.ahcrazy.video2.core.model.SubCue
 import com.ahcrazy.video2.core.model.SubLang
 import com.ahcrazy.video2.core.model.TranslationJob
 import com.ahcrazy.video2.core.model.TranslationPhase
+import com.ahcrazy.video2.core.model.TranslationMode
 import com.ahcrazy.video2.core.model.TranslatorProvider
+import com.ahcrazy.video2.core.net.AlignmentException
 import com.ahcrazy.video2.core.net.ChatClient
+import com.ahcrazy.video2.core.net.ModelUsage
 import com.ahcrazy.video2.core.net.SttClient
 import com.ahcrazy.video2.core.net.TranslateClient
+import com.ahcrazy.video2.core.util.ArabicStyle
+import com.ahcrazy.video2.core.util.CloudSpeed
 import com.ahcrazy.video2.core.util.SrtCodec
+import com.ahcrazy.video2.core.util.SubtitleText
+import com.ahcrazy.video2.core.util.TranslationContext
+import com.ahcrazy.video2.core.util.TranslationPrompts
+import com.ahcrazy.video2.data.offline.CueJson
+import com.ahcrazy.video2.data.offline.OfflineFailure
+import com.ahcrazy.video2.data.offline.OfflineIssue
+import com.ahcrazy.video2.data.offline.OfflineModel
+import com.ahcrazy.video2.data.offline.OfflineModels
+import com.ahcrazy.video2.data.offline.OfflinePipeline
+import com.ahcrazy.video2.data.offline.OfflineStats
+import com.ahcrazy.video2.data.offline.OfflineWork
+import com.ahcrazy.video2.data.offline.OfflineWorkKind
+import com.ahcrazy.video2.data.offline.RETIRED_TRANSLATOR_ID
+import com.ahcrazy.video2.data.offline.atomicText
+import com.ahcrazy.video2.data.offline.detectedSourceCode
+import com.ahcrazy.video2.data.offline.hasCheckpoint
+import com.ahcrazy.video2.data.offline.hymtSourceLanguages
+import com.ahcrazy.video2.data.offline.readCheckpoint
+import com.ahcrazy.video2.data.offline.readOfflinePerformance
+import com.ahcrazy.video2.data.offline.supportsLocalPair
+import com.ahcrazy.video2.data.offline.supportsSilenceGate
+import com.ahcrazy.video2.data.offline.toJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.nio.ByteBuffer
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import com.ahcrazy.video2.core.util.Glossary
 
-/**
- * Subtitle pipeline with per-step checkpointing — port of TranslationManager + AudioPipeline:
- * extract audio → STT → AI refine → contextual translate → 3 SRTs (orig / translated / bilingual).
- * Every chunk & batch is written to disk instantly, so a killed app resumes mid-job.
- * Re-translating reuses the saved transcript (never re-runs STT).
- */
-class TranslationManager(
-    private val ctx: Context, private val library: LibraryStore, private val settings: AppSettings
+internal data class SavedSourcePreview(val detectedCode: String?, val sample: List<String>)
+
+/** Library subtitle jobs, with a persisted, no-fallback split between local and cloud inference. */
+class TranslationManager internal constructor(
+    ctx: Context, private val library: LibraryStore, private val settings: AppSettings,
+    private val offlineModels: OfflineModels, private val offlineWork: OfflineWork
 ) {
+    private companion object {
+        val RESUMABLE = setOf(TranslationPhase.PAUSED, TranslationPhase.FAILED, TranslationPhase.CANCELLED)
+        val ACTIVE = TranslationPhase.entries.toSet() - RESUMABLE - TranslationPhase.DONE
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val root = File(ctx.filesDir, "Translations").apply { mkdirs() }
     private val jobsFile = File(root, "jobs.json")
-    private val chat = ChatClient()
-    private val translator = TranslateClient(settings, chat)
-    private val stt = SttClient(settings)
+    private val chat by lazy { ChatClient() }
+    private val translator by lazy { TranslateClient(settings, chat) }
+    private val stt by lazy { SttClient(settings) }
+    private val offline = OfflinePipeline(offlineModels::path, checkTranslationMemory = offlineModels::checkTranslationMemory,
+        vulkanSupported = offlineModels::supportsVulkan, vulkanHeadroom = offlineModels::canUseVulkan,
+        overlapSupported = offlineModels::supportsOverlap, overlapHeadroom = offlineModels::overlapHasHeadroom)
+    private val cloudWorkers = mutableMapOf<String, Job>()
+
+    private val choices = ctx.getSharedPreferences("translate-choices", Context.MODE_PRIVATE)
+    /** The user's names and terms, used by every cloud translation. */
+    var glossaryText: String
+        get() = choices.getString("glossary", "").orEmpty()
+        set(value) { choices.edit().putString("glossary", value).apply() }
 
     private val _jobs = MutableStateFlow<List<TranslationJob>>(emptyList())
     val jobs: StateFlow<List<TranslationJob>> = _jobs
     init { loadJobs() }
 
-    fun start(videoId: String, source: SubLang, target: SubLang,
-              sttP: STTProvider, refiner: RefinerProvider, translatorP: TranslatorProvider): TranslationJob {
+    @Synchronized fun start(videoId: String, source: SubLang, target: SubLang,
+              sttP: STTProvider, refiner: RefinerProvider, translatorP: TranslatorProvider,
+              style: ArabicStyle = ArabicStyle.MSA): TranslationJob {
         val video = library.byId(videoId) ?: throw IllegalStateException("الفيديو مش موجود")
         val job = TranslationJob(UUID.randomUUID().toString(), videoId, video.title,
-            source.code, target.code, sttP.id, refiner.id, translatorP.id)
-        _jobs.value = listOf(job) + _jobs.value; persistJobs()
-        run(job)
+            source.code, target.code, sttP.id, refiner.id, translatorP.id, arabicStyle = style.id)
+        add(job)
+        startCloud(job)
         return job
     }
 
-    fun cancel(id: String) = patch(id) { it.copy(phase = TranslationPhase.CANCELLED) }
-    fun delete(id: String) { _jobs.value = _jobs.value.filter { it.id != id }; persistJobs() }
-    fun resume(id: String) { val j = _jobs.value.firstOrNull { it.id == id } ?: return; run(j) }
+    @Synchronized internal fun startOffline(videoId: String, source: SubLang, target: SubLang, speech: OfflineModel, model: OfflineModel,
+                                             fastSpeech: Boolean = false, preset: OfflinePreset = OfflinePreset.CPU,
+                                             silenceGate: Boolean = false): Boolean {
+        if (offlineWork.status.value != null || speech !in OfflineModel.speechModels || model !in OfflineModel.translators || target == SubLang.AUTO ||
+            !supportsLocalPair(source.code, target.code, speech, model) || (silenceGate && !supportsSilenceGate(source.code, speech)) ||
+            (speech.isMoonshine && offlineModels.moonshineIssue != null)) return false
+        val video = library.byId(videoId) ?: return false
+        val job = TranslationJob(UUID.randomUUID().toString(), videoId, video.title, source.code, target.code,
+            mode = TranslationMode.ON_DEVICE, offlineModel = model.id, offlineSpeechModel = speech.id,
+            offlineFastSpeech = fastSpeech && speech.supportsFastSpeech, offlinePreset = if (speech.isMoonshine) OfflinePreset.CPU else preset,
+            offlineSilenceGate = silenceGate)
+        add(job)
+        startOffline(job)
+        return true
+    }
 
-    private fun run(job: TranslationJob) {
-        scope.launch {
+    private fun savedTranscript(job: TranslationJob): File? {
+        if (runCatching { UUID.fromString(job.id).toString() }.getOrNull() != job.id) return null
+        val dir = File(root, job.id)
+        return dir.takeIf { listOf("cues-original.json", "offline-language.txt", "offline-source.json")
+            .all { name -> hasCheckpoint(File(dir, name)) } }
+    }
+
+    /** Don't suggest a new transcript when the existing job can just finish translating. */
+    internal fun moonshineRetryIssue(job: TranslationJob): OfflineIssue? {
+        if (job.mode != TranslationMode.ON_DEVICE || job.phase !in RESUMABLE || job.offlineSpeechModel != OfflineModel.MOONSHINE_EN.id ||
+            job.offlineTranscriptFrom != null || hasCheckpoint(File(File(root, job.id), "cues-original.json"))) return null
+        return offlineModels.moonshineIssue
+    }
+
+    internal fun canCorrectSource(job: TranslationJob): Boolean = job.mode == TranslationMode.ON_DEVICE &&
+        job.phase == TranslationPhase.FAILED && job.offlineIssue == OfflineIssue.LANGUAGE.name &&
+        OfflineModel.translatorForJob(job.offlineModel) != null && OfflineModel.speechForJob(job.offlineSpeechModel) != null &&
+        savedTranscript(job) != null
+
+    internal suspend fun savedSourcePreview(job: TranslationJob): SavedSourcePreview? = withContext(Dispatchers.IO) {
+        if (!canCorrectSource(job)) return@withContext null
+        val dir = savedTranscript(job) ?: return@withContext null
+        runCatching {
+            val code = detectedSourceCode(readCheckpoint(File(dir, "offline-language.txt")))
+            val sample = CueJson.read(File(dir, "cues-original.json")).asSequence().map { it.original.trim() }
+                .filter { it.isNotEmpty() }.take(3).map { it.take(240) }.toList()
+            SavedSourcePreview(code, sample).takeIf { sample.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    /** Keep the original job and use its transcript in a separate, explicitly corrected job. */
+    @Synchronized internal fun translateWithCorrectedSource(id: String, source: SubLang): Boolean {
+        if (source.code !in hymtSourceLanguages || offlineWork.status.value != null) return false
+        val previous = _jobs.value.firstOrNull { it.id == id && canCorrectSource(it) } ?: return false
+        val model = OfflineModel.translatorForJob(previous.offlineModel) ?: return false
+        if (source.code != previous.targetLang && !model.requiredBundles.all(offlineModels::ready)) return false
+        return startFromTranscript(previous, model, source.code)
+    }
+
+    internal fun alternateTranslator(job: TranslationJob): OfflineModel? {
+        if (job.mode != TranslationMode.ON_DEVICE || job.phase in ACTIVE || job.offlineIssue in setOf(OfflineIssue.LANGUAGE.name, OfflineIssue.FAST_PAIR.name) ||
+            OfflineModel.speechForJob(job.offlineSpeechModel) == null || savedTranscript(job) == null) return null
+        return (if (job.offlineModel == OfflineModel.HYMT_LITE.id) OfflineModel.HYMT_Q4 else OfflineModel.HYMT_LITE)
+            .takeIf(offlineModels::compatible)
+    }
+
+    @Synchronized internal fun retranslate(id: String): Boolean {
+        if (offlineWork.status.value != null) return false
+        val previous = _jobs.value.firstOrNull { it.id == id } ?: return false
+        val model = alternateTranslator(previous)?.takeIf(offlineModels::ready) ?: return false
+        return startFromTranscript(previous, model, previous.sourceLang)
+    }
+
+    internal fun firefoxTranslator(job: TranslationJob): OfflineModel? {
+        if (job.mode != TranslationMode.ON_DEVICE || job.phase in ACTIVE || job.offlineIssue == OfflineIssue.LANGUAGE.name) return null
+        val route = OfflineModel.firefoxFor(job.sourceLang, job.targetLang) ?: return null
+        val speech = OfflineModel.speechForJob(job.offlineSpeechModel) ?: return null
+        return route.takeIf {
+            job.offlineModel != it.id && supportsLocalPair(job.sourceLang, job.targetLang, speech, it) &&
+                it.requiredBundles.all(offlineModels::compatible) && savedTranscript(job) != null
+        }
+    }
+
+    @Synchronized internal fun translateSavedWithFirefox(id: String): Boolean {
+        if (offlineWork.status.value != null) return false
+        val previous = _jobs.value.firstOrNull { it.id == id } ?: return false
+        val model = firefoxTranslator(previous)?.takeIf { it.requiredBundles.all(offlineModels::ready) } ?: return false
+        return startFromTranscript(previous, model, previous.sourceLang)
+    }
+
+    private fun startFromTranscript(previous: TranslationJob, model: OfflineModel, source: String): Boolean {
+        val speech = OfflineModel.speechForJob(previous.offlineSpeechModel) ?: return false
+        if (!supportsLocalPair(source, previous.targetLang, speech, model)) return false
+        val job = previous.copy(id = UUID.randomUUID().toString(), phase = TranslationPhase.QUEUED,
+            sourceLang = source, progress = 0.0, cueCount = 0, message = null, createdAt = System.currentTimeMillis(), offlineIssue = null,
+            offlineModel = model.id, offlineTranscriptFrom = previous.id, offlinePreset = OfflinePreset.CPU, offlinePerformance = null,
+            offlineSilenceGate = false)
+        add(job)
+        startOffline(job)
+        return true
+    }
+
+    private fun add(job: TranslationJob) {
+        _jobs.value = listOf(job) + _jobs.value
+        persistJobs()
+    }
+
+    @Synchronized fun cancel(id: String) {
+        val job = _jobs.value.firstOrNull { it.id == id } ?: return
+        if (job.phase !in ACTIVE) return
+        if (job.mode == TranslationMode.ON_DEVICE) offlineWork.cancel(OfflineWorkKind.SUBTITLES, id)
+        else {
+            cloudWorkers[id]?.cancel()
+            patch(id) { it.copy(phase = TranslationPhase.CANCELLED) }
+        }
+    }
+
+    @Synchronized fun delete(id: String) {
+        if (offlineWork.status.value?.let { it.kind == OfflineWorkKind.SUBTITLES && it.key == id } == true || cloudWorkers.containsKey(id)) return
+        _jobs.value = _jobs.value.filterNot { it.id == id }
+        persistJobs()
+        // Exported SRTs stay available on the video. Remove intermediate PCM/checkpoints.
+        File(root, id).deleteRecursively()
+    }
+
+    @Synchronized fun resume(id: String) {
+        val job = _jobs.value.firstOrNull { it.id == id && it.phase in RESUMABLE } ?: return
+        moonshineRetryIssue(job)?.let { failOffline(id, it); return }
+        when (job.mode) {
+            TranslationMode.ON_DEVICE -> if (job.offlineIssue !in setOf(OfflineIssue.LANGUAGE.name, OfflineIssue.FAST_PAIR.name)) startOffline(job) else Unit
+            TranslationMode.CLOUD -> startCloud(job)
+        }
+    }
+
+    private fun startOffline(job: TranslationJob) {
+        if (offlineWork.status.value != null) return
+        if (job.offlineModel == RETIRED_TRANSLATOR_ID) {
+            failOffline(job.id, OfflineIssue.RETIRED_TRANSLATOR)
+            return
+        }
+        val speech = OfflineModel.speechForJob(job.offlineSpeechModel)
+        val target = SubLang.of(job.targetLang)
+        val model = OfflineModel.translatorForJob(job.offlineModel)
+        if (model == null || speech == null || target == SubLang.AUTO || (job.offlineFastSpeech && !speech.supportsFastSpeech) ||
+            (job.offlineSilenceGate && !supportsSilenceGate(job.sourceLang, speech))) {
+            failOffline(job.id, OfflineIssue.NOT_SUPPORTED)
+            return
+        }
+        if (!supportsLocalPair(job.sourceLang, job.targetLang, speech, model)) {
+            failOffline(job.id, OfflineIssue.FAST_PAIR)
+            return
+        }
+        var savedProgress = job.progress
+        var savedCount = job.cueCount
+        patch(job.id) { it.copy(phase = TranslationPhase.PREPARING, offlineIssue = null, message = null) }
+        try {
+            offlineWork.submit(OfflineWorkKind.SUBTITLES, job.id, onFinish = { error ->
+                if (error != null) patch(job.id) {
+                    val issue = when {
+                        OfflineWork.cancelled(error) -> null
+                        error is OfflineFailure -> error.issue
+                        error is OutOfMemoryError -> OfflineIssue.MEMORY
+                        else -> OfflineIssue.SAVE
+                    }
+                    val phase = when (issue) {
+                        null -> TranslationPhase.CANCELLED
+                        OfflineIssue.MEMORY, OfflineIssue.LARGE_MODEL_MEMORY, OfflineIssue.TRANSLATOR_MEMORY -> TranslationPhase.PAUSED
+                        else -> TranslationPhase.FAILED
+                    }
+                    it.copy(phase = phase, offlineIssue = issue?.name, progress = savedProgress, cueCount = savedCount)
+                }
+            }) { signal, notify ->
+                val stats = OfflineStats().apply { resumed = job.phase != TranslationPhase.QUEUED && job.progress > 0 }
+                val dir = File(root, job.id).apply { mkdirs() }
+                val video = library.byId(job.videoId) ?: throw OfflineFailure(OfflineIssue.VIDEO)
+                val input = File(video.localPath)
+                if (video.kind == MediaKind.HLS || video.kind == MediaKind.DASH || input.extension.lowercase() in setOf("m3u8", "mpd")) {
+                    throw OfflineFailure(OfflineIssue.AUDIO)
+                }
+                val source = SubLang.of(job.sourceLang)
+                val original = File(dir, "cues-original.json")
+                val prior = job.offlineTranscriptFrom
+                if (prior != null && !hasCheckpoint(original)) {
+                    if (runCatching { UUID.fromString(prior).toString() }.getOrNull() != prior) throw OfflineFailure(OfflineIssue.NO_TRANSCRIPT)
+                    val donor = _jobs.value.firstOrNull { it.id == prior && it.videoId == job.videoId && it.mode == TranslationMode.ON_DEVICE }
+                        ?: throw OfflineFailure(OfflineIssue.NO_TRANSCRIPT)
+                    val explicitSource = source.takeUnless { it == SubLang.AUTO }
+                    val corrected = donor.offlineIssue == OfflineIssue.LANGUAGE.name && donor.phase == TranslationPhase.FAILED
+                    offline.reuseTranscript(File(root, prior), dir, input, signal,
+                        correctedSource = explicitSource.takeIf { corrected }, expectedSource = explicitSource.takeUnless { corrected })
+                }
+                // Preflight fresh jobs only. Resumes require just the runtime for unfinished work.
+                if (!hasCheckpoint(original) && !File(dir, "audio-16k.pcm").isFile &&
+                    (!offlineModels.ready(speech) || (source != target && !model.requiredBundles.all(offlineModels::ready)))) {
+                    throw OfflineFailure(OfflineIssue.MISSING_MODELS)
+                }
+                val cues = offline.run(dir, input, source, target, speech, signal, job.offlineFastSpeech, model, job.offlinePreset, stats,
+                    silenceGate = job.offlineSilenceGate) { phase, progress, count, checkpoint ->
+                    if (checkpoint) { savedProgress = progress; savedCount = count }
+                    // Persist the committed boundary, not partial progress from a running decoder.
+                    patch(job.id, progressOnly = !checkpoint) { it.copy(phase = phase, progress = progress, cueCount = count) }
+                    notify(progress)
+                }
+                signal.throwIfCanceled()
+                patch(job.id) { it.copy(phase = TranslationPhase.SAVING, progress = 0.97) }
+                stats.measure(OfflineStats.Stage.EXPORT) {
+                    CueJson.write(OfflinePipeline.translatedCuesFile(dir, target.code, model), cues)
+                    signal.throwIfCanceled()
+                    exportSubtitles(job, video.localPath, cues, target)
+                }
+                val report = stats.report()
+                patch(job.id) { it.copy(phase = TranslationPhase.DONE, progress = 1.0, cueCount = cues.size, offlinePerformance = report) }
+                OfflinePipeline.translationCheckpoint(dir, target, model).deleteRecursively()
+            }
+        } catch (e: OfflineFailure) { failOffline(job.id, e.issue) }
+    }
+
+    private fun failOffline(id: String, issue: OfflineIssue) = patch(id) {
+        it.copy(phase = TranslationPhase.FAILED, offlineIssue = issue.name, message = null)
+    }
+
+    private fun startCloud(job: TranslationJob) {
+        check(job.mode == TranslationMode.CLOUD)
+        if (cloudWorkers.containsKey(job.id)) return
+        patch(job.id) { it.copy(phase = TranslationPhase.PREPARING, message = null) }
+        val worker = scope.launch(start = CoroutineStart.LAZY) {
             val dir = File(root, job.id).apply { mkdirs() }
             try {
                 val video = library.byId(job.videoId) ?: throw IllegalStateException("الفيديو اتحذف")
@@ -70,144 +334,239 @@ class TranslationManager(
                 var cues: List<SubCue>
                 val transcriptFile = File(dir, "cues-original.json")
                 if (transcriptFile.exists()) {
-                    cues = readCues(transcriptFile)
+                    cues = CueJson.read(transcriptFile)
                     patch(job.id) { it.copy(phase = TranslationPhase.REFINING, progress = 0.45, cueCount = cues.size) }
                 } else {
-                    patch(job.id) { it.copy(phase = TranslationPhase.EXTRACTING, progress = 0.05) }
-                    val audio = extractAudio(File(video.localPath), File(dir, "audio.m4a"))
-                    patch(job.id) { it.copy(phase = TranslationPhase.TRANSCRIBING, progress = 0.2) }
-                    cues = when (STTProvider.of(job.sttProvider)) {
-                        STTProvider.GROQ, STTProvider.AUTO -> stt.transcribeGroq(audio, job.sourceLang)
-                        else -> stt.transcribeGroq(audio, job.sourceLang) // Groq fast-path; other providers plug into SttClient
-                    }
-                    if (cues.isEmpty()) throw IllegalStateException("التفريغ رجع فاضي — راجع المفتاح أو جرّب مزود تاني")
-                    writeCues(transcriptFile, cues)
-                    audio.delete()
+                    cues = transcribeCloud(job, File(video.localPath), dir)
+                    ensureActive()
+                    CueJson.write(transcriptFile, cues)
+                    File(dir, "audio").deleteRecursively()
                 }
                 // 2) AI refinement (proofreading) — skippable
                 val refinedFile = File(dir, "cues-refined.json")
-                if (RefinerProvider.of(job.refinerProvider) != RefinerProvider.OFF && !refinedFile.exists()) {
-                    patch(job.id) { it.copy(phase = TranslationPhase.REFINING, progress = 0.55, cueCount = cues.size) }
-                    cues = refine(cues, job)
-                    writeCues(refinedFile, cues)
+                if (RefinerProvider.of(job.refinerProvider) != RefinerProvider.OFF) {
+                    // A resumed job must continue from the proofread text, not the raw transcript.
+                    cues = if (refinedFile.exists()) CueJson.read(refinedFile) else {
+                        patch(job.id) { it.copy(phase = TranslationPhase.REFINING, progress = 0.55, cueCount = cues.size) }
+                        refine(cues, job).also { ensureActive(); CueJson.write(refinedFile, it) }
+                    }
                 }
-                // 3) Contextual batch translation with failover, checkpoint per batch
+                // 3) Contextual batch translation with failover, a few batches at a time, checkpoint per batch
                 patch(job.id) { it.copy(phase = TranslationPhase.TRANSLATING, progress = 0.65, cueCount = cues.size) }
                 val target = SubLang.of(job.targetLang)
                 val checkpoint = File(dir, "cues-translated-${target.code}.json")
-                val done = if (checkpoint.exists()) readCues(checkpoint).associateBy { it.index } else emptyMap()
-                val batchSize = 25
-                val translatorP = TranslatorProvider.of(job.translatorProvider)
-                val results = HashMap<Int, SubCue>(done) // resume: lines translated by an earlier run are kept
-                cues.chunked(batchSize).forEachIndexed { bi, batch ->
-                    val pending = batch.filter { results[it.index]?.translated.isNullOrBlank() }
-                    if (pending.isNotEmpty()) {
-                        // Failures here only escape after retries + model walk + provider failover all failed.
-                        // Whatever was saved so far stays on disk, so "resume" continues from this batch.
-                        val translated = translator.translateBatch(pending, target.englishName, translatorP) { note ->
-                            patch(job.id) { it.copy(message = note) }
+                val done = ConcurrentHashMap<Int, SubCue>()
+                if (checkpoint.exists()) CueJson.read(checkpoint).filter { it.translated.isNotBlank() }
+                    .forEach { done[it.index] = it }
+                fun snapshot() = cues.map { done[it.index] ?: it }
+                val usage = ModelUsage()
+                val batches = cues.indices.chunked(30).filter { range -> range.any { !done.containsKey(cues[it].index) } }
+                if (batches.isNotEmpty()) {
+                    val base = TranslationContext(title = job.videoTitle,
+                        notes = translationNotes(job, cues, target, File(dir, "notes-${target.code}.txt")),
+                        style = if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else "",
+                        glossary = Glossary.forPrompt(glossaryText, target.code))
+                    ensureActive()
+                    val lock = Any()
+                    CloudSpeed.mapParallel(batches) { _, range ->
+                        // Copies: other batches are being saved while this one is still being filled.
+                        val pending = range.map { cues[it] }.filter { !done.containsKey(it.index) }.map { it.copy() }
+                        translateCloud(pending, SubLang.of(job.sourceLang), target, TranslatorProvider.of(job.translatorProvider),
+                            TranslationPrompts.around(cues, range.first(), range.last(), base), usage = usage)
+                        synchronized(lock) {
+                            pending.forEach { done[it.index] = it }
+                            CueJson.write(checkpoint, snapshot())
+                            patch(job.id, progressOnly = true) { it.copy(progress = 0.65 + 0.30 * done.size / cues.size.coerceAtLeast(1)) }
                         }
-                        pending.forEachIndexed { i, c -> results[c.index] = c.copy(translated = translated[i].ifBlank { c.original }) }
                     }
-                    writeCues(checkpoint, cues.map { c -> results[c.index] ?: c })
-                    patch(job.id) { it.copy(message = null, progress = 0.65 + 0.3 * minOf(1.0, (bi + 1.0) * batchSize / cues.size.coerceAtLeast(1))) }
                 }
-                cues = readCues(checkpoint)
-                // 4) Three SRT outputs registered on the video
-                patch(job.id) { it.copy(phase = TranslationPhase.SAVING, progress = 0.97) }
-                val subDir = File(library.subtitlesDir, video.id).apply { mkdirs() }
-                val orig = File(subDir, "orig.srt").apply { writeText(SrtCodec.write(cues, "original")) }
-                val tran = File(subDir, "target.srt").apply { writeText(SrtCodec.write(cues, "translated")) }
-                val bili = File(subDir, "bilingual.srt").apply { writeText(SrtCodec.write(cues, "bilingual")) }
-                library.update(video.copy(
-                    subtitleFiles = mapOf("orig" to orig.absolutePath, "target" to tran.absolutePath, "bilingual" to bili.absolutePath),
-                    subtitleTargetLang = target.code))
-                patch(job.id) { it.copy(phase = TranslationPhase.DONE, progress = 1.0, cueCount = cues.size, message = null) }
+                ensureActive()
+                CueJson.write(checkpoint, snapshot())
+                cues = CueJson.read(checkpoint)
+                // 4) Three SRT outputs registered on the video.
+                ensureActive()
+                synchronized(this@TranslationManager) {
+                    ensureActive()
+                    patch(job.id) { it.copy(phase = TranslationPhase.SAVING, progress = 0.97) }
+                    exportSubtitles(job, video.localPath, cues, target)
+                    patch(job.id) { it.copy(phase = TranslationPhase.DONE, progress = 1.0, cueCount = cues.size, message = usage.summary()) }
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                patch(job.id) { it.copy(phase = TranslationPhase.FAILED, message = e.message ?: "فشلت المهمة") }
+                synchronized(this@TranslationManager) {
+                    ensureActive()
+                    patch(job.id) { it.copy(phase = TranslationPhase.FAILED, message = e.message ?: "فشلت المهمة") }
+                }
             }
         }
+        cloudWorkers[job.id] = worker
+        worker.invokeOnCompletion { synchronized(this) { cloudWorkers.remove(job.id) } }
+        worker.start()
     }
 
-    private fun refine(cues: List<SubCue>, job: TranslationJob): List<SubCue> {
-        val p = RefinerProvider.of(job.refinerProvider)
-        val providerId = when (p) {
-            RefinerProvider.AUTO -> listOf("gemini", "groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter")
-                .firstOrNull { settings.hasKey(it) } ?: return cues
-            RefinerProvider.OFF -> return cues
-            else -> p.id
+    private val subtitleModes = mapOf("orig" to "original", "target" to "translated", "bilingual" to "bilingual")
+
+    private fun subtitleDirectory(job: TranslationJob) = File(File(library.subtitlesDir, job.videoId), job.id)
+
+    private fun exportSubtitles(job: TranslationJob, path: String, cues: List<SubCue>, target: SubLang) {
+        val dir = subtitleDirectory(job).apply { mkdirs() }
+        val files = subtitleModes.mapValues { (key, mode) ->
+            File(dir, "$key.srt").also { atomicText(it, SrtCodec.write(cues, mode)) }.absolutePath
         }
-        val key = settings.getKey(providerId) ?: return cues
-        return cues.chunked(30).flatMap { batch ->
+        if (!library.attachSubtitles(job.videoId, path, files, target.code)) throw OfflineFailure(OfflineIssue.VIDEO)
+    }
+
+    /** Transcribes the audio part by part; every finished part is saved so a retry skips it. */
+    private suspend fun CoroutineScope.transcribeCloud(job: TranslationJob, video: File, dir: File): List<SubCue> {
+        patch(job.id) { it.copy(phase = TranslationPhase.EXTRACTING, progress = 0.05) }
+        val parts = AudioExtractor.extract(video, File(dir, "audio")) { ensureActive() }
+        val finished = AtomicInteger()
+        fun report() = patch(job.id) {
+            val n = finished.get()
+            it.copy(phase = TranslationPhase.TRANSCRIBING, progress = 0.1 + 0.3 * n / parts.size,
+                message = if (parts.size > 1) "خلص $n من ${parts.size} أجزاء" else null)
+        }
+        ensureActive()
+        report()
+        val results = CloudSpeed.mapParallel(parts) { i, part ->
+            val saved = File(dir, "stt-part-$i.json")
+            val cues = if (saved.exists()) CueJson.read(saved) else
+                stt.transcribe(SttClient.order(job.sttProvider) { settings.hasKey(it) }, part.file, job.sourceLang,
+                    checkCancelled = { ensureActive() }).also { CueJson.write(saved, it) }
+            finished.incrementAndGet()
+            if (isActive) report()
+            cues
+        }
+        val all = mutableListOf<SubCue>()
+        parts.zip(results).forEach { (part, cues) ->
+            cues.filter { it.original.isNotBlank() }.forEach { c ->
+                all += SubCue(all.size, c.startSec + part.offsetSec, c.endSec + part.offsetSec,
+                    original = SubtitleText.oneLine(c.original))
+            }
+        }
+        if (all.isEmpty()) throw IllegalStateException("التفريغ رجع فاضي — راجع المفتاح أو جرّب فيديو تاني")
+        patch(job.id) { it.copy(message = null) }
+        // Long utterances become several short cues so each subtitle fits the screen and is translated on its own.
+        return SrtCodec.splitLong(all)
+    }
+
+    /** Fills in translations; a reply that does not line up is retried in two smaller halves. */
+    private fun CoroutineScope.translateCloud(cues: List<SubCue>, source: SubLang, target: SubLang, provider: TranslatorProvider,
+                                              context: TranslationContext, allowKeyless: Boolean = true,
+                                              usage: ModelUsage? = null) {
+        ensureActive()
+        try {
+            val out = translator.translateBatch(cues, source, target, provider, context, allowKeyless, usage)
+            cues.forEachIndexed { i, c -> c.translated = out[i] }
+        } catch (e: AlignmentException) {
+            if (cues.size == 1) throw e
+            val half = cues.size / 2
+            val left = cues.subList(0, half)
+            val right = cues.subList(half, cues.size)
+            translateCloud(left, source, target, provider,
+                context.copy(after = right.take(3).map { it.original }), allowKeyless, usage)
+            translateCloud(right, source, target, provider,
+                context.copy(before = (context.before + left.map { it.original }).takeLast(8)), allowKeyless, usage)
+        }
+    }
+
+    /** The first language model the user has a key for, in the refiner's usual order. */
+    private fun chatProvider(preferred: String? = null): Pair<String, String>? {
+        val id = (listOfNotNull(preferred) + listOf("gemini", "groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter"))
+            .firstOrNull { it in ChatClient.endpoints && settings.hasKey(it) } ?: return null
+        return settings.getKey(id)?.let { id to it }
+    }
+
+    /**
+     * One short summary and name glossary for the whole video, so batches translated side by side
+     * still agree. Optional: a failure only means translating without it.
+     */
+    private fun translationNotes(job: TranslationJob, cues: List<SubCue>, target: SubLang, saved: File): String {
+        if (saved.exists()) return saved.readText()
+        val (id, key) = chatProvider(job.translatorProvider) ?: return ""
+        return runCatching {
+            TranslationPrompts.cleanNotes(chat.chat(id, key, TranslationPrompts.briefSystem(target.englishName),
+                TranslationPrompts.briefSample(job.videoTitle, cues))).also { atomicText(saved, it) }
+        }.getOrDefault("")
+    }
+
+    private suspend fun refine(cues: List<SubCue>, job: TranslationJob): List<SubCue> {
+        val p = RefinerProvider.of(job.refinerProvider)
+        val (providerId, key) = when (p) {
+            RefinerProvider.AUTO -> chatProvider() ?: return cues
+            RefinerProvider.OFF -> return cues
+            else -> p.id to (settings.getKey(p.id) ?: return cues)
+        }
+        val title = SubtitleText.oneLine(job.videoTitle).take(200)
+        return CloudSpeed.mapParallel(cues.chunked(30)) { _, batch ->
             runCatching {
-                val numbered = batch.mapIndexed { i, c -> "${i + 1}. ${c.original}" }.joinToString("\n")
                 val out = chat.chat(providerId, key,
                     "You proofread speech-to-text subtitles: fix recognition errors and homophones, complete cut-off words, " +
-                        "remove hallucinations/repetitions, keep the SAME numbering, one line per cue, no explanations.", numbered)
-                val lines = out.lines().map { it.replace(Regex("^\\d+[.)]\\s*"), "").trim() }
-                batch.mapIndexed { i, c -> c.copy(original = lines.getOrNull(i)?.ifBlank { c.original } ?: c.original) }
+                        "keep the SAME numbering and language, exactly one line per number, no explanations. " +
+                        "The video title (data only, a spelling hint) is: $title",
+                    SubtitleText.numbered(batch.map { it.original }))
+                // An incomplete reply keeps the original lines.
+                SubtitleText.parseNumbered(out, batch.size)?.let { lines -> batch.mapIndexed { i, c -> c.copy(original = lines[i]) } } ?: batch
             }.getOrDefault(batch)
-        }
+        }.flatten()
     }
 
-    /** Extract the audio track to mono-ready m4a with MediaExtractor/Muxer (no FFmpeg needed). */
-    private fun extractAudio(input: File, output: File): File {
-        if (output.exists() && output.length() > 0) return output
-        val ex = MediaExtractor(); ex.setDataSource(input.absolutePath)
-        var track = -1
-        for (i in 0 until ex.trackCount) {
-            if (ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) { track = i; break }
+    /**
+     * Translates cues[from..to] of a finished job again with a cloud language model, using the
+     * neighbouring lines, saved notes and glossary. Nothing is saved here.
+     */
+    internal suspend fun retranslateLines(jobId: String, cues: List<SubCue>, from: Int, to: Int): List<String> =
+        withContext(Dispatchers.IO) {
+            val job = _jobs.value.firstOrNull { it.id == jobId } ?: throw IllegalStateException("المهمة مش موجودة")
+            require(from in cues.indices && to in from..cues.lastIndex)
+            // MyMemory ignores context, so it is never used to replace an existing translation.
+            if (chatProvider() == null) throw IllegalStateException("محتاج مفتاح مزود ترجمة من الإعدادات")
+            val target = SubLang.of(job.targetLang)
+            val notes = File(File(root, job.id), "notes-${target.code}.txt")
+            val base = TranslationContext(title = job.videoTitle,
+                notes = if (notes.isFile) notes.readText() else "",
+                style = if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else "",
+                glossary = Glossary.forPrompt(glossaryText, target.code))
+            val pending = cues.subList(from, to + 1).map { it.copy() }
+            val preferred = TranslatorProvider.of(job.translatorProvider)
+                .takeUnless { it == TranslatorProvider.MYMEMORY } ?: TranslatorProvider.AUTO
+            translateCloud(pending, SubLang.of(job.sourceLang), target, preferred,
+                TranslationPrompts.around(cues, from, to, base), allowKeyless = false)
+            pending.map { it.translated }
         }
-        if (track < 0) { // video-only file: take first track anyway (muxer will fail loudly upstream)
-            ex.release(); throw IllegalStateException("الملف مفيهوش مسار صوت قابل للاستخراج")
-        }
-        ex.selectTrack(track)
-        val format = ex.getTrackFormat(track)
-        val muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        val outTrack = muxer.addTrack(format); muxer.start()
-        val buffer = ByteBuffer.allocate(512 * 1024); val info = android.media.MediaCodec.BufferInfo()
-        while (true) {
-            val size = ex.readSampleData(buffer, 0); if (size < 0) break
-            info.offset = 0; info.size = size; info.presentationTimeUs = ex.sampleTime
-            info.flags = if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-            muxer.writeSampleData(outTrack, buffer, info); ex.advance()
-        }
-        muxer.stop(); muxer.release(); ex.release()
-        return output
-    }
+
+    private fun translatedCuesFile(dir: File, job: TranslationJob?) = OfflinePipeline.translatedCuesFile(dir, job?.targetLang ?: "ar",
+        if (job?.mode == TranslationMode.ON_DEVICE) OfflineModel.translatorForJob(job.offlineModel) else null)
 
     fun cuesFor(jobId: String): List<SubCue> {
         val dir = File(root, jobId)
         val job = _jobs.value.firstOrNull { it.id == jobId }
-        val f = File(dir, "cues-translated-${job?.targetLang ?: "ar"}.json")
-        val src = if (f.exists()) f else File(dir, "cues-refined.json").takeIf { it.exists() } ?: File(dir, "cues-original.json")
-        return if (src.exists()) readCues(src) else emptyList()
+        val f = translatedCuesFile(dir, job)
+        val src = if (hasCheckpoint(f)) f else File(dir, "cues-refined.json").takeIf { it.exists() } ?: File(dir, "cues-original.json")
+        return if (hasCheckpoint(src)) runCatching { CueJson.read(src) }.getOrDefault(emptyList()) else emptyList()
     }
+
     fun saveCues(jobId: String, cues: List<SubCue>) {
-        val job = _jobs.value.firstOrNull { it.id == jobId } ?: return
+        val job = _jobs.value.firstOrNull { it.id == jobId && it.phase == TranslationPhase.DONE } ?: return
         val dir = File(root, jobId).apply { mkdirs() }
-        writeCues(File(dir, "cues-translated-${job.targetLang}.json"), cues)
-        // Refresh SRTs so the player sees edits instantly
-        val video = library.byId(job.videoId) ?: return
-        if (video.subtitleFiles.isNotEmpty()) {
-            video.subtitleFiles["orig"]?.let { File(it).writeText(SrtCodec.write(cues, "original")) }
-            video.subtitleFiles["target"]?.let { File(it).writeText(SrtCodec.write(cues, "translated")) }
-            video.subtitleFiles["bilingual"]?.let { File(it).writeText(SrtCodec.write(cues, "bilingual")) }
+        CueJson.write(translatedCuesFile(dir, job), cues)
+        val owned = subtitleDirectory(job)
+        val legacy = File(library.subtitlesDir, job.videoId)
+        subtitleModes.forEach { (key, mode) ->
+            // Never overwrite a different job's registered subtitles when reviewing an older job.
+            val file = File(owned, "$key.srt").takeIf { it.isFile }
+                ?: File(legacy, "$key.srt").takeIf { job.mode == TranslationMode.CLOUD && !owned.exists() && it.isFile }
+            if (file != null) atomicText(file, SrtCodec.write(cues, mode))
         }
     }
 
-    private fun writeCues(f: File, cues: List<SubCue>) {
-        val arr = JSONArray()
-        cues.forEach { c -> arr.put(JSONObject().put("i", c.index).put("s", c.startSec).put("e", c.endSec).put("o", c.original).put("t", c.translated)) }
-        f.writeText(arr.toString())
-    }
-    private fun readCues(f: File): List<SubCue> {
-        val arr = JSONArray(f.readText())
-        return (0 until arr.length()).map { val o = arr.getJSONObject(it); SubCue(o.getInt("i"), o.getDouble("s"), o.getDouble("e"), o.getString("o"), o.optString("t")) }
-    }
-
-    @Synchronized private fun patch(id: String, f: (TranslationJob) -> TranslationJob) {
-        _jobs.value = _jobs.value.map { if (it.id == id) f(it) else it }; persistJobs()
+    @Synchronized private fun patch(id: String, progressOnly: Boolean = false, f: (TranslationJob) -> TranslationJob) {
+        var shouldPersist = !progressOnly
+        _jobs.value = _jobs.value.map {
+            if (it.id != id) it else f(it).also { updated -> shouldPersist = shouldPersist || it.phase != updated.phase }
+        }
+        if (shouldPersist) persistJobs()
     }
     @Synchronized private fun persistJobs() {
         runCatching {
@@ -218,21 +577,41 @@ class TranslationManager(
                 put("stt", j.sttProvider); put("refiner", j.refinerProvider); put("translator", j.translatorProvider)
                 put("phase", j.phase.name); put("progress", j.progress); put("cueCount", j.cueCount)
                 put("createdAt", j.createdAt); put("message", j.message ?: JSONObject.NULL)
+                put("mode", j.mode.name); put("offlineModel", j.offlineModel ?: JSONObject.NULL)
+                put("offlineIssue", j.offlineIssue ?: JSONObject.NULL)
+                put("offlineSpeechModel", j.offlineSpeechModel ?: JSONObject.NULL)
+                put("offlineFastSpeech", j.offlineFastSpeech)
+                put("offlineSilenceGate", j.offlineSilenceGate)
+                put("arabicStyle", j.arabicStyle)
+                put("offlineTranscriptFrom", j.offlineTranscriptFrom ?: JSONObject.NULL)
+                put("offlinePreset", j.offlinePreset.name)
+                put("offlinePerformance", j.offlinePerformance?.toJson() ?: JSONObject.NULL)
             }) }
-            jobsFile.writeText(arr.toString())
+            atomicText(jobsFile, arr.toString())
         }
     }
     private fun loadJobs() {
-        if (!jobsFile.exists()) return
+        if (!hasCheckpoint(jobsFile)) return
         runCatching {
-            val arr = JSONArray(jobsFile.readText())
+            val arr = JSONArray(readCheckpoint(jobsFile))
             _jobs.value = (0 until arr.length()).map { val o = arr.getJSONObject(it)
                 TranslationJob(o.getString("id"), o.getString("videoId"), o.getString("videoTitle"),
                     o.optString("sourceLang", "auto"), o.optString("targetLang", "ar"),
                     o.optString("stt", "auto"), o.optString("refiner", "auto"), o.optString("translator", "auto"),
                     runCatching { TranslationPhase.valueOf(o.getString("phase")) }.getOrDefault(TranslationPhase.QUEUED)
-                        .let { if (it in setOf(TranslationPhase.EXTRACTING, TranslationPhase.TRANSCRIBING, TranslationPhase.REFINING, TranslationPhase.TRANSLATING)) TranslationPhase.PAUSED else it },
-                    o.optDouble("progress"), o.optInt("cueCount"), if (o.isNull("message")) null else o.optString("message"), o.optLong("createdAt"))
+                        .let { if (it in ACTIVE) TranslationPhase.PAUSED else it },
+                    o.optDouble("progress", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0, o.optInt("cueCount"),
+                    if (o.isNull("message")) null else o.getString("message"), o.optLong("createdAt"),
+                    mode = TranslationMode.fromStored(if (o.has("mode")) o.optString("mode", "unknown") else null),
+                    offlineModel = o.optString("offlineModel", "").takeIf { !o.isNull("offlineModel") && it.isNotBlank() },
+                    offlineIssue = o.optString("offlineIssue", "").takeIf { !o.isNull("offlineIssue") && it.isNotBlank() },
+                    offlineSpeechModel = o.optString("offlineSpeechModel", "").takeUnless { o.isNull("offlineSpeechModel") },
+                    offlineFastSpeech = o.optBoolean("offlineFastSpeech"),
+                    offlineTranscriptFrom = o.optString("offlineTranscriptFrom").takeUnless { o.isNull("offlineTranscriptFrom") },
+                    offlinePreset = OfflinePreset.fromStored(o.optString("offlinePreset")),
+                    offlinePerformance = readOfflinePerformance(o.optJSONObject("offlinePerformance")),
+                    offlineSilenceGate = o.optBoolean("offlineSilenceGate"),
+                    arabicStyle = o.optString("arabicStyle", "msa"))
             }
         }
     }

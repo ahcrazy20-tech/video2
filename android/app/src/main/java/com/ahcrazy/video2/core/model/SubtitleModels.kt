@@ -6,7 +6,7 @@ enum class SubLang(val code: String, val nameAr: String, val englishName: String
     AR("ar", "العربية", "Arabic"), EN("en", "الإنجليزية", "English"),
     HI("hi", "الهندية", "Hindi"), UR("ur", "الأردية", "Urdu"),
     FR("fr", "الفرنسية", "French"), TR("tr", "التركية", "Turkish"),
-    DE("de", "الألمانية", "German"), ES("es", "الإسبانية", "Spanish"),
+    DE("de", "الألمانية", "German"), ES("es", "الإسبانية", "Spanish"), IT("it", "الإيطالية", "Italian"),
     RU("ru", "الروسية", "Russian"), FA("fa", "الفارسية", "Persian"),
     ID("id", "الإندونيسية", "Indonesian");
     val bcp47: String? get() = if (this == AUTO) null else code
@@ -21,12 +21,14 @@ enum class STTProvider(val id: String, val titleAr: String, val titleEn: String)
     ASSEMBLYAI("assemblyai", "AssemblyAI (الأقوى للطويل)", "AssemblyAI (best for long)"),
     STTAI("sttai", "STT.ai (600 دقيقة مجاناً/شهر)", "STT.ai (600 free min/mo)"),
     SPEECHMATICS("speechmatics", "Speechmatics (480 دقيقة مجاناً/شهر)", "Speechmatics"),
-    DEEPGRAM("deepgram", "Deepgram Nova-3", "Deepgram Nova-3"),
+    DEEPGRAM("deepgram", "Deepgram Nova-3 (دقة عالية، رصيد مجاني)", "Deepgram Nova-3"),
     AZURE("azure", "Azure Speech", "Azure Speech"),
     SILICONFLOW("siliconflow", "SiliconFlow SenseVoice", "SiliconFlow SenseVoice"),
     GEMINI_TRANSCRIBE("gemini", "Gemini Transcribe (85+ لغة)", "Gemini Transcribe"),
     ELEVENLABS_SCRIBE("elevenlabs", "ElevenLabs Scribe (99 لغة)", "ElevenLabs Scribe");
     val keyId: String? get() = if (this == AUTO) null else id
+    /** Only these are implemented in the Android app so far. */
+    val supportedOnAndroid: Boolean get() = this == AUTO || this == GROQ || this == DEEPGRAM || this == ASSEMBLYAI
     companion object { fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO }
 }
 
@@ -58,6 +60,8 @@ enum class TranslatorProvider(val id: String, val titleAr: String, val titleEn: 
     LARA("lara", "Lara Translate (متخصص)", "Lara Translate"),
     MYMEMORY("mymemory", "MyMemory (بدون مفتاح — 5K كلمة/يوم)", "MyMemory (no key)");
     val keyId: String? get() = when (this) { AUTO, MYMEMORY -> null; else -> id }
+    /** DeepL and Lara have no Android client yet. */
+    val supportedOnAndroid: Boolean get() = this != DEEPL && this != LARA
     companion object {
         /** Exact failover order of the iOS app. */
         val failoverOrder = listOf(GEMINI, GROQ, NVIDIA, CEREBRAS, SAMBANOVA, COHERE, ZAI, DEEPL, OPENROUTER, LARA, MYMEMORY)
@@ -66,13 +70,12 @@ enum class TranslatorProvider(val id: String, val titleAr: String, val titleEn: 
 }
 
 enum class DubbingProvider(val id: String, val titleAr: String, val titleEn: String) {
-    DEVICE("device", "صوت الجهاز (أوفلاين)", "On-device voice (offline)"),
     EDGE("edge", "Microsoft Edge (مجاني)", "Microsoft Edge (free)"),
-    GROQ_ORPHEUS("groq", "Groq Orpheus (مجاني — أصوات سعودية)", "Groq Orpheus (free)"),
+    GROQ_ORPHEUS("groq", "Groq Orpheus (أصوات عربية سعودية)", "Groq Orpheus"),
     SILICONFLOW("siliconflow", "SiliconFlow CosyVoice", "SiliconFlow CosyVoice"),
     ELEVENLABS("elevenlabs", "ElevenLabs (احترافي)", "ElevenLabs (pro)"),
     AZURE("azure", "Azure Speech Neural", "Azure Neural"),
-    GEMINI_TTS("gemini", "Gemini TTS (متعدد المتحدثين)", "Gemini TTS (multi-speaker)"),
+    GEMINI_TTS("gemini", "Gemini TTS (مجاني — 30 صوت)", "Gemini TTS"),
     AUTO("auto", "تلقائي (الأفضل)", "Auto (best)");
     companion object { fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO }
 }
@@ -93,10 +96,23 @@ object DubbingVoices {
 
 enum class TranslationPhase { QUEUED, PREPARING, EXTRACTING, TRANSCRIBING, REFINING, TRANSLATING, SAVING, DONE, PAUSED, CANCELLED, FAILED }
 
+enum class TranslationMode { CLOUD, ON_DEVICE;
+    companion object {
+        // Only old jobs without this field are implicitly cloud. Unknown new modes fail closed.
+        fun fromStored(value: String?) = if (value == null || value == CLOUD.name) CLOUD else ON_DEVICE
+    }
+}
+
 data class TranslationJob(
     val id: String, val videoId: String, val videoTitle: String,
     val sourceLang: String = "auto", val targetLang: String = "ar",
     val sttProvider: String = "auto", val refinerProvider: String = "auto", val translatorProvider: String = "auto",
     val phase: TranslationPhase = TranslationPhase.QUEUED, val progress: Double = 0.0,
-    val cueCount: Int = 0, val message: String? = null, val createdAt: Long = System.currentTimeMillis()
+    val cueCount: Int = 0, val message: String? = null, val createdAt: Long = System.currentTimeMillis(),
+    val mode: TranslationMode = TranslationMode.CLOUD, val offlineModel: String? = null, val offlineIssue: String? = null,
+    val offlineSpeechModel: String? = null, val offlineFastSpeech: Boolean = false,
+    val offlineTranscriptFrom: String? = null,
+    val offlinePreset: OfflinePreset = OfflinePreset.CPU, val offlinePerformance: OfflinePerformance? = null,
+    val offlineSilenceGate: Boolean = false,
+    val arabicStyle: String = "msa"
 )

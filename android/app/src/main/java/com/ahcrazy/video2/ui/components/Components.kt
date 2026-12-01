@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -27,19 +25,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ahcrazy.video2.ui.theme.V2
+import com.ahcrazy.video2.ui.theme.appear
+import com.ahcrazy.video2.ui.theme.glassSurface
 
 @Composable
-fun GlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Card(modifier, shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = V2.Card)) {
-        Box(Modifier.padding(14.dp)) { content() }
-    }
+fun GlassCard(modifier: Modifier = Modifier, emphasized: Boolean = false, content: @Composable () -> Unit) {
+    Box(modifier.glassSurface(RoundedCornerShape(19.dp), emphasized).padding(14.dp)) { content() }
 }
 
 @Composable
@@ -52,9 +50,12 @@ fun SectionTitle(text: String, icon: ImageVector? = null) {
 
 @Composable
 fun EmptyState(icon: ImageVector, title: String, hint: String) {
-    Column(Modifier.fillMaxWidth().padding(36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(74.dp).clip(RoundedCornerShape(22.dp)).background(V2.Card), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = V2.Accent, modifier = Modifier.size(34.dp))
+    Column(Modifier.fillMaxWidth().appear().padding(36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(104.dp).background(Brush.radialGradient(listOf(V2.Accent.copy(alpha = .26f), Color.Transparent))),
+            contentAlignment = Alignment.Center) {
+            Box(Modifier.size(74.dp).glassSurface(RoundedCornerShape(24.dp), emphasized = true), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = V2.Accent, modifier = Modifier.size(34.dp))
+            }
         }
         Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 14.dp))
         Text(hint, fontSize = 12.sp, color = V2.TextDim, modifier = Modifier.padding(top = 6.dp))
