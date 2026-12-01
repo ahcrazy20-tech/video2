@@ -15,13 +15,18 @@ import kotlin.math.ceil
 internal enum class GeminiDubModel(val id: String) {
     TRANSCRIBE("gemini-3.5-transcribe"), DIRECT("gemini-3.8-flash"), SPEAK("gemini-3.8-flash-tts"),
     DIRECT_LITE("gemini-3.5-flash-lite"), SPEAK_LITE("gemini-3.8-flash-lite-tts"),
+    DIRECT_25("gemini-2.5-flash"),
 }
 
-internal enum class GeminiTask(val primary: GeminiDubModel, val alternate: GeminiDubModel) {
+internal enum class GeminiTask(val primary: GeminiDubModel, val alternate: GeminiDubModel, val extra: GeminiDubModel? = null) {
     SPEAKERS(GeminiDubModel.TRANSCRIBE, GeminiDubModel.DIRECT_LITE),
-    SCENE(GeminiDubModel.DIRECT, GeminiDubModel.DIRECT_LITE),
+    SCENE(GeminiDubModel.DIRECT, GeminiDubModel.DIRECT_LITE, GeminiDubModel.DIRECT_25),
     SPEECH(GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE),
 }
+
+/** Server-side hiccups (overloaded / unavailable / gateway). Not a quota problem, so they never wait for a reset. */
+internal fun GeminiHttpFailure.isTransient(): Boolean = issue == DubIssue.GEMINI_SERVICE && status in TRANSIENT_STATUSES
+private val TRANSIENT_STATUSES = setOf(500, 502, 503, 504)
 
 internal enum class GeminiQuotaKind { SHORT, DAILY, ZERO, PROJECT, UNKNOWN }
 internal data class GeminiQuota(val kind: GeminiQuotaKind, val projectWide: Boolean, val waitMs: Long?, val rpm: Int?)
@@ -78,6 +83,8 @@ internal sealed interface GeminiRoutingEvent {
     data class Waiting(val task: GeminiTask, val model: GeminiDubModel, val seconds: Int,
                        val keyIndex: Int = 0, val keyCount: Int = 1, val untilMs: Long = 0L) : GeminiRoutingEvent
     data class Switched(val task: GeminiTask, val alternate: GeminiDubModel) : GeminiRoutingEvent
+    /** The servers are busy (503 and friends): a short backoff, then the same request is retried. */
+    data class Overloaded(val task: GeminiTask, val model: GeminiDubModel, val key: Int, val keyCount: Int) : GeminiRoutingEvent
     /** This key reached its limit; the next one continues from the same request. */
     data class KeySwitched(val task: GeminiTask, val from: Int, val to: Int, val keyCount: Int) : GeminiRoutingEvent
 }
@@ -85,6 +92,9 @@ internal sealed interface GeminiRoutingEvent {
 private const val MAX_RATE_RETRIES = 4
 private const val UNKNOWN_LIMIT_PARK_MS = 10 * 60_000L
 private const val BAD_KEY_PARK_MS = 60 * 60_000L
+private const val MAX_TRANSIENT_RETRIES = 2
+private val TRANSIENT_BACKOFF_MS = longArrayOf(2_000L, 6_000L)
+private const val TRANSIENT_PIN_MS = 5 * 60_000L
 
 /**
  * One router per open dubbing sheet; renders are serial.
@@ -104,6 +114,8 @@ internal class GeminiDubRouter(
     private val route: suspend (GeminiTask, GeminiDubModel, Int, Int) -> Unit = { _, _, _, _ -> },
 ) {
     private val selected = mutableMapOf<Pair<Int, GeminiTask>, GeminiDubModel>()
+    /** A model picked only because the primary was overloaded is forgotten after a few minutes, so we return to it. */
+    private val selectedUntil = mutableMapOf<Pair<Int, GeminiTask>, Long>()
     private val spacing = mutableMapOf<Pair<Int, GeminiDubModel>, Long>()
     private val lastRequest = mutableMapOf<Pair<Int, GeminiDubModel>, Long>()
     private val preferred = mutableMapOf<GeminiTask, Int>()
@@ -114,11 +126,23 @@ internal class GeminiDubRouter(
     suspend fun <T> runKeyed(task: GeminiTask, request: suspend (GeminiDubModel, Int) -> T): T {
         var lastFailure: GeminiHttpFailure? = null
         var key = pool.pick(task, preferred[task] ?: 0)
+        val overloadedKeys = mutableSetOf<Int>()
         while (true) {
             if (key == null) throw lastFailure ?: allParked(task)
             preferred[task] = key
             try { return withKey(task, key, request) }
             catch (e: GeminiHttpFailure) {
+                if (e.isTransient()) {
+                    // Every model on this key is busy: try the next key from the same request before giving up on it.
+                    overloadedKeys += key
+                    lastFailure = e
+                    val next = (1 until pool.size).map { (key + it) % pool.size }
+                        .firstOrNull { it !in overloadedKeys && pool.isAvailable(it, task) } ?: throw e
+                    currentCoroutineContext().ensureActive()
+                    update(GeminiRoutingEvent.KeySwitched(task, key, next, pool.size))
+                    key = next
+                    continue
+                }
                 val badKey = e.issue == DubIssue.GEMINI_KEY_REJECTED || e.issue == DubIssue.GEMINI_AUTH
                 val limited = e.issue == DubIssue.GEMINI_LIMIT && e.status == 429
                 if (!limited && !(badKey && pool.hasOther(key, task))) throw e
@@ -141,23 +165,47 @@ internal class GeminiDubRouter(
     private fun allParked(task: GeminiTask) = GeminiHttpFailure(DubIssue.GEMINI_LIMIT, null, task.primary, 429,
         GeminiQuota(GeminiQuotaKind.DAILY, false, pool.soonestRetryMs(task), null))
 
+    private fun pinned(key: Int, task: GeminiTask): GeminiDubModel? {
+        val id = key to task
+        val until = selectedUntil[id]
+        if (until != null && until <= wallClock()) { selected.remove(id); selectedUntil.remove(id); return null }
+        return selected[id]
+    }
+
     private suspend fun <T> withKey(task: GeminiTask, key: Int, request: suspend (GeminiDubModel, Int) -> T): T {
-        val model = selected[key to task] ?: task.primary
-        try { return attempt(task, model, key, request) }
-        catch (e: GeminiHttpFailure) {
-            // Don't mask billing, blocked content, authentication, invalid output or an ambiguous network failure.
-            val eligible = when (e.issue) {
-                DubIssue.GEMINI_MODEL -> e.status == 404
-                DubIssue.GEMINI_SERVICE -> e.status == 503
-                DubIssue.GEMINI_LIMIT -> e.status == 429 && e.quota?.projectWide == false
-                else -> false
+        val chain = listOfNotNull(task.primary, task.alternate, task.extra)
+        var index = chain.indexOf(pinned(key, task) ?: task.primary).coerceAtLeast(0)
+        while (true) {
+            val model = chain[index]
+            try {
+                return attempt(task, model, key, request).also { if (index > 0 && selected[key to task] != model) pin(key, task, model, null) }
+            } catch (e: GeminiHttpFailure) {
+                // Don't mask billing, blocked content, authentication, invalid output or an ambiguous network failure.
+                val transient = e.isTransient()
+                val eligible = when (e.issue) {
+                    DubIssue.GEMINI_MODEL -> e.status == 404
+                    DubIssue.GEMINI_SERVICE -> transient
+                    DubIssue.GEMINI_LIMIT -> e.status == 429 && e.quota?.projectWide == false
+                    else -> false
+                }
+                // A busy server (503) is not a quota matter: always try the next model for scene analysis and speech.
+                // Speaker analysis stays opt-in because the alternate only estimates speakers.
+                val allowed = allowAlternate || (transient && task != GeminiTask.SPEAKERS)
+                // The extra model is only worth trying when the server is busy, never for a spent quota.
+                val next = chain.getOrNull(index + 1)?.takeIf { it != task.extra || transient }
+                if (!allowed || !eligible || next == null) throw e
+                currentCoroutineContext().ensureActive()
+                update(GeminiRoutingEvent.Switched(task, next))
+                // Pin a working model for this stage so the next cue/part doesn't re-hit an exhausted one.
+                if (!transient) pin(key, task, next, null) else pin(key, task, next, wallClock() + TRANSIENT_PIN_MS)
+                index++
             }
-            if (!allowAlternate || model != task.primary || !eligible) throw e
         }
-        currentCoroutineContext().ensureActive()
-        update(GeminiRoutingEvent.Switched(task, task.alternate))
-        // Pin a working alternate for this stage so the next cue/part doesn't re-hit an exhausted model.
-        return attempt(task, task.alternate, key, request).also { selected[key to task] = task.alternate }
+    }
+
+    private fun pin(key: Int, task: GeminiTask, model: GeminiDubModel, untilMs: Long?) {
+        selected[key to task] = model
+        if (untilMs == null) selectedUntil.remove(key to task) else selectedUntil[key to task] = untilMs
     }
 
     private suspend fun <T> attempt(task: GeminiTask, model: GeminiDubModel, key: Int,
@@ -182,9 +230,18 @@ internal class GeminiDubRouter(
         }
         var retries = 0
         var waitMs = 0L
+        var busyRetries = 0
         while (true) {
             try { return send(waitMs) }
             catch (e: GeminiHttpFailure) {
+                if (e.isTransient()) {
+                    // Overloaded server: back off briefly and retry, then let the caller move to another model/key.
+                    if (busyRetries >= MAX_TRANSIENT_RETRIES) throw e
+                    update(GeminiRoutingEvent.Overloaded(task, model, key, pool.size))
+                    waitMs = maxOf(TRANSIENT_BACKOFF_MS[busyRetries], (e.retryAfterMs ?: 0L).coerceAtMost(30_000L))
+                    busyRetries++
+                    continue
+                }
                 val quota = e.quota
                 val overloaded = e.issue == DubIssue.GEMINI_SERVICE && e.status == 503
                 val advertised = when {

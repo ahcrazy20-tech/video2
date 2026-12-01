@@ -79,6 +79,7 @@ internal fun DubbingPanel(
     onAzureSettings: (() -> Unit)? = null, onGeminiSettings: (() -> Unit)? = null,
     onGeminiPreview: (GeminiOptions) -> Unit = {}, onGeminiSave: (GeminiOptions) -> Unit = {},
     onGeminiDirection: (GeminiDirection) -> Unit = {}, onGeminiFallbackChange: () -> Unit = {},
+    onGeminiResume: (GeminiOptions) -> Unit = {}, onGeminiRetrySkipped: (GeminiOptions) -> Unit = {},
 ) {
     var provider by remember { mutableStateOf(DubProvider.ANDROID) }
     val azure = provider == DubProvider.AZURE
@@ -153,7 +154,8 @@ internal fun DubbingPanel(
                     if (geminiOptions.allowModelFallback != it.allowModelFallback) onGeminiFallbackChange()
                     geminiOptions = it
                     onChoiceChanged()
-                }, onDirection = onGeminiDirection, onSettings = onGeminiSettings)
+                }, onDirection = onGeminiDirection, onSettings = onGeminiSettings,
+                onResume = { onGeminiResume(geminiOptions) }, onRetrySkipped = { onGeminiRetrySkipped(geminiOptions) })
         } else if (azure) {
             Text(if (ar) "أصوات Microsoft Azure Speech مولّدة بنطق أقرب للطبيعي. مش استنساخ لصوت صاحب الفيديو." else
                 "Microsoft Azure Speech generates more natural-sounding speech. It doesn't clone the original speaker.",
@@ -241,8 +243,15 @@ internal fun DubbingPanel(
         }
         val geminiStage = state.gemini.stage.takeIf { gemini }
         geminiStage?.let {
-            val model = it.task?.let { task -> state.gemini.alternates[task] ?: task.primary }
-            Text(it.label(ar) + (model?.let { model -> " · ${isolate(model.id)}" } ?: ""),
+            val stageRoute = state.gemini.route?.takeIf { r -> r.task == it.task }
+            val model = stageRoute?.model ?: it.task?.let { task -> state.gemini.alternates[task] ?: task.primary }
+            val keyTag = stageRoute?.takeIf { r -> r.keyCount > 1 }?.let { r -> (if (ar) " · مفتاح ${r.keyIndex + 1}/${r.keyCount}" else " · key ${r.keyIndex + 1}/${r.keyCount}") }.orEmpty()
+            state.gemini.overloaded?.let { busy ->
+                Text(if (ar) "سيرفر Gemini زحمة (503). بنعيد المحاولة وبعدها نجرّب موديل أو مفتاح تاني: \u2066${busy.model.id}\u2069"
+                    else "Gemini is overloaded (503). Retrying, then trying another model or key: ${busy.model.id}",
+                    style = MaterialTheme.typography.bodySmall, color = V2.Gold, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
+            Text(it.label(ar) + keyTag + (model?.let { model -> " · ${isolate(model.id)}" } ?: ""),
                 style = MaterialTheme.typography.bodySmall, color = V2.TextDim,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("dubbing.gemini.stage"))
             if (it.total > 0) LinearProgressIndicator(progress = { (it.part - 1).coerceAtLeast(0).toFloat() / it.total },
