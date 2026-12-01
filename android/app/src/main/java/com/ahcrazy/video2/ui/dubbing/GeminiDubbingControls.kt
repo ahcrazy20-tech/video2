@@ -45,7 +45,14 @@ internal data class GeminiPanelState(val configured: Boolean = false, val inputE
                                     val direction: GeminiDirection? = null, val stage: GeminiStage? = null,
                                     val keyError: String? = null,
                                     val alternates: Map<GeminiTask, GeminiDubModel> = emptyMap(),
-                                    val waiting: GeminiRoutingEvent.Waiting? = null)
+                                    val waiting: GeminiRoutingEvent.Waiting? = null,
+                                    val route: GeminiRouteInfo? = null, val keyNote: GeminiRoutingEvent.KeySwitched? = null,
+                                    val usingGroq: Boolean = false, val groqWaitSeconds: Int = 0,
+                                    val resumed: Int = 0, val analysisRestored: Boolean = false,
+                                    val keyCount: Int = 0, val groqReady: Boolean = false)
+
+/** Which key and model the current request really uses (index is 0-based). */
+internal data class GeminiRouteInfo(val task: GeminiTask, val model: GeminiDubModel, val keyIndex: Int, val keyCount: Int)
 
 @Composable
 internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: DubPlan?, loading: Boolean, busy: Boolean,
@@ -69,6 +76,15 @@ internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: D
                 if (ar) "اختبر مفتاح Gemini في الإعدادات" else "Test Gemini key in Settings"
             } else if (ar) "افتح إعدادات مفتاح Gemini" else "Open Gemini key settings")
         }
+    }
+    if (!loading && state.configured) {
+        Text(if (ar) {
+            "مفاتيح Gemini: ${state.keyCount}" + (if (state.keyCount > 1) " (بنبدّل بينهم لما واحد يوصل للحد)" else " (تقدر تضيف مفاتيح احتياطية من الإعدادات)") +
+                " · " + (if (state.groqReady) "Groq جاهز كاحتياطي أخير" else "مفيش مفتاح Groq: ضيفه عشان الدبلجة تكمّل لو الحصة خلصت")
+        } else {
+            "Gemini keys: ${state.keyCount}" + (if (state.keyCount > 1) " (rotating at each limit)" else " (add backups in Settings)") +
+                " · " + (if (state.groqReady) "Groq ready as the last fallback" else "No Groq key: add one to finish if the quota runs out")
+        }, style = MaterialTheme.typography.bodySmall, color = V2.TextDim, modifier = Modifier.testTag("dubbing.gemini.keys"))
     }
     state.inputError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = V2.Danger) }
     if (state.configured && state.inputError == null && plan != null) {

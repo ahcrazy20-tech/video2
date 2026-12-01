@@ -1,5 +1,6 @@
 package com.ahcrazy.video2.core.net
 
+import com.ahcrazy.video2.data.AppSettings
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -58,6 +59,7 @@ class KeyTester(private val http: OkHttpClient = OkHttpClient.Builder()
             "deepgram" -> deepgram(apiKey)
             "assemblyai" -> assembly(apiKey)
             in ChatClient.endpoints -> chat(providerId, apiKey)
+            in AppSettings.geminiSlots -> chat("gemini", apiKey) // backup Gemini keys are tested like the main one
             "elevenlabs" -> simple("https://api.elevenlabs.io/v1/user", mapOf("xi-api-key" to apiKey))
             else -> KeyTestResult(KeyStatus.UNSUPPORTED)
         }

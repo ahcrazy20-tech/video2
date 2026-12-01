@@ -41,6 +41,20 @@ internal suspend fun loadGeminiDubConfig(settings: AppSettings): GeminiDubConfig
     GeminiDubConfig.from(key) ?: throw DubFailure(DubIssue.GEMINI_KEY_FORMAT)
 }
 
+/** Every saved Gemini key in order (primary "gemini" first, then the backups), already checked for a safe format. */
+internal class GeminiDubKeys(val slots: List<String>, val configs: List<GeminiDubConfig>)
+
+internal suspend fun loadGeminiDubKeys(settings: AppSettings): GeminiDubKeys = withContext(Dispatchers.IO) {
+    val stored = try { AppSettings.geminiSlots.mapNotNull { slot -> settings.getKey(slot)?.let { slot to it } } }
+    catch (e: CancellationException) { throw e }
+    catch (_: Exception) { throw DubFailure(DubIssue.GEMINI_KEY_STORAGE) }
+    if (stored.isEmpty()) throw DubFailure(DubIssue.GEMINI_SETUP)
+    val valid = stored.mapNotNull { (slot, key) -> GeminiDubConfig.from(key)?.let { slot to it } }
+        .distinctBy { it.second.fingerprint }
+    if (valid.isEmpty()) throw DubFailure(DubIssue.GEMINI_KEY_FORMAT)
+    GeminiDubKeys(valid.map { it.first }, valid.map { it.second })
+}
+
 /** Separate, opt-in capability test. Never accepts text from a video, SRT, or draft. */
 internal suspend fun testGeminiSpeech(cacheDir: File, api: GeminiDubApi) = withContext(Dispatchers.IO) {
     val wav = api.synthesize(GeminiTake("Kore", "أهلًا، ده اختبار صوت من كادر.", "", "ar-EG"))
@@ -60,6 +74,8 @@ private fun validateGeminiSpeech(file: File, line: Int?, check: () -> Unit) {
 }
 
 internal class GeminiDubMedia private constructor(val file: File, private val size: Long, private val modified: Long) {
+    val signature: String get() = "${file.absolutePath}|$size|$modified"
+
     fun check() {
         if (!file.isFile || file.length() != size || file.lastModified() != modified) throw DubFailure(DubIssue.SOURCE_CHANGED)
     }
@@ -93,12 +109,30 @@ private class GeminiTakeCache {
     }
 }
 
-internal class GeminiDubSession private constructor(private val source: DubSource, private val media: GeminiDubMedia,
-                                                   val direction: GeminiDirection, private val cache: GeminiTakeCache) {
-    internal constructor(source: DubSource, media: GeminiDubMedia, direction: GeminiDirection) :
-        this(source, media, direction, GeminiTakeCache())
+/** Where speech goes when every Gemini key is out of quota (Groq Orpheus). It keeps the same male/female casting. */
+internal interface GeminiSpeechFallback {
+    val active: Boolean
+    suspend fun activate()
+    suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint
+}
 
-    fun withDirection(direction: GeminiDirection) = GeminiDubSession(source, media, direction, cache)
+internal class GeminiDubSession private constructor(private val source: DubSource, private val media: GeminiDubMedia,
+                                                   val direction: GeminiDirection, private val cache: GeminiTakeCache,
+                                                   private val resume: DubResume?) {
+    internal constructor(source: DubSource, media: GeminiDubMedia, direction: GeminiDirection, resume: DubResume? = null) :
+        this(source, media, direction, GeminiTakeCache(), resume)
+
+    /** Lines restored from the saved checkpoint (not generated again) during the current render. */
+    @Volatile var resumedLines = 0
+        private set
+
+    val signature: String get() = DubResume.signature(source.file.absolutePath, source.length, source.modified, media.signature)
+
+    fun withDirection(direction: GeminiDirection) = GeminiDubSession(source, media, direction, cache, resume)
+        .also { resume?.saveDirection(it.signature, direction) }
+
+    /** Call at the start of a render so the counter only reflects that run. */
+    fun startRender() { resumedLines = 0 }
 
     fun checkSource(other: DubSource) {
         if (other != source || !source.stillExists()) throw DubFailure(DubIssue.SOURCE_CHANGED)
@@ -112,24 +146,46 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         return if (preview) direction.preview(plan) else plan
     }
 
-    suspend fun synthesize(api: GeminiDubApi, options: GeminiOptions, line: DubLine, output: File): SpeechPcmHint {
+    suspend fun synthesize(api: GeminiDubApi, options: GeminiOptions, line: DubLine, output: File,
+                           fallback: GeminiSpeechFallback? = null): SpeechPcmHint {
         val ctx = currentCoroutineContext()
         ctx.ensureActive()
         val take = direction.take(line, options) ?: throw DubFailure(DubIssue.SYNTHESIS, line.number)
-        val old = cache[take]
-        val wav = old ?: api.synthesize(take, line.number) { checkSource(source) }
+        // Finished lines (this session, or a saved checkpoint from before a restart) never cost a request again.
+        var wav = cache[take]
+        var restored = false
+        if (wav == null) wav = resume?.takeOrNull(take)?.also { restored = true }
+        if (wav == null) {
+            if (fallback?.active == true) return fallback.synthesize(line, direction, output)
+            wav = try { api.synthesize(take, line.number) { checkSource(source) } }
+            catch (e: GeminiHttpFailure) {
+                // The router only lets a limit through after waiting out per-minute limits and trying every key.
+                if (e.issue != DubIssue.GEMINI_LIMIT || fallback == null) throw e
+                fallback.activate()
+                return fallback.synthesize(line, direction, output)
+            }
+        }
         ctx.ensureActive()
         output.writeBytes(wav)
-        if (old == null) {
-            validateGeminiSpeech(output, line.number, ctx::ensureActive)
+        validateGeminiSpeech(output, line.number, ctx::ensureActive)
+        if (cache[take] == null) {
             cache.put(take, wav)
+            if (restored) resumedLines++ else resume?.save(take, wav)
         }
         return SpeechPcmHint.GEMINI_PCM16
     }
 }
 
+/** The speaker analysis saved by an earlier run on this exact source, so a restart doesn't spend quota on it again. */
+internal fun restoreGeminiDub(resume: DubResume, source: DubSource, media: GeminiDubMedia): GeminiDubSession? {
+    val signature = DubResume.signature(source.file.absolutePath, source.length, source.modified, media.signature)
+    val direction = resume.loadDirection(signature, source.plan) ?: return null
+    return GeminiDubSession(source, media, direction, resume)
+}
+
 internal suspend fun analyzeGeminiDub(cacheDir: File, source: DubSource, media: GeminiDubMedia, api: GeminiDubApi,
-                                      options: GeminiOptions, stage: suspend (GeminiStage) -> Unit): GeminiDubSession =
+                                      options: GeminiOptions, resume: DubResume? = null,
+                                      stage: suspend (GeminiStage) -> Unit): GeminiDubSession =
     withContext(Dispatchers.IO) {
         if (!options.consented) throw DubFailure(DubIssue.GEMINI_CONSENT)
         fun checkSource() {
@@ -149,8 +205,8 @@ internal suspend fun analyzeGeminiDub(cacheDir: File, source: DubSource, media: 
                 else -> DubIssue.GEMINI_AUDIO
             }) }
             catch (_: Exception) { throw DubFailure(DubIssue.GEMINI_AUDIO) }
-            GeminiDubSession(source, media, directGeminiAudio(pcm, source.plan, api, ::checkSource, stage))
-                .also { it.checkSource(source) }
+            GeminiDubSession(source, media, directGeminiAudio(pcm, source.plan, api, ::checkSource, stage), resume)
+                .also { it.checkSource(source); resume?.saveDirection(it.signature, it.direction) }
         } finally { pcm.delete() }
     }
 

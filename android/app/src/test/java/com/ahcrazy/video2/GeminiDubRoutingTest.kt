@@ -95,15 +95,18 @@ class GeminiDubRoutingTest {
 
     @Test fun bothModelsFailingDoesNotCycleOrResetTheUserBillingState() = runBlocking<Unit> {
         val seen = mutableListOf<GeminiDubModel>()
+        val waits = mutableListOf<Long>()
         val task = GeminiTask.SPEECH
-        val router = GeminiDubRouter(true, pause = { error("No retry hint") })
+        val router = GeminiDubRouter(true, pause = { waits += it })
         val failure = runCatching {
             router.run(task) { model ->
                 seen += model
                 throw GeminiHttpFailure(DubIssue.GEMINI_LIMIT, 7, model, 429, geminiQuota(null, null))
             }
         }.exceptionOrNull() as GeminiHttpFailure
-        assertEquals(listOf(task.primary, task.alternate), seen)
+        // A bare 429 may be per-minute, so each model gets one retry after the default minute, then it moves on.
+        assertEquals(listOf(task.primary, task.primary, task.alternate, task.alternate), seen)
+        assertEquals(listOf(60_250L, 60_250L), waits)
         assertEquals(task.alternate, failure.model)
         assertEquals(7, failure.line)
     }

@@ -58,6 +58,11 @@ internal val geminiDubHttp by lazy {
 
 // Only this Google endpoint and key are used, including alternate models. No key in URLs or logs.
 internal class GeminiDubConfig private constructor(private val key: String) {
+    /** Short one-way digest to tell two saved keys apart. Not reversible to the key and safe to compare or store. */
+    val fingerprint: String by lazy {
+        java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).take(6).joinToString("") { "%02x".format(it) }
+    }
+
     fun request(model: GeminiDubModel, body: RequestBody? = null): Request = Request.Builder()
         .header("x-goog-api-key", key).apply {
             if (body == null) url("$GOOGLE_MODELS${model.id}").get()
@@ -193,7 +198,11 @@ internal data class GeminiSpeakerResult(val words: List<GeminiSpeechWord>, val e
 
 internal class GeminiDubApi(private val config: GeminiDubConfig, private val http: Call.Factory = geminiDubHttp,
                             private val router: GeminiDubRouter? = null,
-                            private val backoff: suspend (Long) -> Unit = { delay(it) }) {
+                            private val backoff: suspend (Long) -> Unit = { delay(it) },
+                            extraConfigs: List<GeminiDubConfig> = emptyList()) {
+    /** Primary key first; the router rotates through the rest when one reaches its limit. */
+    private val configs = listOf(config) + extraConfigs
+
     /** Analysis only: a dropped or timed-out upload is retried a few times before giving up (never speech synthesis). */
     private suspend fun <T> withNetworkRetry(block: suspend () -> T): T {
         var attempt = 0
@@ -208,8 +217,9 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
         }
     }
 
-    private suspend fun <T> routed(task: GeminiTask, request: suspend (GeminiDubModel) -> T): T =
-        if (router == null) request(task.primary) else router.run(task, request)
+    private suspend fun <T> routed(task: GeminiTask, request: suspend (GeminiDubModel, GeminiDubConfig) -> T): T =
+        if (router == null) request(task.primary, config)
+        else router.runKeyed(task) { model, key -> request(model, configs[key.coerceIn(configs.indices)]) }
 
     /** Metadata only: no generation, no audio, no subtitle text. A successful GET cannot prove quota. */
     suspend fun unavailableModels(): List<GeminiDubModel> = GeminiDubModel.entries.filterNot { model ->
@@ -229,12 +239,12 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
         (0 until methods.length()).any { methods.optString(it) == "generateContent" }
     }
 
-    suspend fun speakers(audio: GeminiAudioSlice, checkSource: () -> Unit = {}): GeminiSpeakerResult = routed(GeminiTask.SPEAKERS) { model ->
+    suspend fun speakers(audio: GeminiAudioSlice, checkSource: () -> Unit = {}): GeminiSpeakerResult = routed(GeminiTask.SPEAKERS) { model, cfg ->
         checkSource()
         if (model == GeminiDubModel.TRANSCRIBE) {
             val settings = JSONObject().put("audioTranscriptionConfig", JSONObject().put("mode", "VERBATIM")
                 .put("diarization", true).put("wordTimestamp", true))
-            val parts = withNetworkRetry { generate(model, audioRequest(audio, settings), MAX_WORDS_BYTES) }
+            val parts = withNetworkRetry { generate(model, audioRequest(audio, settings), MAX_WORDS_BYTES, cfg = cfg) }
             GeminiSpeakerResult(parseGeminiWords(parts, audio.durationFrames), estimated = false)
         } else {
             val settings = structuredAudioConfig(estimatedTurnsSchema, "low", 12_288)
@@ -246,22 +256,22 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
                 within this clip only. Split across pauses; don't include silence, music, sound effects or unclear overlaps.
                 If there is no clear speech, return no turns. Never give dialogue, identities, ages or genders. JSON only.
             """.trimIndent()
-            val parts = withNetworkRetry { generate(model, audioRequest(audio, settings, prompt), MAX_NOTES_BYTES) }
+            val parts = withNetworkRetry { generate(model, audioRequest(audio, settings, prompt), MAX_NOTES_BYTES, cfg = cfg) }
             GeminiSpeakerResult(parseEstimatedTurns(analysisJson(parts), audio.durationFrames), estimated = true)
         }
     }
 
     suspend fun notes(audio: GeminiAudioSlice, scene: GeminiScene, attribution: GeminiAttribution,
-                      checkSource: () -> Unit = {}): GeminiNotes = routed(GeminiTask.SCENE) { model ->
+                      checkSource: () -> Unit = {}): GeminiNotes = routed(GeminiTask.SCENE) { model, cfg ->
             checkSource()
             val settings = structuredAudioConfig(notesSchema, "low", 8_192)
-            val parts = withNetworkRetry { generate(model, audioRequest(audio, settings, scenePrompt(scene, attribution)), MAX_NOTES_BYTES) }
+            val parts = withNetworkRetry { generate(model, audioRequest(audio, settings, scenePrompt(scene, attribution)), MAX_NOTES_BYTES, cfg = cfg) }
             parseGeminiNotes(analysisJson(parts), scene, attribution)
         }
 
-    suspend fun synthesize(take: GeminiTake, line: Int? = null, checkSource: () -> Unit = {}): ByteArray = routed(GeminiTask.SPEECH) { model ->
+    suspend fun synthesize(take: GeminiTake, line: Int? = null, checkSource: () -> Unit = {}): ByteArray = routed(GeminiTask.SPEECH) { model, cfg ->
         checkSource()
-        val parts = generate(model, takeRequest(take), MAX_TTS_JSON, line)
+        val parts = generate(model, takeRequest(take), MAX_TTS_JSON, line, cfg)
         val audio = parts.mapNotNull { it.optJSONObject("inlineData") }.singleOrNull()
             ?: throw DubFailure(DubIssue.AUDIO_FORMAT, line)
         val mime = audio.optString("mimeType").substringBefore(';').lowercase()
@@ -273,8 +283,9 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
         wav
     }
 
-    private suspend fun generate(model: GeminiDubModel, body: RequestBody, limit: Long, line: Int? = null): List<JSONObject> {
-        val response = fetch(model, config.request(model, body), limit, line)
+    private suspend fun generate(model: GeminiDubModel, body: RequestBody, limit: Long, line: Int? = null,
+                                 cfg: GeminiDubConfig = config): List<JSONObject> {
+        val response = fetch(model, cfg.request(model, body), limit, line)
         val json = parseObject(response, DubIssue.GEMINI_SERVICE, line)
         val reason = json.optJSONArray("candidates")?.optJSONObject(0)?.optString("finishReason")
         if (json.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty().isNotEmpty() ||

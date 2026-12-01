@@ -191,7 +191,8 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
 internal sealed interface DubSelection {
     class Device(val voice: DubVoice, val preferredEngine: String?) : DubSelection
     class Azure(val voice: DubVoice, val config: AzureDubConfig) : DubSelection
-    class Gemini(val session: GeminiDubSession, val api: GeminiDubApi, val options: GeminiOptions) : DubSelection
+    class Gemini(val session: GeminiDubSession, val api: GeminiDubApi, val options: GeminiOptions,
+                 val fallback: GeminiSpeechFallback? = null) : DubSelection
 }
 
 private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection: DubSelection, output: File,
@@ -211,7 +212,7 @@ private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection:
             val engine = AzureDubEngine(selection.config)
             render { line, scratch -> engine.synthesize(selection.voice, line, scratch) }
         }
-        is DubSelection.Gemini -> render { line, scratch -> selection.session.synthesize(selection.api, selection.options, line, scratch) }
+        is DubSelection.Gemini -> render { line, scratch -> selection.session.synthesize(selection.api, selection.options, line, scratch, selection.fallback) }
     }
 }
 
