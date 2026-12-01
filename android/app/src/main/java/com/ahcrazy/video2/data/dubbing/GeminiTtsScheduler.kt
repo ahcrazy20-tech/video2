@@ -20,6 +20,8 @@ internal data class TtsLane(val key: Int, val model: GeminiDubModel) {
     val label: String get() = "${key + 1}·${model.id}"
 }
 
+internal val SPEECH_MODELS = setOf(GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE, GeminiDubModel.SPEAK_31)
+
 internal enum class LaneState { ACTIVE, COOLING, RETIRED }
 
 internal data class LaneStatus(val lane: TtsLane, val state: LaneState, val done: Int, val untilMs: Long, val busy: Boolean)
@@ -28,12 +30,12 @@ internal data class TtsProgress(val done: Int, val total: Int, val lanes: List<L
                                 val etaSeconds: Int?, val otherModelLines: Int)
 
 internal data class TtsSettings(
-    val models: List<GeminiDubModel> = listOf(GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE),
+    val models: List<GeminiDubModel> = listOf(GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE, GeminiDubModel.SPEAK_31),
     val maxLanes: Int = DEFAULT_MAX_LANES,
     /** true: any lane takes any line (fastest). false: a speaker's lines stay on one model (steadier voice). */
     val mixModels: Boolean = false,
 ) {
-    companion object { const val DEFAULT_MAX_LANES = 6; const val MAX_LANES = 10 }
+    companion object { const val DEFAULT_MAX_LANES = 15; const val MAX_LANES = 15 }
 }
 
 /**
@@ -42,7 +44,7 @@ internal data class TtsSettings(
  * of them gets a lane for that model; the others would only fight over the same limit.
  */
 internal fun buildTtsLanes(keyCount: Int, settings: TtsSettings, projectOf: (Int) -> String? = { null }): List<TtsLane> {
-    val models = settings.models.filter { it == GeminiDubModel.SPEAK || it == GeminiDubModel.SPEAK_LITE }.distinct()
+    val models = settings.models.filter { it in SPEECH_MODELS }.distinct()
     if (keyCount <= 0 || models.isEmpty()) return emptyList()
     val seen = mutableSetOf<String>()
     return (0 until keyCount).flatMap { k -> models.map { TtsLane(k, it) } }

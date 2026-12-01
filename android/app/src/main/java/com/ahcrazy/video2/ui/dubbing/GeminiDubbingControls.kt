@@ -318,15 +318,17 @@ private fun SpeedControls(ar: Boolean, state: GeminiPanelState, options: GeminiO
     Text(if (ar) "كل مفتاح مع كل موديل صوت بيشتغل في «مسار» لوحده وله حدّه المستقل. المسارات بتشتغل مع بعض وبتسحب من نفس قايمة السطور، فالسرعة بتزيد مع عدد المسارات."
         else "Each key with each speech model is its own lane with its own limit. Lanes run together and pull lines from one shared list, so speed grows with the number of lanes.",
         style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
-    GeminiToggle("speechFlash", "gemini-3.8-flash-tts", options.speechFlash, enabled && (options.speechLite)) { onOptions(options.copy(speechFlash = it)) }
-    GeminiToggle("speechLite", "gemini-3.8-flash-lite-tts", options.speechLite, enabled && options.speechFlash) { onOptions(options.copy(speechLite = it)) }
+    val speechOn = listOf(options.speechFlash, options.speechLite, options.speech31).count { it }
+    GeminiToggle("speechFlash", "gemini-3.8-flash-tts", options.speechFlash, enabled && (speechOn > 1 || !options.speechFlash)) { onOptions(options.copy(speechFlash = it)) }
+    GeminiToggle("speechLite", "gemini-3.8-flash-lite-tts", options.speechLite, enabled && (speechOn > 1 || !options.speechLite)) { onOptions(options.copy(speechLite = it)) }
+    GeminiToggle("speech31", "gemini-3.1-flash-tts-preview", options.speech31, enabled && (speechOn > 1 || !options.speech31)) { onOptions(options.copy(speech31 = it)) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(if (ar) "أقصى عدد مسارات: ${options.parallelLanes}" else "Max parallel lanes: ${options.parallelLanes}",
             Modifier.weight(1f).testTag("dubbing.gemini.lanes"), style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = { onOptions(options.copy(parallelLanes = (options.parallelLanes - 1).coerceAtLeast(1))) },
             enabled = enabled && options.parallelLanes > 1) { Text("−") }
-        OutlinedButton(onClick = { onOptions(options.copy(parallelLanes = (options.parallelLanes + 1).coerceAtMost(10))) },
-            enabled = enabled && options.parallelLanes < 10) { Text("+") }
+        OutlinedButton(onClick = { onOptions(options.copy(parallelLanes = (options.parallelLanes + 1).coerceAtMost(15))) },
+            enabled = enabled && options.parallelLanes < 15) { Text("+") }
     }
     GeminiToggle("mixModels", if (ar) "اخلط الموديلات للسرعة (أسرع، بس نبرة المتحدث ممكن تتغيّر شوية بين السطور)"
         else "Mix models for speed (faster, a speaker's tone may shift slightly between lines)", options.mixModels, enabled) {

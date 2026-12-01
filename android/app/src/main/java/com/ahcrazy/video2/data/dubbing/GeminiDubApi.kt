@@ -302,7 +302,7 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
             reason in setOf("SAFETY", "PROHIBITED_CONTENT", "RECITATION", "SPII")) throw DubFailure(DubIssue.GEMINI_BLOCKED, line)
         val parts = json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
         if (reason != "STOP" || parts == null) throw DubFailure(
-            if (model == GeminiDubModel.SPEAK || model == GeminiDubModel.SPEAK_LITE) DubIssue.SYNTHESIS else DubIssue.GEMINI_ANALYSIS, line)
+            if (model in SPEECH_MODELS) DubIssue.SYNTHESIS else DubIssue.GEMINI_ANALYSIS, line)
         return parts.geminiObjects().filterNot { it.optBoolean("thought") }
     }
 
