@@ -17,6 +17,7 @@ import com.ahcrazy.video2.core.dubbing.monoPcm16Header
 import com.ahcrazy.video2.core.media.retryAfterMillis
 import com.ahcrazy.video2.data.offline.SAMPLE_RATE
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -51,8 +52,8 @@ private const val MAX_TTS_JSON = (MAX_TAKE_BYTES + 2L) / 3 * 4 + 32 * 1024
 
 internal val geminiDubHttp by lazy {
     OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
-        .connectTimeout(12, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS)
-        .readTimeout(105, TimeUnit.SECONDS).callTimeout(150, TimeUnit.SECONDS).build()
+        .connectTimeout(20, TimeUnit.SECONDS).writeTimeout(90, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS).callTimeout(260, TimeUnit.SECONDS).build()
 }
 
 // Only this Google endpoint and key are used, including alternate models. No key in URLs or logs.
@@ -191,7 +192,22 @@ private fun structuredAudioConfig(schema: JSONObject, thinking: String, maxToken
 internal data class GeminiSpeakerResult(val words: List<GeminiSpeechWord>, val estimated: Boolean)
 
 internal class GeminiDubApi(private val config: GeminiDubConfig, private val http: Call.Factory = geminiDubHttp,
-                            private val router: GeminiDubRouter? = null) {
+                            private val router: GeminiDubRouter? = null,
+                            private val backoff: suspend (Long) -> Unit = { delay(it) }) {
+    /** Analysis only: a dropped or timed-out upload is retried a few times before giving up (never speech synthesis). */
+    private suspend fun <T> withNetworkRetry(block: suspend () -> T): T {
+        var attempt = 0
+        while (true) {
+            try { return block() }
+            catch (e: DubFailure) {
+                if (e.issue != DubIssue.GEMINI_NETWORK || attempt >= 2) throw e
+                currentCoroutineContext().ensureActive()
+                backoff(if (attempt == 0) 2_000L else 6_000L)
+                attempt++
+            }
+        }
+    }
+
     private suspend fun <T> routed(task: GeminiTask, request: suspend (GeminiDubModel) -> T): T =
         if (router == null) request(task.primary) else router.run(task, request)
 
@@ -218,7 +234,7 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
         if (model == GeminiDubModel.TRANSCRIBE) {
             val settings = JSONObject().put("audioTranscriptionConfig", JSONObject().put("mode", "VERBATIM")
                 .put("diarization", true).put("wordTimestamp", true))
-            val parts = generate(model, audioRequest(audio, settings), MAX_WORDS_BYTES)
+            val parts = withNetworkRetry { generate(model, audioRequest(audio, settings), MAX_WORDS_BYTES) }
             GeminiSpeakerResult(parseGeminiWords(parts, audio.durationFrames), estimated = false)
         } else {
             val settings = structuredAudioConfig(estimatedTurnsSchema, "low", 12_288)
@@ -230,7 +246,7 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
                 within this clip only. Split across pauses; don't include silence, music, sound effects or unclear overlaps.
                 If there is no clear speech, return no turns. Never give dialogue, identities, ages or genders. JSON only.
             """.trimIndent()
-            val parts = generate(model, audioRequest(audio, settings, prompt), MAX_NOTES_BYTES)
+            val parts = withNetworkRetry { generate(model, audioRequest(audio, settings, prompt), MAX_NOTES_BYTES) }
             GeminiSpeakerResult(parseEstimatedTurns(analysisJson(parts), audio.durationFrames), estimated = true)
         }
     }
@@ -239,7 +255,7 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
                       checkSource: () -> Unit = {}): GeminiNotes = routed(GeminiTask.SCENE) { model ->
             checkSource()
             val settings = structuredAudioConfig(notesSchema, "low", 8_192)
-            val parts = generate(model, audioRequest(audio, settings, scenePrompt(scene, attribution)), MAX_NOTES_BYTES)
+            val parts = withNetworkRetry { generate(model, audioRequest(audio, settings, scenePrompt(scene, attribution)), MAX_NOTES_BYTES) }
             parseGeminiNotes(analysisJson(parts), scene, attribution)
         }
 

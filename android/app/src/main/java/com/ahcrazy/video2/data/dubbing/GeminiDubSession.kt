@@ -76,7 +76,7 @@ internal class GeminiDubMedia private constructor(val file: File, private val si
 }
 
 internal enum class GeminiStep { EXTRACT_AUDIO, ASSIGN_SPEAKERS, DIRECT_SCENES }
-internal data class GeminiStage(val step: GeminiStep, val part: Int = 0, val total: Int = 0)
+internal data class GeminiStage(val step: GeminiStep, val part: Int = 0, val total: Int = 0, val skipped: Int = 0)
 
 /** In-memory, sheet-scoped audio memo. Same take for preview and export; no extra upload to play it again. */
 private class GeminiTakeCache {
@@ -154,6 +154,9 @@ internal suspend fun analyzeGeminiDub(cacheDir: File, source: DubSource, media: 
         } finally { pcm.delete() }
     }
 
+private val skippableToneIssues = setOf(DubIssue.GEMINI_NETWORK, DubIssue.GEMINI_SERVICE, DubIssue.GEMINI_LIMIT,
+    DubIssue.GEMINI_ANALYSIS, DubIssue.GEMINI_MODEL, DubIssue.GEMINI_BLOCKED, DubIssue.GEMINI_SIZE)
+
 internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubApi, checkSource: () -> Unit = {},
                                       stage: suspend (GeminiStage) -> Unit): GeminiDirection {
     val bytes = pcm.length()
@@ -179,13 +182,23 @@ internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubA
     val scenes = geminiScenes(plan, audioEnd)
     val votes = mutableMapOf<Int, MutableList<GeminiRegister>>()
     val cues = mutableMapOf<Int, GeminiPerformance>()
-    scenes.forEachIndexed { i, scene ->
+    var skipped = 0
+    var lastSkip: DubFailure? = null
+    for ((i, scene) in scenes.withIndex()) {
         ctx.ensureActive()
-        stage(GeminiStage(GeminiStep.DIRECT_SCENES, i + 1, scenes.size))
+        stage(GeminiStage(GeminiStep.DIRECT_SCENES, i + 1, scenes.size, skipped))
         val audio = slice(scene.start, scene.end)
-        val notes = api.notes(audio, scene.copy(start = audio.startFrame), attribution, checkSource)
+        // Tone analysis is optional polish: if one scene keeps failing, keep neutral delivery there and carry on.
+        val notes = try { api.notes(audio, scene.copy(start = audio.startFrame), attribution, checkSource) }
+        catch (e: DubFailure) {
+            if (e.issue !in skippableToneIssues) throw e
+            skipped++; lastSkip = e
+            continue
+        }
         notes.voices.forEach { (speaker, voice) -> votes.getOrPut(speaker) { mutableListOf() }.add(voice) }
         cues.putAll(notes.cues)
     }
+    // Nothing at all could be analysed (offline, bad key...): surface the real error instead of silently dubbing flat.
+    if (scenes.isNotEmpty() && skipped == scenes.size) throw lastSkip!!
     return directGeminiCast(attribution, votes, cues)
 }
