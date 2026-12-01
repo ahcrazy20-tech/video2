@@ -145,7 +145,8 @@ internal class SmartDownloads(
                             e.host ?: server.host, e.retryAfterMillis, e.retryAtMs)
                         blockedStep = pause to lookup
                         externalFailure = limited(lookup, pause)
-                        if (order.last() == server) return@withLock externalFailure
+                        // A limit on the primary operator stops its other region; only independent fallbacks are still tried.
+                        if (order.drop(order.indexOf(server) + 1).none { !SmartServers.isPrimary(it) }) return@withLock externalFailure
                         continue
                     }
                     externalFailure = SmartResult.Unavailable(resolver = e.problem, httpStatus = e.status,
