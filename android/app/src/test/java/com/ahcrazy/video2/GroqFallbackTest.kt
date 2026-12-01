@@ -277,7 +277,7 @@ class GroqFallbackTest {
         val lanes = listOf(com.ahcrazy.video2.data.dubbing.TtsLane(0, com.ahcrazy.video2.data.dubbing.GeminiDubModel.SPEAK),
             com.ahcrazy.video2.data.dubbing.TtsLane(0, com.ahcrazy.video2.data.dubbing.GeminiDubModel.SPEAK_LITE))
         val settings = com.ahcrazy.video2.data.dubbing.TtsSettings(mixModels = true)
-        val scheduler = com.ahcrazy.video2.data.dubbing.TtsScheduler(lanes, settings, paceMs = 0, pause = {})
+        val scheduler = com.ahcrazy.video2.data.dubbing.TtsScheduler(lanes, settings, paceMs = 40) // a real pause lets the second lane start while the first waits
         val outcome = first.prefetchSpeech(api, options, scheduler) {}!!
         assertEquals(setOf(2, 3), outcome.done)
         assertEquals(2, requests.size)

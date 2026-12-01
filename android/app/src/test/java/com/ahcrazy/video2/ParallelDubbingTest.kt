@@ -17,6 +17,7 @@ import com.ahcrazy.video2.data.dubbing.TtsScheduler
 import com.ahcrazy.video2.data.dubbing.TtsSettings
 import com.ahcrazy.video2.data.dubbing.buildTtsLanes
 import com.ahcrazy.video2.data.dubbing.sharedProjectGroups
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.*
@@ -41,41 +42,43 @@ class ParallelDubbingTest {
 
     private val ok = ByteArray(60)
 
+    /** Real (short) time: lanes only overlap when requests really wait, which a shared fake clock can't show. */
+    private fun realScheduler(lanes: List<TtsLane>, pace: Long = 40) =
+        TtsScheduler(lanes, TtsSettings(mixModels = true), paceMs = pace)
+
     @Test fun moreLanesFinishTheSameLinesInLessTime() = runBlocking<Unit> {
         suspend fun elapsed(lanes: List<TtsLane>): Long {
-            val clock = Clock()
-            val done = mutableListOf<Int>()
-            val outcome = scheduler(clock, lanes).run(jobs(12), { _, _ -> ok }, { j, _ -> done += j.number })
+            val start = System.nanoTime()
+            val done = java.util.Collections.synchronizedList(mutableListOf<Int>())
+            val outcome = realScheduler(lanes).run(jobs(12), { _, _ -> delay(5); ok }, { j, _ -> done += j.number })
             assertEquals((1..12).toSet(), outcome.done)
             assertEquals(12, done.size)
-            return clock.now
+            return (System.nanoTime() - start) / 1_000_000
         }
         val one = elapsed(listOf(TtsLane(0, flash)))
         val four = elapsed(listOf(TtsLane(0, flash), TtsLane(0, lite), TtsLane(1, flash), TtsLane(1, lite)))
-        assertTrue("1 lane $one ms vs 4 lanes $four ms", four * 3 <= one)
+        assertTrue("1 lane $one ms vs 4 lanes $four ms", four * 2 <= one)
     }
 
     @Test fun eachLaneKeepsItsOwnPace() = runBlocking<Unit> {
-        val clock = Clock()
         val starts = mutableMapOf<TtsLane, MutableList<Long>>()
         val lanes = listOf(TtsLane(0, flash), TtsLane(1, flash))
-        scheduler(clock, lanes).run(jobs(8), { _, lane -> starts.getOrPut(lane) { mutableListOf() } += clock.now; ok }, { _, _ -> })
-        starts.values.forEach { times -> times.zipWithNext().forEach { (a, b) -> assertTrue("gap ${b - a}", b - a >= 1_000) } }
+        realScheduler(lanes).run(jobs(8), { _, lane -> starts.getOrPut(lane) { mutableListOf() } += System.nanoTime() / 1_000_000; ok }, { _, _ -> })
+        starts.values.forEach { times -> times.zipWithNext().forEach { (a, b) -> assertTrue("gap ${b - a}", b - a >= 35) } }
         assertEquals(2, starts.size)
     }
 
     @Test fun aPerMinuteLimitCoolsOnlyThatLaneAndTheLineIsRetried() = runBlocking<Unit> {
-        val clock = Clock()
         val a = TtsLane(0, flash); val b = TtsLane(1, flash)
         var first = true
         val used = mutableListOf<TtsLane>()
         val progress = mutableListOf<TtsProgress>()
-        val outcome = scheduler(clock, listOf(a, b)).run(jobs(6), { _, lane ->
-            if (lane == a && first) { first = false; throw limit(flash, GeminiQuotaKind.SHORT, 20_000) }
+        val outcome = realScheduler(listOf(a, b)).run(jobs(6), { _, lane ->
+            if (lane == a && first) { first = false; throw limit(flash, GeminiQuotaKind.SHORT, 400) }
             used += lane; ok
         }, { _, _ -> }, { progress += it })
         assertEquals((1..6).toSet(), outcome.done)
-        assertTrue(used.count { it == b } >= 4) // the other lane never stopped
+        assertTrue("other lane carried on: $used", used.count { it == b } >= 4)
         assertTrue(progress.any { p -> p.lanes.any { it.lane == a && it.state == LaneState.COOLING } })
         assertTrue(outcome.failed.isEmpty())
     }
