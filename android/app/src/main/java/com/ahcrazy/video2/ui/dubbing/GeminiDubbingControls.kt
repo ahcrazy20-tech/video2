@@ -37,7 +37,9 @@ import com.ahcrazy.video2.core.dubbing.GeminiRegister
 import com.ahcrazy.video2.core.dubbing.geminiPresets
 import com.ahcrazy.video2.data.dubbing.GeminiDubModel
 import com.ahcrazy.video2.data.dubbing.GeminiRoutingEvent
+import com.ahcrazy.video2.data.dubbing.GeminiAttempt
 import com.ahcrazy.video2.data.dubbing.GeminiStage
+import com.ahcrazy.video2.data.dubbing.describe
 import com.ahcrazy.video2.data.dubbing.GeminiStep
 import com.ahcrazy.video2.data.dubbing.GeminiTask
 import com.ahcrazy.video2.ui.theme.V2
@@ -51,7 +53,8 @@ internal data class GeminiPanelState(val configured: Boolean = false, val inputE
                                     val usingGroq: Boolean = false, val groqWaitSeconds: Int = 0,
                                     val resumed: Int = 0, val analysisRestored: Boolean = false,
                                     val keyCount: Int = 0, val groqReady: Boolean = false,
-                                    val savedSteps: Int = 0, val overloaded: GeminiRoutingEvent.Overloaded? = null)
+                                    val savedSteps: Int = 0, val overloaded: GeminiRoutingEvent.Overloaded? = null,
+                                    val attempts: List<GeminiAttempt> = emptyList(), val canRetryNow: Boolean = false)
 
 /** Which key and model the current request really uses (index is 0-based). */
 internal data class GeminiRouteInfo(val task: GeminiTask, val model: GeminiDubModel, val keyIndex: Int, val keyCount: Int)
@@ -60,7 +63,7 @@ internal data class GeminiRouteInfo(val task: GeminiTask, val model: GeminiDubMo
 internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: DubPlan?, loading: Boolean, busy: Boolean,
                                     options: GeminiOptions, onOptions: (GeminiOptions) -> Unit,
                                     onDirection: (GeminiDirection) -> Unit, onSettings: (() -> Unit)?,
-                                    onResume: () -> Unit = {}, onRetrySkipped: () -> Unit = {}) {
+                                    onResume: () -> Unit = {}, onRetrySkipped: () -> Unit = {}, onRetryNow: () -> Unit = {}) {
     var review by remember { mutableStateOf(false) }
     Text(if (ar) "كادر بيختار صوت ثابت لكل متحدث وبيحاكي طريقة كلامه وضحكه أو تنهيدته لما تكون واضحة. دي أصوات جاهزة، مش استنساخ."
         else "Kadr casts a consistent stock voice per speaker and follows audible delivery and reactions. It doesn't clone voices.",
@@ -118,6 +121,15 @@ internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: D
                 style = MaterialTheme.typography.bodySmall, color = V2.Mint)
             Button(onClick = onResume, enabled = enabled, modifier = Modifier.fillMaxWidth().testTag("dubbing.gemini.resume")) {
                 Text(if (ar) "استكمل التحليل من حيث وقف" else "Resume analysis")
+            }
+        }
+        if (state.canRetryNow && !busy) OutlinedButton(onClick = onRetryNow, enabled = enabled, modifier = Modifier.fillMaxWidth().testTag("dubbing.gemini.retryNow")) {
+            Text(if (ar) "جرّب دلوقتي" else "Retry now")
+        }
+        if (state.attempts.isNotEmpty()) {
+            Text(if (ar) "سجل المحاولات" else "Attempts log", style = MaterialTheme.typography.labelMedium, color = V2.TextDim)
+            state.attempts.takeLast(6).forEach {
+                Text("• " + it.describe(ar), style = MaterialTheme.typography.bodySmall, color = V2.TextDim, modifier = Modifier.testTag("dubbing.gemini.attempt"))
             }
         }
         if (options.allowModelFallback) Text(if (ar) "Flash-Lite للتحليل وFlash-Lite TTS للصوت. لو Transcribe وقف، تحديد المتحدثين يبقى تقديري. البدائل مدرجة في Free Tier، لكن الاستخدام على نفس مشروع مفتاحك وحصته وفوترته."

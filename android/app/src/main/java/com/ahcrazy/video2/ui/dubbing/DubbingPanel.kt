@@ -80,7 +80,7 @@ internal fun DubbingPanel(
     onGeminiPreview: (GeminiOptions) -> Unit = {}, onGeminiSave: (GeminiOptions) -> Unit = {},
     onGeminiDirection: (GeminiDirection) -> Unit = {}, onGeminiFallbackChange: () -> Unit = {},
     initialProvider: DubProvider = DubProvider.ANDROID,
-    onGeminiResume: (GeminiOptions) -> Unit = {}, onGeminiRetrySkipped: (GeminiOptions) -> Unit = {},
+    onGeminiResume: (GeminiOptions) -> Unit = {}, onGeminiRetrySkipped: (GeminiOptions) -> Unit = {}, onGeminiRetryNow: (GeminiOptions) -> Unit = {},
 ) {
     var provider by remember { mutableStateOf(initialProvider) }
     val azure = provider == DubProvider.AZURE
@@ -156,7 +156,8 @@ internal fun DubbingPanel(
                     geminiOptions = it
                     onChoiceChanged()
                 }, onDirection = onGeminiDirection, onSettings = onGeminiSettings,
-                onResume = { onGeminiResume(geminiOptions) }, onRetrySkipped = { onGeminiRetrySkipped(geminiOptions) })
+                onResume = { onGeminiResume(geminiOptions) }, onRetrySkipped = { onGeminiRetrySkipped(geminiOptions) },
+                onRetryNow = { onGeminiRetryNow(geminiOptions) })
         } else if (azure) {
             Text(if (ar) "أصوات Microsoft Azure Speech مولّدة بنطق أقرب للطبيعي. مش استنساخ لصوت صاحب الفيديو." else
                 "Microsoft Azure Speech generates more natural-sounding speech. It doesn't clone the original speaker.",
