@@ -319,17 +319,25 @@ private fun SpeedControls(ar: Boolean, state: GeminiPanelState, options: GeminiO
     Text(if (ar) "كل مفتاح مع كل موديل صوت بيشتغل في «مسار» لوحده وله حدّه المستقل. المسارات بتشتغل مع بعض وبتسحب من نفس قايمة السطور، فالسرعة بتزيد مع عدد المسارات."
         else "Each key with each speech model is its own lane with its own limit. Lanes run together and pull lines from one shared list, so speed grows with the number of lanes.",
         style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
-    val speechOn = listOf(options.speechFlash, options.speechLite, options.speech31).count { it }
+    val speechOn = listOf(options.speechFlash, options.speechLite, options.speech31, options.speech25).count { it }
     GeminiToggle("speechFlash", "gemini-3.8-flash-tts", options.speechFlash, enabled && (speechOn > 1 || !options.speechFlash)) { onOptions(options.copy(speechFlash = it)) }
     GeminiToggle("speechLite", "gemini-3.8-flash-lite-tts", options.speechLite, enabled && (speechOn > 1 || !options.speechLite)) { onOptions(options.copy(speechLite = it)) }
+    GeminiToggle("speech25", "gemini-2.5-flash-preview-tts", options.speech25, enabled && (speechOn > 1 || !options.speech25)) { onOptions(options.copy(speech25 = it)) }
     GeminiToggle("speech31", "gemini-3.1-flash-tts-preview", options.speech31, enabled && (speechOn > 1 || !options.speech31)) { onOptions(options.copy(speech31 = it)) }
+    // Measured on real free-tier keys: every speech model allows 10 requests a day per key (one request = one line)
+    // and only 3 a minute. So a day's capacity is about keys x models x 10 lines; the rest resumes after the reset.
+    val keyCount = maxOf(state.keyCount, state.keys.size, 1)
+    val capacity = keyCount * speechOn * 10
+    Text(if (ar) "الحد المجاني من جوجل: 10 سطور في اليوم لكل موديل صوت لكل مفتاح (و3 في الدقيقة). سعتك النهاردة تقريباً $capacity سطر، والباقي بيكمّل بعد التجديد (الساعة 10 صباحاً بتوقيت مصر) أو على Groq."
+        else "Google's free tier allows 10 lines a day per speech model per key (3 a minute). Today's capacity is about $capacity lines; the rest resumes after the reset or on Groq.",
+        style = MaterialTheme.typography.bodySmall, color = V2.Gold, modifier = Modifier.testTag("dubbing.gemini.capacity"))
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(if (ar) "أقصى عدد مسارات: ${options.parallelLanes}" else "Max parallel lanes: ${options.parallelLanes}",
             Modifier.weight(1f).testTag("dubbing.gemini.lanes"), style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = { onOptions(options.copy(parallelLanes = (options.parallelLanes - 1).coerceAtLeast(1))) },
             enabled = enabled && options.parallelLanes > 1) { Text("−") }
-        OutlinedButton(onClick = { onOptions(options.copy(parallelLanes = (options.parallelLanes + 1).coerceAtMost(15))) },
-            enabled = enabled && options.parallelLanes < 15) { Text("+") }
+        OutlinedButton(onClick = { onOptions(options.copy(parallelLanes = (options.parallelLanes + 1).coerceAtMost(20))) },
+            enabled = enabled && options.parallelLanes < 20) { Text("+") }
     }
     GeminiToggle("mixModels", if (ar) "اخلط الموديلات للسرعة (أسرع، بس نبرة المتحدث ممكن تتغيّر شوية بين السطور)"
         else "Mix models for speed (faster, a speaker's tone may shift slightly between lines)", options.mixModels, enabled) {

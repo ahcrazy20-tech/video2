@@ -101,8 +101,8 @@ internal fun DubbingPanel(
     val speedPrefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("gemini-speed", android.content.Context.MODE_PRIVATE)
     var geminiOptions by remember(source, provider) { mutableStateOf(GeminiOptions(false, false,
         egyptianArabic = preferred.language == "ar" && preferred.country in setOf("", "EG"),
-        parallelLanes = speedPrefs.getInt("lanes15", 15).coerceIn(1, 15), speechFlash = speedPrefs.getBoolean("flash", true),
-        speechLite = speedPrefs.getBoolean("lite", true), speech31 = speedPrefs.getBoolean("s31", true), mixModels = speedPrefs.getBoolean("mix", false))) }
+        parallelLanes = speedPrefs.getInt("lanes20", 20).coerceIn(1, 20), speechFlash = speedPrefs.getBoolean("flash", true),
+        speechLite = speedPrefs.getBoolean("lite", true), speech31 = speedPrefs.getBoolean("s31", true), speech25 = speedPrefs.getBoolean("s25", true), mixModels = speedPrefs.getBoolean("mix", false))) }
     var picker by remember { mutableStateOf<Picker?>(null) }
     val language = languageOverride ?: preferred.language
     val defaultDialect = remember(catalog, language, preferred) {
@@ -157,8 +157,8 @@ internal fun DubbingPanel(
                 onOptions = {
                     if (geminiOptions.allowModelFallback != it.allowModelFallback) onGeminiFallbackChange()
                     geminiOptions = it
-                    speedPrefs.edit().putInt("lanes15", it.parallelLanes).putBoolean("flash", it.speechFlash)
-                        .putBoolean("lite", it.speechLite).putBoolean("s31", it.speech31).putBoolean("mix", it.mixModels).apply()
+                    speedPrefs.edit().putInt("lanes20", it.parallelLanes).putBoolean("flash", it.speechFlash)
+                        .putBoolean("lite", it.speechLite).putBoolean("s31", it.speech31).putBoolean("s25", it.speech25).putBoolean("mix", it.mixModels).apply()
                     onChoiceChanged()
                 }, onDirection = onGeminiDirection, onSettings = onGeminiSettings,
                 onResume = { onGeminiResume(geminiOptions) }, onRetrySkipped = { onGeminiRetrySkipped(geminiOptions) },

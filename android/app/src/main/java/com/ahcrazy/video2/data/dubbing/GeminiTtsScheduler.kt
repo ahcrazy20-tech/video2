@@ -21,7 +21,7 @@ internal data class TtsLane(val key: Int, val model: GeminiDubModel) {
     val label: String get() = "${key + 1}·${model.id}"
 }
 
-internal val SPEECH_MODELS = setOf(GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE, GeminiDubModel.SPEAK_31)
+internal val SPEECH_MODELS = setOf(GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE, GeminiDubModel.SPEAK_31, GeminiDubModel.SPEAK_25)
 
 internal enum class LaneState { ACTIVE, COOLING, RETIRED }
 
@@ -37,12 +37,12 @@ internal data class TtsProgress(val done: Int, val total: Int, val lanes: List<L
                                 val etaSeconds: Int?, val otherModelLines: Int)
 
 internal data class TtsSettings(
-    val models: List<GeminiDubModel> = listOf(GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE, GeminiDubModel.SPEAK_31),
+    val models: List<GeminiDubModel> = listOf(GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE, GeminiDubModel.SPEAK_31, GeminiDubModel.SPEAK_25),
     val maxLanes: Int = DEFAULT_MAX_LANES,
     /** true: any lane takes any line (fastest). false: a speaker's lines stay on one model (steadier voice). */
     val mixModels: Boolean = false,
 ) {
-    companion object { const val DEFAULT_MAX_LANES = 15; const val MAX_LANES = 15 }
+    companion object { const val DEFAULT_MAX_LANES = 20; const val MAX_LANES = 20 }
 }
 
 /**

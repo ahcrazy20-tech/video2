@@ -209,7 +209,7 @@ class ParallelDubbingTest {
         val lanes = buildTtsLanes(4, TtsSettings(models = listOf(flash, lite), maxLanes = 10), project)
         assertEquals(listOf(TtsLane(0, flash), TtsLane(0, lite), TtsLane(2, flash), TtsLane(2, lite)), lanes)
         assertEquals(8, buildTtsLanes(4, TtsSettings(models = listOf(flash, lite), maxLanes = 10)).size)
-        assertEquals(12, buildTtsLanes(4, TtsSettings(maxLanes = 15)).size)
+        assertEquals(16, buildTtsLanes(4, TtsSettings(maxLanes = 20)).size)
         assertEquals(3, buildTtsLanes(4, TtsSettings(maxLanes = 3)).size)
         assertEquals(listOf(TtsLane(0, lite)), buildTtsLanes(1, TtsSettings(models = listOf(lite))))
     }

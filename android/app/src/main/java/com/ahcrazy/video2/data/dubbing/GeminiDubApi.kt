@@ -132,11 +132,15 @@ private fun audioRequest(audio: GeminiAudioSlice, config: JSONObject, prompt: St
     }
 }
 
-private fun takeRequest(take: GeminiTake): RequestBody {
-    val part = JSONObject().put("text", take.text)
-    if (take.style.isNotEmpty()) part.put("speech_metadata", JSONObject().put("style", take.style))
-    val speech = JSONObject().put("voiceConfig", JSONObject().put("voice", take.voice))
-    take.language?.let { speech.put("languageCode", it) }
+private fun takeRequest(take: GeminiTake, model: GeminiDubModel = GeminiDubModel.SPEAK): RequestBody {
+    // The 2.5 preview TTS model takes the older request shape (prebuilt voice, no language/style fields) and refuses
+    // bare text ("tried to generate text"), so its text is introduced with "Say:".
+    val legacy = model == GeminiDubModel.SPEAK_25
+    val part = JSONObject().put("text", if (legacy) "Say: ${take.text}" else take.text)
+    if (!legacy && take.style.isNotEmpty()) part.put("speech_metadata", JSONObject().put("style", take.style))
+    val speech = if (legacy) JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", take.voice)))
+        else JSONObject().put("voiceConfig", JSONObject().put("voice", take.voice))
+    if (!legacy) take.language?.let { speech.put("languageCode", it) }
     val config = JSONObject().put("responseModalities", JSONArray(listOf("AUDIO"))).put("speechConfig", speech)
     val body = JSONObject().put("contents", userContents(jsonParts(part))).put("generationConfig", config).toString()
     return object : RequestBody() {
@@ -281,14 +285,19 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
 
     private suspend fun speech(take: GeminiTake, line: Int?, model: GeminiDubModel, cfg: GeminiDubConfig, checkSource: () -> Unit): ByteArray {
         checkSource()
-        val parts = generate(model, takeRequest(take), MAX_TTS_JSON, line, cfg)
+        val parts = generate(model, takeRequest(take, model), MAX_TTS_JSON, line, cfg)
         val audio = parts.mapNotNull { it.optJSONObject("inlineData") }.singleOrNull()
             ?: throw DubFailure(DubIssue.AUDIO_FORMAT, line)
-        val mime = audio.optString("mimeType").substringBefore(';').lowercase()
-        if (mime != "audio/wav" && mime != "audio/x-wav") throw DubFailure(DubIssue.AUDIO_FORMAT, line)
+        val fullMime = audio.optString("mimeType").lowercase()
+        val mime = fullMime.substringBefore(';')
+        val raw = mime == "audio/l16"
+        if (mime != "audio/wav" && mime != "audio/x-wav" && !(raw && model == GeminiDubModel.SPEAK_25)) throw DubFailure(DubIssue.AUDIO_FORMAT, line)
         val data = audio.opt("data") as? String ?: throw DubFailure(DubIssue.AUDIO_FORMAT, line)
-        val wav = try { Base64.getDecoder().decode(data) }
+        val decoded = try { Base64.getDecoder().decode(data) }
         catch (_: IllegalArgumentException) { throw DubFailure(DubIssue.AUDIO_FORMAT, line) }
+        // Raw 16-bit mono PCM from the 2.5 model is wrapped in a WAV header at the rate it names (24 kHz when unsaid).
+        val rate = Regex("rate=([0-9]{4,6})").find(fullMime)?.groupValues?.get(1)?.toIntOrNull() ?: DUB_SAMPLE_RATE
+        val wav = if (raw) pcm16Wav(decoded, rate) else decoded
         if (wav.size !in 46..MAX_TAKE_BYTES) throw DubFailure(DubIssue.AUDIO_FORMAT, line)
         return wav
     }
@@ -424,4 +433,15 @@ internal fun parseGeminiNotes(json: JSONObject, scene: GeminiScene, attribution:
     }.toMap()
     if (cues.isEmpty()) throw DubFailure(DubIssue.GEMINI_ANALYSIS)
     return GeminiNotes(voices, cues)
+}
+
+/** Little-endian 16-bit mono PCM with a canonical 44-byte WAV header. */
+internal fun pcm16Wav(pcm: ByteArray, rate: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream(pcm.size + 44)
+    fun int(v: Int) = out.write(byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte()))
+    fun short(v: Int) = out.write(byteArrayOf(v.toByte(), (v shr 8).toByte()))
+    out.write("RIFF".toByteArray()); int(36 + pcm.size); out.write("WAVEfmt ".toByteArray())
+    int(16); short(1); short(1); int(rate); int(rate * 2); short(2); short(16)
+    out.write("data".toByteArray()); int(pcm.size); out.write(pcm)
+    return out.toByteArray()
 }
