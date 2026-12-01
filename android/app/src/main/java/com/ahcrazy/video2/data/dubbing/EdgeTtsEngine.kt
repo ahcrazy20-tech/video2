@@ -316,11 +316,12 @@ internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, p
             attempt("Groq", first, line, direction, output)?.let { return it }
             skipFirstUntil = now() + SKIP_MS
         }
-        if (device == null || now() >= skipLastUntil) {
+        val phone = device
+        if (phone == null || now() >= skipLastUntil) {
             attempt("Edge", last, line, direction, output)?.let { return it }
-            if (device != null) skipLastUntil = now() + SKIP_MS
+            if (phone != null) skipLastUntil = now() + SKIP_MS
         }
-        if (device != null) attempt("Phone", device, line, direction, output)?.let { return it }
+        if (phone != null) attempt("Phone", phone, line, direction, output)?.let { return it }
         throw EngineChainFailure(notes.entries.joinToString("; ") { "${it.key}: ${it.value}" }.ifBlank { "no engine" })
     }
 
