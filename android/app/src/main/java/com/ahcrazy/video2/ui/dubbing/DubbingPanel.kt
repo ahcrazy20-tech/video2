@@ -32,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,6 +54,7 @@ import com.ahcrazy.video2.core.dubbing.azureDubVoices
 import com.ahcrazy.video2.data.dubbing.DubSource
 import com.ahcrazy.video2.data.dubbing.GeminiTask
 import com.ahcrazy.video2.ui.theme.V2
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 internal enum class DubPreview { IDLE, PREPARING, PLAYING }
@@ -211,11 +213,31 @@ internal fun DubbingPanel(
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
             state.gemini.waiting?.let { wait ->
-                Text(if (ar) "${wait.task.label(true)} · بنستنى ${wait.seconds} ث عشان حدّ الاستخدام · \u2066${wait.model.id}\u2069"
-                    else "${wait.task.label(false)} · waiting ${wait.seconds}s for the rate limit · ${wait.model.id}",
+                val left = countdownSeconds(wait.untilMs, wait.seconds)
+                val key = if (wait.keyCount > 1) (if (ar) " · مفتاح ${wait.keyIndex + 1} من ${wait.keyCount}" else " · key ${wait.keyIndex + 1} of ${wait.keyCount}") else ""
+                Text(if (ar) "${wait.task.label(true)} · بنستنى $left ث عشان حدّ الاستخدام وبعدين نكمّل من نفس السطر$key · \u2066${wait.model.id}\u2069"
+                    else "${wait.task.label(false)} · waiting ${left}s for the rate limit, then resuming the same cue$key · ${wait.model.id}",
                     style = MaterialTheme.typography.bodySmall, color = V2.Gold,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("dubbing.gemini.waiting"))
             }
+            state.gemini.keyNote?.let { note ->
+                Text(if (ar) "مفتاح ${note.from + 1} وصل للحد. كمّلنا بمفتاح ${note.to + 1} من ${note.keyCount}."
+                    else "Key ${note.from + 1} reached its limit. Continuing with key ${note.to + 1} of ${note.keyCount}.",
+                    style = MaterialTheme.typography.bodySmall, color = V2.Gold,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("dubbing.gemini.keySwitch"))
+            }
+            if (state.gemini.usingGroq) {
+                Text(if (ar) "كل مفاتيح Gemini خلصت حصتها. بنكمّل باقي الملف بـ Groq (مجاني). السطور اللي اتولّدت قبل كده اتحفظت."
+                    else "Every Gemini key is out of quota. Finishing the rest with Groq (free). Lines already generated are kept.",
+                    style = MaterialTheme.typography.bodySmall, color = V2.Gold,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("dubbing.gemini.groq"))
+                if (state.gemini.groqWaitSeconds > 0) Text(if (ar) "Groq · بنستنى ${state.gemini.groqWaitSeconds} ث وبعدين نكمّل"
+                    else "Groq · waiting ${state.gemini.groqWaitSeconds}s, then resuming", style = MaterialTheme.typography.bodySmall, color = V2.Gold)
+            }
+            if (state.gemini.analysisRestored) Text(if (ar) "استرجعنا تحليل المتحدثين المحفوظ من قبل، من غير ما نصرف حصة." else "Restored the saved speaker analysis without spending quota.",
+                style = MaterialTheme.typography.bodySmall, color = V2.Mint)
+            if (state.gemini.resumed > 0) Text(if (ar) "كمّلنا من حيث وقفنا: ${state.gemini.resumed} سطر كان اتولّد قبل كده." else "Resumed: ${state.gemini.resumed} cues were already generated earlier.",
+                style = MaterialTheme.typography.bodySmall, color = V2.Mint, modifier = Modifier.testTag("dubbing.gemini.resumed"))
         }
         val geminiStage = state.gemini.stage.takeIf { gemini }
         geminiStage?.let {
@@ -231,7 +253,13 @@ internal fun DubbingPanel(
                 LinearProgressIndicator(progress = { p.done.toFloat() / p.total.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
                 val generating = if (ar) "جارٍ التوليد: ${p.done} / ${p.total}" else "Generating: ${p.done} / ${p.total}"
                 val model = state.gemini.alternates[GeminiTask.SPEECH] ?: GeminiTask.SPEECH.primary
-                Text(if (gemini) "$generating · ${isolate(model.id)}" else generating, style = MaterialTheme.typography.bodySmall)
+                val route = state.gemini.route?.takeIf { it.task == GeminiTask.SPEECH }
+                val engine = when {
+                    state.gemini.usingGroq -> "Groq Orpheus"
+                    route != null && route.keyCount > 1 -> (if (ar) "مفتاح ${route.keyIndex + 1}/${route.keyCount} · " else "key ${route.keyIndex + 1}/${route.keyCount} · ") + isolate(route.model.id)
+                    else -> isolate((route?.model ?: model).id)
+                }
+                Text(if (gemini) "$generating · $engine" else generating, style = MaterialTheme.typography.bodySmall)
             }
             OutlinedButton(onClick = onCancelSave, modifier = Modifier.fillMaxWidth().testTag("dubbing.cancel")) {
                 Text(if (ar) "إيقاف التوليد" else "Cancel generation")
@@ -362,6 +390,19 @@ private fun DubChoiceDialog(ar: Boolean, title: String, type: String, choices: L
             }
         }
     })
+}
+
+@Composable
+private fun countdownSeconds(untilMs: Long, initial: Int): Int {
+    if (untilMs <= 0) return initial
+    val left by produceState(initial, untilMs) {
+        while (true) {
+            value = ((untilMs - System.currentTimeMillis() + 999) / 1000).toInt().coerceAtLeast(0)
+            if (value == 0) break
+            delay(250)
+        }
+    }
+    return left
 }
 
 private fun isolate(value: String) = "\u2066$value\u2069"

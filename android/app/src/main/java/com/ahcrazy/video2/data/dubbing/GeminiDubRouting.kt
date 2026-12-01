@@ -74,24 +74,76 @@ internal fun geminiQuota(details: JSONArray?, headerWaitMs: Long?): GeminiQuota 
 }
 
 internal sealed interface GeminiRoutingEvent {
-    data class Waiting(val task: GeminiTask, val model: GeminiDubModel, val seconds: Int) : GeminiRoutingEvent
+    /** [untilMs] is wall-clock time when the wait ends, so the UI can show a live countdown. */
+    data class Waiting(val task: GeminiTask, val model: GeminiDubModel, val seconds: Int,
+                       val keyIndex: Int = 0, val keyCount: Int = 1, val untilMs: Long = 0L) : GeminiRoutingEvent
     data class Switched(val task: GeminiTask, val alternate: GeminiDubModel) : GeminiRoutingEvent
+    /** This key reached its limit; the next one continues from the same request. */
+    data class KeySwitched(val task: GeminiTask, val from: Int, val to: Int, val keyCount: Int) : GeminiRoutingEvent
 }
 
-/** One router per open dubbing sheet; renders are serial. No key, provider, or billing changes. */
+private const val MAX_RATE_RETRIES = 4
+private const val UNKNOWN_LIMIT_PARK_MS = 10 * 60_000L
+private const val BAD_KEY_PARK_MS = 60 * 60_000L
+
+/**
+ * One router per open dubbing sheet; renders are serial.
+ * - Spaces requests by [basePaceMs] (about 12-13 per minute at 4.5 s) per key and model.
+ * - A per-minute 429 waits (60 s unless Google says otherwise, growing up to 2 min) and retries the same request.
+ * - A daily/zero/project limit never waits: the key is parked until its reset and the next key takes over.
+ * - Only when no key is left does the original limit failure reach the caller (who may fall back to Groq).
+ */
 internal class GeminiDubRouter(
     private val allowAlternate: Boolean,
     private val update: suspend (GeminiRoutingEvent?) -> Unit = {},
     private val pause: suspend (Long) -> Unit = { delay(it) },
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val pool: GeminiKeyPool = GeminiKeyPool(listOf("gemini")),
+    private val basePaceMs: Long = 0L,
+    private val wallClock: () -> Long = System::currentTimeMillis,
+    private val route: suspend (GeminiTask, GeminiDubModel, Int, Int) -> Unit = { _, _, _, _ -> },
 ) {
-    private val selected = mutableMapOf<GeminiTask, GeminiDubModel>()
-    private val spacing = mutableMapOf<GeminiDubModel, Long>()
-    private val lastRequest = mutableMapOf<GeminiDubModel, Long>()
+    private val selected = mutableMapOf<Pair<Int, GeminiTask>, GeminiDubModel>()
+    private val spacing = mutableMapOf<Pair<Int, GeminiDubModel>, Long>()
+    private val lastRequest = mutableMapOf<Pair<Int, GeminiDubModel>, Long>()
+    private val preferred = mutableMapOf<GeminiTask, Int>()
+    private val reported = mutableMapOf<GeminiTask, Pair<Int, GeminiDubModel>>()
 
-    suspend fun <T> run(task: GeminiTask, request: suspend (GeminiDubModel) -> T): T {
-        val model = selected[task] ?: task.primary
-        try { return attempt(task, model, request) }
+    suspend fun <T> run(task: GeminiTask, request: suspend (GeminiDubModel) -> T): T = runKeyed(task) { model, _ -> request(model) }
+
+    suspend fun <T> runKeyed(task: GeminiTask, request: suspend (GeminiDubModel, Int) -> T): T {
+        var lastFailure: GeminiHttpFailure? = null
+        var key = pool.pick(task, preferred[task] ?: 0)
+        while (true) {
+            if (key == null) throw lastFailure ?: allParked(task)
+            preferred[task] = key
+            try { return withKey(task, key, request) }
+            catch (e: GeminiHttpFailure) {
+                val badKey = e.issue == DubIssue.GEMINI_KEY_REJECTED || e.issue == DubIssue.GEMINI_AUTH
+                val limited = e.issue == DubIssue.GEMINI_LIMIT && e.status == 429
+                if (!limited && !(badKey && pool.hasOther(key, task))) throw e
+                lastFailure = e
+                val now = wallClock()
+                val untilMs = when {
+                    badKey -> now + BAD_KEY_PARK_MS
+                    e.quota?.kind in setOf(GeminiQuotaKind.DAILY, GeminiQuotaKind.ZERO, GeminiQuotaKind.PROJECT) -> nextGeminiDailyReset(now)
+                    else -> now + maxOf(UNKNOWN_LIMIT_PARK_MS, e.quota?.waitMs ?: 0L)
+                }
+                pool.park(key, task, untilMs)
+                val next = pool.pick(task, key + 1) ?: throw e
+                currentCoroutineContext().ensureActive()
+                update(GeminiRoutingEvent.KeySwitched(task, key, next, pool.size))
+                key = next
+            }
+        }
+    }
+
+    private fun allParked(task: GeminiTask) = GeminiHttpFailure(DubIssue.GEMINI_LIMIT, null, task.primary, 429,
+        GeminiQuota(GeminiQuotaKind.DAILY, false, pool.soonestRetryMs(task), null))
+
+    private suspend fun <T> withKey(task: GeminiTask, key: Int, request: suspend (GeminiDubModel, Int) -> T): T {
+        val model = selected[key to task] ?: task.primary
+        try { return attempt(task, model, key, request) }
         catch (e: GeminiHttpFailure) {
             // Don't mask billing, blocked content, authentication, invalid output or an ambiguous network failure.
             val eligible = when (e.issue) {
@@ -105,37 +157,52 @@ internal class GeminiDubRouter(
         currentCoroutineContext().ensureActive()
         update(GeminiRoutingEvent.Switched(task, task.alternate))
         // Pin a working alternate for this stage so the next cue/part doesn't re-hit an exhausted model.
-        return attempt(task, task.alternate, request).also { selected[task] = task.alternate }
+        return attempt(task, task.alternate, key, request).also { selected[key to task] = task.alternate }
     }
 
-    private suspend fun <T> attempt(task: GeminiTask, model: GeminiDubModel, request: suspend (GeminiDubModel) -> T): T {
-        suspend fun send(waitMs: Long = 0): T {
+    private suspend fun <T> attempt(task: GeminiTask, model: GeminiDubModel, key: Int,
+                                    request: suspend (GeminiDubModel, Int) -> T): T {
+        val lane = key to model
+        suspend fun send(waitMs: Long): T {
             currentCoroutineContext().ensureActive()
-            val interval = spacing[model] ?: 0L
-            val paced = lastRequest[model]?.let { interval - (clock() - it).coerceAtLeast(0) } ?: 0L
+            val interval = maxOf(spacing[lane] ?: 0L, basePaceMs)
+            val paced = lastRequest[lane]?.let { interval - (clock() - it).coerceAtLeast(0) } ?: 0L
             val wait = maxOf(waitMs, paced)
             if (wait > 0) {
-                update(GeminiRoutingEvent.Waiting(task, model, ((wait + 999) / 1000).toInt()))
+                // Routine pacing is silent; only a real rate-limit (or a long) wait is shown with a countdown.
+                val visible = waitMs > paced || wait >= 10_000
+                if (visible) update(GeminiRoutingEvent.Waiting(task, model, ((wait + 999) / 1000).toInt(), key, pool.size, wallClock() + wait))
                 pause(wait)
                 currentCoroutineContext().ensureActive()
-                update(null)
+                if (visible) update(null)
             }
-            lastRequest[model] = clock()
-            return request(model)
+            if (reported[task] != lane) { reported[task] = lane; route(task, model, key, pool.size) }
+            lastRequest[lane] = clock()
+            return request(model, key)
         }
-        try { return send() }
-        catch (e: GeminiHttpFailure) {
-            val quota = e.quota
-            val advertised = when {
-                e.issue == DubIssue.GEMINI_SERVICE && e.status == 503 -> e.retryAfterMs
-                quota?.kind == GeminiQuotaKind.SHORT -> quota.waitMs ?: DEFAULT_RATE_WAIT_MS
-                quota?.kind == GeminiQuotaKind.UNKNOWN -> quota.waitMs
-                else -> null // A daily, zero, or billing quota can also carry a misleading short retry hint.
-            } ?: throw e
-            if (advertised > MAX_AUTO_RATE_WAIT_MS) throw e
-            // Learn a pace only from an explicit requests/minute limit, not a token quota or a guessed tier.
-            quota?.rpm?.let { rpm -> spacing[model] = maxOf(spacing[model] ?: 0L, (60_000L + rpm - 1) / rpm + RETRY_MARGIN_MS) }
-            return send((advertised.coerceAtLeast(1_000) + RETRY_MARGIN_MS).coerceAtMost(MAX_AUTO_RATE_WAIT_MS))
+        var retries = 0
+        var waitMs = 0L
+        while (true) {
+            try { return send(waitMs) }
+            catch (e: GeminiHttpFailure) {
+                val quota = e.quota
+                val overloaded = e.issue == DubIssue.GEMINI_SERVICE && e.status == 503
+                val advertised = when {
+                    overloaded -> e.retryAfterMs
+                    quota?.kind == GeminiQuotaKind.SHORT -> quota.waitMs ?: DEFAULT_RATE_WAIT_MS
+                    // A bare 429 with no detail: it may be per-minute, so wait the default minute once before giving up on it.
+                    quota?.kind == GeminiQuotaKind.UNKNOWN -> quota.waitMs ?: DEFAULT_RATE_WAIT_MS
+                    else -> null // A daily, zero, or billing quota can also carry a misleading short retry hint.
+                } ?: throw e
+                if (advertised > MAX_AUTO_RATE_WAIT_MS) throw e
+                val allowed = if (quota?.kind == GeminiQuotaKind.SHORT) MAX_RATE_RETRIES else 1
+                if (retries >= allowed) throw e
+                // Learn a pace only from an explicit requests/minute limit, not a token quota or a guessed tier.
+                quota?.rpm?.let { rpm -> spacing[lane] = maxOf(spacing[lane] ?: 0L, (60_000L + rpm - 1) / rpm + RETRY_MARGIN_MS) }
+                val base = advertised.coerceAtLeast(1_000) + RETRY_MARGIN_MS
+                waitMs = (base * Math.pow(1.5, retries.toDouble())).toLong().coerceAtMost(MAX_AUTO_RATE_WAIT_MS)
+                retries++
+            }
         }
     }
 }

@@ -65,6 +65,14 @@ internal fun keyStatusLabel(ar: Boolean, s: KeyStatus) = when (s) {
 }
 
 private val keyNotes = mapOf(
+    "gemini2" to ("المفتاح ده بيشتغل تلقائي لما اللي قبله يوصل للحد اليومي في الدبلجة. لازم يكون من مشروع Google مختلف (من AI Studio > Create API key in new project)، لأن الحصة بتتحسب على المشروع مش على المفتاح." to "Used automatically in dubbing when the previous key reaches its daily limit. It must come from a different Google project (AI Studio > Create API key in new project), because quota is per project, not per key."),
+    "gemini3" to ("المفتاح ده بيشتغل تلقائي لما اللي قبله يوصل للحد اليومي في الدبلجة. لازم يكون من مشروع Google مختلف (من AI Studio > Create API key in new project)، لأن الحصة بتتحسب على المشروع مش على المفتاح." to "Used automatically in dubbing when the previous key reaches its daily limit. It must come from a different Google project (AI Studio > Create API key in new project), because quota is per project, not per key."),
+    "gemini4" to ("المفتاح ده بيشتغل تلقائي لما اللي قبله يوصل للحد اليومي في الدبلجة. لازم يكون من مشروع Google مختلف (من AI Studio > Create API key in new project)، لأن الحصة بتتحسب على المشروع مش على المفتاح." to "Used automatically in dubbing when the previous key reaches its daily limit. It must come from a different Google project (AI Studio > Create API key in new project), because quota is per project, not per key."),
+    "gemini5" to ("المفتاح ده بيشتغل تلقائي لما اللي قبله يوصل للحد اليومي في الدبلجة. لازم يكون من مشروع Google مختلف (من AI Studio > Create API key in new project)، لأن الحصة بتتحسب على المشروع مش على المفتاح." to "Used automatically in dubbing when the previous key reaches its daily limit. It must come from a different Google project (AI Studio > Create API key in new project), because quota is per project, not per key."),
+    "gemini" to ("تقدر تضيف لحد 4 مفاتيح Gemini احتياطية (من مشاريع مختلفة). الدبلجة بتبدّل بينهم تلقائي لما واحد يوصل للحد، ولو كلهم خلصوا بتكمّل بـ Groq." to
+        "You can add up to 4 backup Gemini keys (from different projects). Dubbing rotates between them at each limit and falls back to Groq when all are used up."),
+    "groq" to ("بنستخدمه كاحتياطي أخير للدبلجة (Orpheus) لما كل مفاتيح Gemini تخلص حصتها. لازم تقبل شروط موديل Orpheus مرة من console.groq.com." to
+        "Used as the last fallback for dubbing (Orpheus) when every Gemini key is out of quota. Accept the Orpheus model terms once at console.groq.com."),
     "deepgram" to ("رصيد مجاني 200 دولار بدون بطاقة" to "Free $200 credit, no card"),
     "assemblyai" to ("رصيد مجاني بدون بطاقة" to "Free credit, no card"),
 )

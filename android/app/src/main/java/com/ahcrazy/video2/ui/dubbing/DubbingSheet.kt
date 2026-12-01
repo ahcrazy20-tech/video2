@@ -59,7 +59,13 @@ import com.ahcrazy.video2.data.dubbing.auditionDub
 import com.ahcrazy.video2.data.dubbing.checkDubSpace
 import com.ahcrazy.video2.data.dubbing.loadAzureDubConfig
 import com.ahcrazy.video2.data.dubbing.loadDubSource
-import com.ahcrazy.video2.data.dubbing.loadGeminiDubConfig
+import com.ahcrazy.video2.data.dubbing.DubResume
+import com.ahcrazy.video2.data.dubbing.GeminiKeyPool
+import com.ahcrazy.video2.data.dubbing.GroqDubEngine
+import com.ahcrazy.video2.data.dubbing.GroqSpeechFallback
+import com.ahcrazy.video2.data.dubbing.loadGeminiDubKeys
+import com.ahcrazy.video2.data.dubbing.loadGroqDubConfig
+import com.ahcrazy.video2.data.dubbing.restoreGeminiDub
 import com.ahcrazy.video2.data.dubbing.saveDub
 import com.ahcrazy.video2.ui.theme.V2
 import kotlinx.coroutines.CancellationException
@@ -74,6 +80,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+
+/** About 13 requests a minute per key, comfortably under the free tier's per-minute limits. */
+private const val GEMINI_PACE_MS = 4_500L
 
 private data class TightCueChoice(val line: Int, val answer: CompletableDeferred<Boolean>)
 
@@ -93,6 +102,14 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     var catalog by remember { mutableStateOf<DubVoices?>(null) }
     var azureConfigured by remember { mutableStateOf(false) }
     var geminiConfigured by remember { mutableStateOf(false) }
+    var geminiKeyCount by remember { mutableIntStateOf(0) }
+    var groqReady by remember { mutableStateOf(false) }
+    var route by remember { mutableStateOf<GeminiRouteInfo?>(null) }
+    var keyNote by remember { mutableStateOf<GeminiRoutingEvent.KeySwitched?>(null) }
+    var usingGroq by remember { mutableStateOf(false) }
+    var groqWait by remember { mutableIntStateOf(0) }
+    var resumed by remember { mutableIntStateOf(0) }
+    var analysisRestored by remember { mutableStateOf(false) }
     var geminiKeyError by remember { mutableStateOf<String?>(null) }
     var geminiMedia by remember { mutableStateOf<GeminiDubMedia?>(null) }
     var geminiInputError by remember { mutableStateOf<String?>(null) }
@@ -114,6 +131,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     fun resetGeminiRouting() {
         geminiApi = null
         waiting = null
+        route = null; keyNote = null; usingGroq = false; groqWait = 0
         // Changing which models may be used for future requests doesn't discard finished analysis or manual casting.
         alternates = if (geminiSession == null) emptyMap() else alternates.filterKeys { it != GeminiTask.SPEECH }
     }
@@ -122,6 +140,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         notice = null
         geminiSession = null
         geminiStage = null
+        analysisRestored = false
         resetGeminiRouting()
         loading = true
         loadVersion++
@@ -133,7 +152,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             val subs = async { dubResult { loadDubSource(current ?: throw DubFailure(DubIssue.SOURCE_CHANGED)) } }
             val engine = async { dubResult { AndroidDubEngine.use(ctx) { it.catalog() } } }
             val azure = async { dubResult { loadAzureDubConfig(app.settings) }.isSuccess }
-            val gemini = async { dubResult { loadGeminiDubConfig(app.settings) } }
+            val gemini = async { dubResult { loadGeminiDubKeys(app.settings) } }
+            val groq = async { loadGroqDubConfig(app.settings) != null }
             val subtitles = subs.await()
             val captions = subtitles.getOrNull()
             val media = if (current == null || captions == null) null else dubResult {
@@ -146,6 +166,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             azureConfigured = azure.await()
             val credential = gemini.await()
             geminiConfigured = credential.isSuccess
+            geminiKeyCount = credential.getOrNull()?.configs?.size ?: 0
+            groqReady = groq.await()
             geminiKeyError = credential.exceptionOrNull()?.dubMessage(ar)
             geminiMedia = media?.getOrNull()
             geminiInputError = media?.exceptionOrNull()?.dubMessage(ar)
@@ -162,20 +184,39 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     suspend fun geminiSelection(captions: DubSource, options: GeminiOptions): DubSelection {
         if (!options.consented) throw DubFailure(DubIssue.GEMINI_CONSENT)
         val media = geminiMedia ?: throw DubFailure(DubIssue.GEMINI_LOCAL)
+        keyNote = null; usingGroq = false; groqWait = 0
         val api = geminiApi ?: run {
+            val keys = loadGeminiDubKeys(app.settings)
+            // Parked keys are remembered with a short digest of each key (never the key), so a restart doesn't re-hit them.
+            val health = ctx.getSharedPreferences("gemini-key-health", Context.MODE_PRIVATE)
+            val slots = keys.slots.zip(keys.configs) { slot, config -> "$slot-${config.fingerprint}" }
+            val pool = GeminiKeyPool(slots, health.all.mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }.toMap(),
+                persist = { state -> health.edit().clear().apply { state.forEach { (k, v) -> putLong(k, v) } }.apply() })
             val router = GeminiDubRouter(options.allowModelFallback, update = { event ->
                 withContext(Dispatchers.Main.immediate) {
                     waiting = event as? GeminiRoutingEvent.Waiting
                     if (event is GeminiRoutingEvent.Switched) alternates = alternates + (event.task to event.alternate)
+                    if (event is GeminiRoutingEvent.KeySwitched) keyNote = event
                 }
-            })
-            GeminiDubApi(loadGeminiDubConfig(app.settings), router = router).also { geminiApi = it }
+            }, pool = pool, basePaceMs = GEMINI_PACE_MS,
+                route = { task, model, key, count -> withContext(Dispatchers.Main.immediate) { route = GeminiRouteInfo(task, model, key, count) } })
+            GeminiDubApi(keys.configs.first(), router = router, extraConfigs = keys.configs.drop(1)).also { geminiApi = it }
         }
-        val session = geminiSession ?: analyzeGeminiDub(ctx.cacheDir, captions, media, api, options) { stage ->
+        val resume = DubResume.forVideo(ctx.cacheDir, video.id)
+        val restored = if (geminiSession == null) restoreGeminiDub(resume, captions, media) else null
+        if (restored != null) { analysisRestored = true; geminiSession = restored }
+        val session = geminiSession ?: analyzeGeminiDub(ctx.cacheDir, captions, media, api, options, resume) { stage ->
             withContext(Dispatchers.Main.immediate) { geminiStage = stage }
         }.also { geminiSession = it }
         geminiStage = null
-        return DubSelection.Gemini(session, api, options)
+        session.startRender()
+        resumed = 0
+        val fallback = loadGroqDubConfig(app.settings)?.let { groq ->
+            GroqSpeechFallback(GroqDubEngine(groq, waiting = { seconds -> withContext(Dispatchers.Main.immediate) { groqWait = seconds } })) {
+                withContext(Dispatchers.Main.immediate) { usingGroq = true }
+            }
+        }
+        return DubSelection.Gemini(session, api, options, fallback)
     }
     DisposableEffect(activity) {
         val lifecycle = LifecycleEventObserver { _, event ->
@@ -257,7 +298,10 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                         }
                     }
                 }) { done, total ->
-                    withContext(Dispatchers.Main.immediate) { progress = DubProgress(done, total) }
+                    withContext(Dispatchers.Main.immediate) {
+                        progress = DubProgress(done, total)
+                        resumed = geminiSession?.resumedLines ?: 0
+                    }
                 }
                 notice = DubNotice(report.savedMessage(ar))
             } catch (e: CancellationException) {
@@ -272,7 +316,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         DubbingPanel(video.title, ar, DubbingPanelState(source, catalog, loading, listOfNotNull(sourceError),
             preview, progress, notice, azureConfigured, androidError,
-            GeminiPanelState(geminiConfigured, geminiInputError, geminiSession?.direction, geminiStage, geminiKeyError, alternates, waiting)),
+            GeminiPanelState(geminiConfigured, geminiInputError, geminiSession?.direction, geminiStage, geminiKeyError, alternates, waiting,
+                route, keyNote, usingGroq, groqWait, resumed, analysisRestored, geminiKeyCount, groqReady)),
             onPreview = { voice ->
                 val engine = catalog?.preferredEngine
                 startPreview { selection(voice, engine) }
@@ -390,6 +435,12 @@ internal fun Throwable.dubMessage(ar: Boolean): String {
         DubIssue.GEMINI_MODEL -> if (ar) "موديل الدبلجة مش متاح لمشروع المفتاح. راجع الإتاحة في Google AI Studio." else "A dubbing model is unavailable to this API project. Check availability in Google AI Studio."
         DubIssue.GEMINI_SERVICE -> if (ar) "Gemini ما قدرش يكمل الطلب. جرّب تاني بعد شوية أو اختبر المفتاح في الإعدادات." else "Gemini couldn't complete the request. Try again later or test the key in Settings."
         DubIssue.GEMINI_NETWORK -> if (ar) "الاتصال بـ Gemini اتقطع أو الطلب أخد وقت طويل. راجع النت وجرّب تاني." else "The Gemini connection failed or timed out. Check your internet and try again."
+        DubIssue.GROQ_SETUP -> if (ar) "ضيف مفتاح Groq في إعدادات مفاتيح الـAPI عشان يكمّل لما حصة Gemini تخلص." else "Add a Groq key in API keys so dubbing can continue when Gemini's quota runs out."
+        DubIssue.GROQ_AUTH -> if (ar) "Groq رفض المفتاح. راجع مفتاح Groq في الإعدادات." else "Groq rejected the key. Check your Groq key in Settings."
+        DubIssue.GROQ_TERMS -> if (ar) "لازم تقبل شروط موديل Orpheus مرة واحدة من console.groq.com/playground (صفحة الموديل) وبعدين جرّب تاني." else "Accept the Orpheus model terms once at console.groq.com/playground, then try again."
+        DubIssue.GROQ_LIMIT -> if (ar) "Groq كمان وصل لحد الاستخدام. السطور اللي اتولّدت اتحفظت؛ جرّب تاني بعد شوية وهنكمّل من مكانك." else "Groq also hit its usage limit. Finished lines are saved; try again later and it resumes."
+        DubIssue.GROQ_SERVICE -> if (ar) "Groq ما قدرش يكمل الطلب. جرّب تاني بعد شوية." else "Groq couldn't complete the request. Try again shortly."
+        DubIssue.GROQ_NETWORK -> if (ar) "الاتصال بـ Groq اتقطع. راجع النت وجرّب تاني." else "The Groq connection failed. Check your internet and try again."
         DubIssue.GEMINI_BLOCKED -> if (ar) "Gemini ما رجّعش نتيجة بسبب فلترة المحتوى. الدبلجة القديمة ما اتغيّرتش." else "Gemini blocked the request. The previous dub hasn't changed."
         null -> if (this is IOException) {
             if (ar) "حصل خطأ في قراءة أو حفظ الملف. راجع المساحة المتاحة." else "Couldn't read or save a file. Check available storage."
