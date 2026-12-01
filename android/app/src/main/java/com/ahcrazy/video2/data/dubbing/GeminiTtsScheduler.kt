@@ -59,10 +59,19 @@ internal fun buildTtsLanes(keyCount: Int, settings: TtsSettings, projectOf: (Int
         .take(settings.maxLanes.coerceIn(1, TtsSettings.MAX_LANES))
 }
 
-internal class TtsJob(val number: Int, val take: GeminiTake) {
+/**
+ * One speech request. A normal job is one line. A batch job speaks several lines of one speaker in a single request:
+ * [take] is the combined take and [members] are the single-line jobs it stands for (the first one gives [number]).
+ */
+internal class TtsJob(val number: Int, val take: GeminiTake, val members: List<TtsJob> = emptyList()) {
+    val numbers: List<Int> get() = if (members.isEmpty()) listOf(number) else members.map { it.number }
+    val isBatch: Boolean get() = members.isNotEmpty()
     var attempts = 0
     val avoid = mutableSetOf<TtsLane>()
 }
+
+/** A spoken batch could not be cut back into its lines reliably: its lines are asked for one by one instead. */
+internal class BatchSplitFailure(val members: List<TtsJob>) : RuntimeException("batch split rejected")
 
 /** [leftover] never reached a lane (all retired); [failed] had their own error. Both fall back to the normal path. */
 internal class TtsOutcome(val done: Set<Int>, val failed: Map<Int, Throwable>, val leftover: List<Int>)
@@ -128,6 +137,8 @@ internal class TtsScheduler(
     private val speakerModel = mutableMapOf<String, GeminiDubModel>()
     private val initialModel = mutableMapOf<String, GeminiDubModel>()
     private var otherModel = 0
+    private var batchesOk = 0
+    private var batchesBad = 0
     private var startedAt = 0L
 
     private fun live(r: LaneRuntime) = r.state != LaneState.RETIRED
@@ -152,10 +163,10 @@ internal class TtsScheduler(
         if (models.isEmpty()) return
         val laneCount = models.associateWith { m -> runtime.values.count { live(it) && it.lane.model == m }.coerceAtLeast(1) }
         val load = models.associateWith { 0.0 }.toMutableMap()
-        jobs.groupBy { it.take.voice }.entries.sortedByDescending { it.value.size }.forEach { (voice, lines) ->
+        jobs.groupBy { it.take.voice }.entries.sortedByDescending { e -> e.value.sumOf { it.numbers.size } }.forEach { (voice, lines) ->
             val pick = models.minByOrNull { load.getValue(it) / laneCount.getValue(it) } ?: models.first()
             speakerModel[voice] = pick
-            load[pick] = load.getValue(pick) + lines.size
+            load[pick] = load.getValue(pick) + lines.sumOf { it.numbers.size }
         }
         initialModel.clear(); initialModel.putAll(speakerModel)
     }
@@ -166,7 +177,7 @@ internal class TtsScheduler(
         if (models.isEmpty()) return null
         val current = speakerModel[voice]
         if (current != null && current in models) return current
-        val counts = pending.groupBy { it.take.voice }.mapValues { it.value.size }
+        val counts = pending.groupBy { it.take.voice }.mapValues { e -> e.value.sumOf { it.numbers.size } }
         val loads = models.associateWith { m -> speakerModel.entries.filter { it.value == m }.sumOf { counts[it.key] ?: 0 } }
         return models.minByOrNull { loads.getValue(it) }!!.also { speakerModel[voice] = it }
     }
@@ -209,7 +220,8 @@ internal class TtsScheduler(
         if (jobs.isEmpty() || lanes.isEmpty()) return TtsOutcome(emptySet(), emptyMap(), jobs.map { it.number })
         lock.withLock {
             pending.clear(); pending.addAll(jobs.sortedBy { it.number })
-            total = jobs.size
+            total = jobs.sumOf { it.numbers.size }
+            batchesOk = 0; batchesBad = 0
             startedAt = clock()
             // A stop saved by an earlier run is a hint, not a fact (it may have been a misread limit): each such lane
             // proves itself with one real request. A real daily limit answers 429 again and costs no quota.
@@ -221,7 +233,7 @@ internal class TtsScheduler(
             for (lane in lanes) launch { worker(runtime.getValue(lane), synth, onDone, onProgress) }
         }
         return lock.withLock {
-            TtsOutcome(doneLines.toSet(), failed.toMap(), pending.map { it.number })
+            TtsOutcome(doneLines.toSet(), failed.toMap(), pending.flatMap { it.numbers })
         }
     }
 
@@ -264,7 +276,7 @@ internal class TtsScheduler(
                 inFlight--
                 r.busy = false
                 if (result != null) {
-                    doneLines += job.number; r.done++; r.transientStreak = 0; r.shortLimits = 0; r.suspect = false; r.error = null; r.probeGap = PROBE_FIRST_MS
+                    doneLines += job.numbers; if (job.isBatch) batchesOk++; r.done += job.numbers.size; r.transientStreak = 0; r.shortLimits = 0; r.suspect = false; r.error = null; r.probeGap = PROBE_FIRST_MS
                 } else handleFailure(job, r, error!!)
             }
             onProgress(lock.withLock { snapshot() })
@@ -273,14 +285,31 @@ internal class TtsScheduler(
 
     private fun requeue(job: TtsJob) { pending.addFirst(job) }
 
+    /** A single line that failed for its own reason goes to the normal path; a batch is first taken apart into its lines. */
+    private fun failJob(job: TtsJob, error: Throwable) {
+        if (job.isBatch) job.members.reversed().forEach(::requeue) else failed[job.number] = error
+    }
+
     private fun handleFailure(job: TtsJob, r: LaneRuntime, error: Throwable) {
+        if (error is BatchSplitFailure) {
+            // The spoken batch could not be cut reliably: ask for its lines one by one. After two such failures with no
+            // success, every waiting batch is taken apart too (the model is not leaving usable pauses).
+            batchesBad++
+            error.members.reversed().forEach(::requeue)
+            if (batchesBad >= 2 && batchesOk == 0) {
+                val waiting = pending.filter { it.isBatch }
+                pending.removeAll(waiting.toSet())
+                waiting.flatMap { it.members }.sortedBy { it.number }.reversed().forEach(::requeue)
+            }
+            return
+        }
         val e = error as? GeminiHttpFailure
         if (e == null) {
             // A dropped connection is retried on another lane; any other failure is the line's own problem.
             if ((error as? DubFailure)?.issue == DubIssue.GEMINI_NETWORK && ++job.attempts < MAX_JOB_ATTEMPTS) {
                 r.error = LaneError(null, LaneError.Kind.NETWORK)
                 cool(r, TRANSIENT_BACKOFF_MS[0]); job.avoid += r.lane; requeue(job)
-            } else failed[job.number] = error
+            } else failJob(job, error)
             return
         }
         val now = wallClock()
@@ -291,7 +320,7 @@ internal class TtsScheduler(
                 cool(r, if (r.transientStreak >= 4) DEFAULT_RATE_WAIT_MS else
                     maxOf(TRANSIENT_BACKOFF_MS[(r.transientStreak - 1).coerceIn(0, 2)], (e.retryAfterMs ?: 0L).coerceAtMost(30_000L)))
                 job.avoid += r.lane
-                if (++job.attempts >= MAX_JOB_ATTEMPTS) failed[job.number] = error else requeue(job)
+                if (++job.attempts >= MAX_JOB_ATTEMPTS) failJob(job, error) else requeue(job)
             }
             e.issue == DubIssue.GEMINI_LIMIT && e.status == 429 -> {
                 val quota = e.quota
@@ -334,7 +363,7 @@ internal class TtsScheduler(
                 runtime.keys.filter { it.model == r.lane.model }.forEach { retire(it, now + BAD_KEY_PARK_MS, persist = false, error = missing) }
                 requeue(job)
             }
-            else -> { r.error = LaneError(e.status, LaneError.Kind.OTHER); failed[job.number] = error }
+            else -> { r.error = LaneError(e.status, LaneError.Kind.OTHER); failJob(job, error) }
         }
     }
 
