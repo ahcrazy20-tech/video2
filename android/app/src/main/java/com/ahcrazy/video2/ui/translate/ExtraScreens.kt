@@ -62,18 +62,14 @@ fun DubbingSheet(video: SavedVideo, ar: Boolean, onDismiss: () -> Unit) {
     val app = (ctx as android.app.Activity).app()
     val scope = rememberCoroutineScope()
     var target by remember { mutableStateOf(SubLang.AR) }
-    var provider by remember { mutableStateOf(DubbingProvider.EDGE) }
+    var provider by remember { mutableStateOf(DubbingProvider.GEMINI_TTS) }
+    var multi by remember { mutableStateOf(true) }
+    var bg by remember { mutableStateOf(0.3f) }
     var voice by remember { mutableStateOf("") }
     var stretch by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(0f) }
     var status by remember { mutableStateOf<String?>(null) }
-
-    val voices = when (provider) {
-        DubbingProvider.GROQ_ORPHEUS -> DubbingVoices.arabicSaudi
-        DubbingProvider.GEMINI_TTS -> DubbingVoices.gemini
-        else -> DubbingVoices.edge
-    }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(20.dp)) {
@@ -82,12 +78,16 @@ fun DubbingSheet(video: SavedVideo, ar: Boolean, onDismiss: () -> Unit) {
             SectionTitle(if (ar) "اللغة المستهدفة" else "Target language")
             PickerRow(if (ar) "لغة الدبلجة" else "Dub language", target, SubLang.entries.filter { it != SubLang.AUTO }, { if (ar) it.nameAr else it.englishName }) { target = it }
             SectionTitle(if (ar) "مزود الدبلجة" else "Dubbing provider")
-            PickerRow(if (ar) "المزود" else "Provider", provider, DubbingProvider.entries, { if (ar) it.titleAr else it.titleEn }) { provider = it; voice = "" }
+            PickerRow(if (ar) "المزود" else "Provider", provider, listOf(DubbingProvider.GEMINI_TTS, DubbingProvider.GROQ_ORPHEUS, DubbingProvider.AUTO, DubbingProvider.DEVICE), { if (ar) it.titleAr else it.titleEn }) { provider = it }
             providerHint(provider, ar)?.let { Text(it, fontSize = 11.sp, color = V2.TextDim) }
-            SectionTitle(if (ar) "الصوت" else "Voice")
-            PickerRow(if (ar) "الصوت" else "Voice", voice, listOf("") + voices.map { it.id }, { id ->
-                if (id.isEmpty()) if (ar) "(الأفضل تلقائيًا)" else "(Best automatically)" else voices.firstOrNull { it.id == id }?.name ?: id
-            }) { voice = it }
+            if (provider != DubbingProvider.DEVICE) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (ar) "صوت مختلف لكل متحدث" else "Different voice per speaker", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Switch(multi, { multi = it })
+                }
+                Text((if (ar) "مستوى الصوت الأصلي في الخلفية: " else "Original background volume: ") + "${(bg * 100).toInt()}%", fontSize = 12.sp, color = V2.TextDim)
+                androidx.compose.material3.Slider(bg, { bg = it }, valueRange = 0f..0.8f)
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (ar) "مطّ الصوت ليناسب التوقيت" else "Stretch audio to fit timing", fontSize = 13.sp, modifier = Modifier.weight(1f))
                 Switch(stretch, { stretch = it })
@@ -99,9 +99,17 @@ fun DubbingSheet(video: SavedVideo, ar: Boolean, onDismiss: () -> Unit) {
             Button(onClick = {
                 busy = true; status = if (ar) "جارٍ تجهيز جُمل الترجمة…" else "Preparing subtitle cues…"
                 scope.launch {
-                    val ok = withContext(Dispatchers.IO) { synthesizeDub(ctx, app, video, target) { p, s -> progress = p; status = s } }
+                    var err: String? = null
+                    val engine = com.ahcrazy.video2.data.DubbingEngine(app.library, app.settings)
+                    val ok = withContext(Dispatchers.IO) {
+                        if (provider == DubbingProvider.DEVICE || !engine.available(provider))
+                            synthesizeDub(ctx, app, video, target) { p, s -> progress = p; status = s }
+                        else try { engine.dub(video, target, provider, multi, stretch, bg) { p, s -> progress = p; status = s } }
+                             catch (e: Exception) { err = e.message; false }
+                    }
                     busy = false
-                    status = if (ok) (if (ar) "تمت الدبلجة ✓ — شغّل الفيديو وهتسمعها تلقائيًا" else "Dubbed ✓ — play the video to hear it")
+                    status = if (err != null) err
+                             else if (ok) (if (ar) "تمت الدبلجة ✓ — شغّل الفيديو وهتسمعها تلقائيًا" else "Dubbed ✓ — play the video to hear it")
                              else (if (ar) "محتاج ترجمة محفوظة الأول (من تبويب الترجمة)" else "Needs saved subtitles first (Translate tab)")
                     if (ok) onDismiss()
                 }
@@ -114,13 +122,14 @@ fun DubbingSheet(video: SavedVideo, ar: Boolean, onDismiss: () -> Unit) {
 }
 
 private fun providerHint(p: DubbingProvider, ar: Boolean): String? = when (p) {
+    DubbingProvider.DEVICE -> if (ar) "أوفلاين وبدون مفتاح — أقل طبيعية، صوت واحد." else "Offline, no key — less natural, one voice."
     DubbingProvider.EDGE -> if (ar) "بدون مفتاح — جودة كويسة جدًا للعربية الفصحى." else "No key — great Modern Standard Arabic."
-    DubbingProvider.GROQ_ORPHEUS -> if (ar) "بنفس مفتاح Groq — 6 أصوات عربية سعودية." else "Uses your Groq key — 6 Saudi Arabic voices."
-    DubbingProvider.GEMINI_TTS -> if (ar) "بنفس مفتاح Gemini المجاني — 30 صوت بـ24 لغة." else "Uses your free Gemini key — 30 voices, 24 languages."
+    DubbingProvider.GROQ_ORPHEUS -> if (ar) "مجاني بمفتاح Groq — 6 أصوات سعودية، متحدث واحد في كل طلب." else "Uses your Groq key — 6 Saudi Arabic voices."
+    DubbingProvider.GEMINI_TTS -> if (ar) "مفتاح Gemini المجاني — صوت مختلف لكل متحدث وتحليل سياق." else "Uses your free Gemini key — 30 voices, 24 languages."
     DubbingProvider.ELEVENLABS -> if (ar) "أفضل جودة بشرية — مدفوع." else "Best human quality — paid."
     DubbingProvider.AZURE -> if (ar) "500 ألف حرف شهريًا في طبقة F0." else "500K chars/month on F0 tier."
     DubbingProvider.SILICONFLOW -> if (ar) "CosyVoice 2 — ممتاز للصينية، العربية محدودة." else "CosyVoice 2 — great Chinese, limited Arabic."
-    DubbingProvider.AUTO -> if (ar) "بيختار: ElevenLabs ثم Azure ثم Gemini ثم Edge." else "Picks ElevenLabs → Azure → Gemini → Edge."
+    DubbingProvider.AUTO -> if (ar) "Gemini أولاً، ولو وقف يكمل بـ Groq تلقائيًا." else "Gemini first, falls back to Groq."
 }
 
 private suspend fun synthesizeDub(ctx: android.content.Context, app: com.ahcrazy.video2.Video2Application,

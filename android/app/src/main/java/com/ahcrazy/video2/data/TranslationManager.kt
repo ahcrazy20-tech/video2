@@ -96,16 +96,21 @@ class TranslationManager(
                 val target = SubLang.of(job.targetLang)
                 val checkpoint = File(dir, "cues-translated-${target.code}.json")
                 val done = if (checkpoint.exists()) readCues(checkpoint).associateBy { it.index } else emptyMap()
-                val batchSize = 30
+                val batchSize = 25
+                val translatorP = TranslatorProvider.of(job.translatorProvider)
+                val results = HashMap<Int, SubCue>(done) // resume: lines translated by an earlier run are kept
                 cues.chunked(batchSize).forEachIndexed { bi, batch ->
-                    val pending = batch.filter { it.index !in done || done[it.index]?.translated.isNullOrBlank() }
+                    val pending = batch.filter { results[it.index]?.translated.isNullOrBlank() }
                     if (pending.isNotEmpty()) {
-                        val translated = translator.translateBatch(pending, target.englishName, TranslatorProvider.of(job.translatorProvider))
-                        pending.forEachIndexed { i, c -> c.translated = translated.getOrElse(i) { c.original } }
+                        // Failures here only escape after retries + model walk + provider failover all failed.
+                        // Whatever was saved so far stays on disk, so "resume" continues from this batch.
+                        val translated = translator.translateBatch(pending, target.englishName, translatorP) { note ->
+                            patch(job.id) { it.copy(message = note) }
+                        }
+                        pending.forEachIndexed { i, c -> results[c.index] = c.copy(translated = translated[i].ifBlank { c.original }) }
                     }
-                    val merged = cues.map { c -> done[c.index]?.takeIf { it.translated.isNotBlank() } ?: c }
-                    writeCues(checkpoint, merged)
-                    patch(job.id) { it.copy(progress = 0.65 + 0.3 * (bi + 1) * batchSize / cues.size.coerceAtLeast(1)) }
+                    writeCues(checkpoint, cues.map { c -> results[c.index] ?: c })
+                    patch(job.id) { it.copy(message = null, progress = 0.65 + 0.3 * minOf(1.0, (bi + 1.0) * batchSize / cues.size.coerceAtLeast(1))) }
                 }
                 cues = readCues(checkpoint)
                 // 4) Three SRT outputs registered on the video

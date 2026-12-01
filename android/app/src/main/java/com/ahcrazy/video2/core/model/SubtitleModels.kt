@@ -66,12 +66,13 @@ enum class TranslatorProvider(val id: String, val titleAr: String, val titleEn: 
 }
 
 enum class DubbingProvider(val id: String, val titleAr: String, val titleEn: String) {
+    DEVICE("device", "صوت الجهاز (أوفلاين)", "On-device voice (offline)"),
     EDGE("edge", "Microsoft Edge (مجاني)", "Microsoft Edge (free)"),
-    GROQ_ORPHEUS("groq", "Groq Orpheus (أصوات عربية سعودية)", "Groq Orpheus"),
+    GROQ_ORPHEUS("groq", "Groq Orpheus (مجاني — أصوات سعودية)", "Groq Orpheus (free)"),
     SILICONFLOW("siliconflow", "SiliconFlow CosyVoice", "SiliconFlow CosyVoice"),
     ELEVENLABS("elevenlabs", "ElevenLabs (احترافي)", "ElevenLabs (pro)"),
     AZURE("azure", "Azure Speech Neural", "Azure Neural"),
-    GEMINI_TTS("gemini", "Gemini TTS (مجاني — 30 صوت)", "Gemini TTS"),
+    GEMINI_TTS("gemini", "Gemini TTS (متعدد المتحدثين)", "Gemini TTS (multi-speaker)"),
     AUTO("auto", "تلقائي (الأفضل)", "Auto (best)");
     companion object { fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO }
 }
