@@ -350,7 +350,7 @@ internal fun batchJobs(jobs: List<TtsJob>, order: List<Int>): List<TtsJob> {
     var chars = 0
     fun flush() {
         if (group.size >= 2) {
-            val text = group.joinToString("\n\n") { j -> j.take.text.trim().let { t -> if (t.lastOrNull() in sentenceEnd) t else "$t." } }
+            val text = group.joinToString("\n\n") { j -> j.take.text.trim().let { t -> if (t.lastOrNull()?.let { c -> c in sentenceEnd } == true) t else "$t." } }
             val first = group.first().take
             out += TtsJob(group.first().number, GeminiTake(first.voice, text, first.style, first.language), group.toList())
         } else out += group
