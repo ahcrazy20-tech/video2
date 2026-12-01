@@ -29,7 +29,9 @@ internal fun GeminiHttpFailure.isTransient(): Boolean = issue == DubIssue.GEMINI
 private val TRANSIENT_STATUSES = setOf(500, 502, 503, 504)
 
 internal enum class GeminiQuotaKind { SHORT, DAILY, ZERO, PROJECT, UNKNOWN }
-internal data class GeminiQuota(val kind: GeminiQuotaKind, val projectWide: Boolean, val waitMs: Long?, val rpm: Int?)
+internal data class GeminiQuota(val kind: GeminiQuotaKind, val projectWide: Boolean, val waitMs: Long?, val rpm: Int?,
+                                /** The quota id Google named (for the lane's "last error" line; never a key). */
+                                val quotaId: String? = null, val quotaValue: Long? = null)
 
 internal class GeminiHttpFailure(
     issue: DubIssue, line: Int?, val model: GeminiDubModel, val status: Int,
@@ -75,7 +77,9 @@ internal fun geminiQuota(details: JSONArray?, headerWaitMs: Long?): GeminiQuota 
     val waitMs = listOfNotNull(advertised, headerWaitMs).maxOrNull()
     val rpm = quotas.filter { "request" in it.limitId() && "perminute" in it.limitId() }
         .mapNotNull { it.optString("quotaValue").toIntOrNull()?.takeIf { n -> n in 1..60_000 } }.minOrNull()
-    return GeminiQuota(kind, projectWide, waitMs, rpm)
+    val named = quotas.firstOrNull { it.optString("quotaId").isNotBlank() }
+    return GeminiQuota(kind, projectWide, waitMs, rpm, named?.optString("quotaId")?.take(80),
+        quotas.firstNotNullOfOrNull { it.optString("quotaValue").toLongOrNull() })
 }
 
 internal sealed interface GeminiRoutingEvent {

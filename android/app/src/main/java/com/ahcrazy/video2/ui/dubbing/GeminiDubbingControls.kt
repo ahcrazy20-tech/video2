@@ -39,6 +39,7 @@ import com.ahcrazy.video2.data.dubbing.GeminiDubModel
 import com.ahcrazy.video2.data.dubbing.GeminiRoutingEvent
 import com.ahcrazy.video2.data.dubbing.GeminiAttempt
 import com.ahcrazy.video2.data.dubbing.GeminiKeyInfo
+import com.ahcrazy.video2.data.dubbing.LaneError.Kind as LaneKind
 import com.ahcrazy.video2.data.dubbing.TtsProgress
 import com.ahcrazy.video2.data.dubbing.sharedProjectGroups
 import com.ahcrazy.video2.data.dubbing.GeminiStage
@@ -367,8 +368,36 @@ internal fun LaneStatusList(ar: Boolean, p: TtsProgress) {
             }
             Text("• ${if (ar) "مفتاح" else "key"} ${l.lane.key + 1} · \u2066${l.lane.model.id}\u2069 · $state · ${l.done}",
                 style = MaterialTheme.typography.bodySmall, color = if (l.state == com.ahcrazy.video2.data.dubbing.LaneState.ACTIVE) V2.Mint else V2.Gold)
+            l.error?.takeIf { l.state != com.ahcrazy.video2.data.dubbing.LaneState.ACTIVE || !l.busy }?.let { e ->
+                Text("   ↳ ${laneErrorText(ar, e)}", style = MaterialTheme.typography.labelSmall, color = V2.TextDim)
+            }
+        }
+        if (p.lanes.isNotEmpty() && p.lanes.all { it.state == com.ahcrazy.video2.data.dubbing.LaneState.RETIRED }) {
+            val reset = p.lanes.maxOf { it.untilMs }.takeIf { it > 0 }?.let {
+                java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(it)) }
+            Text(if (ar) "كل مسارات Gemini للصوت وقفت (حصة اليوم خلصت أو الموديل مش متاح). التجديد التلقائي تقريباً ${reset ?: "بكرة"} بتوقيتك، وبنعيد المحاولة كل شوية." else
+                "Every Gemini speech lane has stopped (daily quota used up or the model is unavailable). Quotas reset around ${reset ?: "tomorrow"} your time; lanes are re-tried periodically.",
+                style = MaterialTheme.typography.bodySmall, color = V2.Gold, modifier = Modifier.testTag("dubbing.gemini.allLanesStopped"))
         }
         if (p.otherModelLines > 0) Text(if (ar) "${p.otherModelLines} سطر اتولّد بموديل غير الأساسي للمتحدث."
             else "${p.otherModelLines} lines used a different model than their speaker's main one.", style = MaterialTheme.typography.bodySmall, color = V2.Gold)
+    }
+}
+
+/** The last real reason a lane stopped or slowed: tells a per-minute limit from a daily one, a missing free quota or a missing model. */
+internal fun laneErrorText(ar: Boolean, e: com.ahcrazy.video2.data.dubbing.LaneError): String {
+    val id = e.quotaId?.let { " · $it" }.orEmpty()
+    val value = e.quotaValue?.let { " · limit $it" }.orEmpty()
+    return when (e.kind) {
+        LaneKind.DAILY -> if (ar) "429 الحصة اليومية خلصت$id$value" else "429 daily quota used up$id$value"
+        LaneKind.ZERO -> if (ar) "429 مفيش حصة مجانية للموديل ده على المفتاح$id$value" else "429 no free quota for this model on this key$id$value"
+        LaneKind.PROJECT -> if (ar) "429 حد المشروع/الفوترة$id$value" else "429 project/billing cap$id$value"
+        LaneKind.MINUTE -> if (ar) "429 حد الدقيقة${e.retryMs?.let { " · هنعيد بعد ${(it + 999) / 1000} ث" }.orEmpty()}$id" else "429 per-minute limit$id"
+        LaneKind.UNKNOWN_LIMIT -> if (ar) "429 من غير تفاصيل، هنستنى ونجرب تاني" else "429 without details, waiting then retrying"
+        LaneKind.MODEL_MISSING -> if (ar) "404 الموديل مش متاح للمفتاح ده" else "404 model not available for this key"
+        LaneKind.KEY -> if (ar) "المفتاح مرفوض (${e.status ?: ""})" else "key rejected (${e.status ?: ""})"
+        LaneKind.BUSY -> if (ar) "${e.status ?: ""} السيرفر مشغول" else "${e.status ?: ""} server busy"
+        LaneKind.TIMEOUT, LaneKind.NETWORK -> if (ar) "الطلب اتأخر أو الاتصال قطع، بننقله لمسار تاني" else "request timed out or dropped, moved to another lane"
+        LaneKind.OTHER -> if (ar) "خطأ ${e.status ?: ""}" else "error ${e.status ?: ""}"
     }
 }

@@ -11,6 +11,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.yield
@@ -24,7 +25,13 @@ internal val SPEECH_MODELS = setOf(GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LI
 
 internal enum class LaneState { ACTIVE, COOLING, RETIRED }
 
-internal data class LaneStatus(val lane: TtsLane, val state: LaneState, val done: Int, val untilMs: Long, val busy: Boolean)
+/** Why a lane last failed, in plain data so the screen can say it exactly (RPM vs daily vs no free quota vs model missing). */
+internal data class LaneError(val status: Int?, val kind: Kind, val quotaId: String? = null, val quotaValue: Long? = null, val retryMs: Long? = null) {
+    enum class Kind { DAILY, ZERO, PROJECT, MINUTE, UNKNOWN_LIMIT, MODEL_MISSING, KEY, BUSY, TIMEOUT, NETWORK, OTHER }
+}
+
+internal data class LaneStatus(val lane: TtsLane, val state: LaneState, val done: Int, val untilMs: Long, val busy: Boolean,
+                               val error: LaneError? = null, val probeAtMs: Long = 0L)
 
 internal data class TtsProgress(val done: Int, val total: Int, val lanes: List<LaneStatus>, val linesPerMin: Double,
                                 val etaSeconds: Int?, val otherModelLines: Int)
@@ -60,6 +67,11 @@ internal class TtsJob(val number: Int, val take: GeminiTake) {
 /** [leftover] never reached a lane (all retired); [failed] had their own error. Both fall back to the normal path. */
 internal class TtsOutcome(val done: Set<Int>, val failed: Map<Int, Throwable>, val leftover: List<Int>)
 
+/** A request that has not answered after this long is treated as a dropped connection and moved to another lane. */
+private const val SYNTH_TIMEOUT_MS = 120_000L
+/** A lane stopped for a "daily" limit is tried again after this (then doubling, up to an hour): a rejected request costs no quota. */
+private const val PROBE_FIRST_MS = 10 * 60_000L
+private const val PROBE_MAX_MS = 60 * 60_000L
 private const val MAX_JOB_ATTEMPTS = 6
 private const val RETRY_MARGIN_MS = 250L
 private val TRANSIENT_BACKOFF_MS = longArrayOf(2_000L, 6_000L, 15_000L)
@@ -87,6 +99,7 @@ internal class TtsScheduler(
     private val parked: (TtsLane) -> Boolean = { false },
     /** Google project id of a key (null = unknown). Keys of one project share their quota. */
     private val projectOf: (Int) -> String? = { null },
+    private val synthTimeoutMs: Long = SYNTH_TIMEOUT_MS,
 ) {
     private class LaneRuntime(val lane: TtsLane, var pace: Long) {
         var state = LaneState.ACTIVE
@@ -96,6 +109,10 @@ internal class TtsScheduler(
         var busy = false
         var transientStreak = 0
         var shortLimits = 0
+        var error: LaneError? = null
+        var probeAt = 0L        // wall clock: when a retired lane may be tried again (0 = never within this run)
+        var probeGap = PROBE_FIRST_MS
+        var suspect = false     // parked by an earlier run: verified with one real request instead of trusted
     }
 
     private fun group(lane: TtsLane) = projectOf(lane.key)?.let { "p$it:${lane.model.id}" } ?: "k${lane.key}:${lane.model.id}"
@@ -116,10 +133,16 @@ internal class TtsScheduler(
     private fun live(r: LaneRuntime) = r.state != LaneState.RETIRED
     private fun liveModels() = runtime.values.filter(::live).map { it.lane.model }.toSet()
 
-    private fun retire(lane: TtsLane, untilMs: Long, persist: Boolean = true) {
+    private fun retire(lane: TtsLane, untilMs: Long, persist: Boolean = true, probe: Boolean = false, error: LaneError? = null) {
         val r = runtime.getValue(lane)
         r.state = LaneState.RETIRED
         r.until = untilMs
+        r.suspect = false
+        if (error != null) r.error = error
+        if (probe) {
+            r.probeAt = wallClock() + r.probeGap
+            r.probeGap = (r.probeGap * 2).coerceAtMost(PROBE_MAX_MS)
+        } else r.probeAt = 0L
         if (persist) park(lane, untilMs)
     }
 
@@ -171,7 +194,7 @@ internal class TtsScheduler(
         val remaining = total - doneLines.size - failed.size
         val eta = if (rate > 0.0 && remaining > 0) (remaining / rate * 60).toInt() else null
         return TtsProgress(doneLines.size, total, runtime.values.map {
-            LaneStatus(it.lane, it.state, it.done, it.until, it.busy)
+            LaneStatus(it.lane, it.state, it.done, it.until, it.busy, it.error, it.probeAt)
         }, rate, eta, otherModel)
     }
 
@@ -188,7 +211,9 @@ internal class TtsScheduler(
             pending.clear(); pending.addAll(jobs.sortedBy { it.number })
             total = jobs.size
             startedAt = clock()
-            runtime.values.forEach { if (parked(it.lane)) { it.state = LaneState.RETIRED; it.until = wallClock() } }
+            // A stop saved by an earlier run is a hint, not a fact (it may have been a misread limit): each such lane
+            // proves itself with one real request. A real daily limit answers 429 again and costs no quota.
+            runtime.values.forEach { if (parked(it.lane)) it.suspect = true }
             assignSpeakers(jobs)
         }
         onProgress(lock.withLock { snapshot() })
@@ -205,18 +230,29 @@ internal class TtsScheduler(
         while (true) {
             currentCoroutineContext().ensureActive()
             val gate = lock.withLock {
-                if (!live(r) || finished()) return
+                if (finished()) return
+                if (!live(r)) {
+                    // A retired lane comes back for one probe while other lanes are still working.
+                    if (r.probeAt <= 0L) return
+                    val left = r.probeAt - wallClock()
+                    if (left > 0) return@withLock -left.coerceAtMost(5_000L) - 1
+                    r.state = LaneState.ACTIVE; r.until = 0L; r.suspect = true
+                }
                 val wait = maxOf(maxOf(r.nextAt, groupNext[group(r.lane)] ?: 0L) - clock(), if (r.state == LaneState.COOLING) r.until - wallClock() else 0L)
                 if (wait <= 0 && r.state == LaneState.COOLING) r.state = LaneState.ACTIVE
                 wait
             }
+            if (gate < 0) { pause(-gate - 1); continue }
             if (gate > 0) { pause(gate); continue }
             val job = lock.withLock { if (finished()) return; if (maxOf(r.nextAt, groupNext[group(r.lane)] ?: 0L) > clock()) null else claim(r)?.also { r.nextAt = clock() + r.pace; groupNext[group(r.lane)] = r.nextAt } }
             if (job == null) { yield(); pause(150); continue }
             onProgress(lock.withLock { snapshot() })
             var result: ByteArray? = null
             var error: Throwable? = null
-            try { result = synth(job, r.lane) }
+            try {
+                result = withTimeoutOrNull(synthTimeoutMs) { synth(job, r.lane) }
+                if (result == null) error = DubFailure(DubIssue.GEMINI_NETWORK, job.number)
+            }
             catch (e: CancellationException) { throw e }
             catch (e: Throwable) { error = e }
             if (result != null) {
@@ -228,7 +264,7 @@ internal class TtsScheduler(
                 inFlight--
                 r.busy = false
                 if (result != null) {
-                    doneLines += job.number; r.done++; r.transientStreak = 0; r.shortLimits = 0
+                    doneLines += job.number; r.done++; r.transientStreak = 0; r.shortLimits = 0; r.suspect = false; r.error = null; r.probeGap = PROBE_FIRST_MS
                 } else handleFailure(job, r, error!!)
             }
             onProgress(lock.withLock { snapshot() })
@@ -242,6 +278,7 @@ internal class TtsScheduler(
         if (e == null) {
             // A dropped connection is retried on another lane; any other failure is the line's own problem.
             if ((error as? DubFailure)?.issue == DubIssue.GEMINI_NETWORK && ++job.attempts < MAX_JOB_ATTEMPTS) {
+                r.error = LaneError(null, LaneError.Kind.NETWORK)
                 cool(r, TRANSIENT_BACKOFF_MS[0]); job.avoid += r.lane; requeue(job)
             } else failed[job.number] = error
             return
@@ -249,6 +286,7 @@ internal class TtsScheduler(
         val now = wallClock()
         when {
             e.isTransient() -> {
+                r.error = LaneError(e.status, LaneError.Kind.BUSY, retryMs = e.retryAfterMs)
                 r.transientStreak++
                 cool(r, if (r.transientStreak >= 4) DEFAULT_RATE_WAIT_MS else
                     maxOf(TRANSIENT_BACKOFF_MS[(r.transientStreak - 1).coerceIn(0, 2)], (e.retryAfterMs ?: 0L).coerceAtMost(30_000L)))
@@ -257,6 +295,14 @@ internal class TtsScheduler(
             }
             e.issue == DubIssue.GEMINI_LIMIT && e.status == 429 -> {
                 val quota = e.quota
+                val laneError = LaneError(429, when (quota?.kind) {
+                    GeminiQuotaKind.DAILY -> LaneError.Kind.DAILY
+                    GeminiQuotaKind.ZERO -> LaneError.Kind.ZERO
+                    GeminiQuotaKind.PROJECT -> LaneError.Kind.PROJECT
+                    GeminiQuotaKind.SHORT -> LaneError.Kind.MINUTE
+                    else -> LaneError.Kind.UNKNOWN_LIMIT
+                }, quota?.quotaId, quota?.quotaValue, quota?.waitMs)
+                r.error = laneError
                 when (quota?.kind) {
                     GeminiQuotaKind.DAILY, GeminiQuotaKind.ZERO, GeminiQuotaKind.PROJECT -> {
                         val reset = nextGeminiDailyReset(now)
@@ -265,28 +311,30 @@ internal class TtsScheduler(
                             if (quota?.projectWide == true || quota?.kind == GeminiQuotaKind.PROJECT) sameProject(other, r.lane)
                             else other == r.lane || (other.model == r.lane.model && sameProject(other, r.lane))
                         }
-                        affected.forEach { retire(it, reset) }
+                        affected.forEach { retire(it, reset, probe = true, error = laneError) }
                     }
                     else -> {
                         r.shortLimits++
                         val advertised = quota?.waitMs ?: DEFAULT_RATE_WAIT_MS
                         // Learn a safer pace only from an explicit requests-per-minute limit.
                         quota?.rpm?.let { rpm -> r.pace = maxOf(r.pace, (60_000L + rpm - 1) / rpm + RETRY_MARGIN_MS) }
-                        if (advertised > MAX_AUTO_RATE_WAIT_MS || r.shortLimits > 4) retire(r.lane, now + UNKNOWN_LIMIT_PARK_MS)
+                        if (advertised > MAX_AUTO_RATE_WAIT_MS || r.shortLimits > 4) retire(r.lane, now + UNKNOWN_LIMIT_PARK_MS, persist = false, probe = true, error = laneError)
                         else cool(r, advertised.coerceAtLeast(1_000) + RETRY_MARGIN_MS)
                     }
                 }
                 requeue(job)
             }
             e.issue == DubIssue.GEMINI_KEY_REJECTED || e.issue == DubIssue.GEMINI_AUTH -> {
-                runtime.keys.filter { it.key == r.lane.key }.forEach { retire(it, now + BAD_KEY_PARK_MS) } // only this key, not its project
+                val keyError = LaneError(e.status, LaneError.Kind.KEY)
+                runtime.keys.filter { it.key == r.lane.key }.forEach { retire(it, now + BAD_KEY_PARK_MS, probe = true, error = keyError) } // only this key, not its project
                 requeue(job)
             }
             e.issue == DubIssue.GEMINI_MODEL && e.status == 404 -> {
-                runtime.keys.filter { it.model == r.lane.model }.forEach { retire(it, now + BAD_KEY_PARK_MS) }
+                val missing = LaneError(404, LaneError.Kind.MODEL_MISSING)
+                runtime.keys.filter { it.model == r.lane.model }.forEach { retire(it, now + BAD_KEY_PARK_MS, persist = false, error = missing) }
                 requeue(job)
             }
-            else -> failed[job.number] = error
+            else -> { r.error = LaneError(e.status, LaneError.Kind.OTHER); failed[job.number] = error }
         }
     }
 
