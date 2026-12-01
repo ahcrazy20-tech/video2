@@ -5,7 +5,6 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertTextContains
 import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.model.SavedVideo
@@ -143,8 +142,8 @@ class DubbingControlTest {
         } }
         compose.onNodeWithTag("dubcontrol.status.v1").assertIsDisplayed().assertTextContains("75%", substring = true)
         compose.onNodeWithTag("dubcontrol.counts.v1").assertTextContains("3 من 4", substring = true)
-        compose.onNodeWithTag("dubcontrol.continue.v1").performScrollTo().performClick()
-        compose.onNodeWithTag("dubcontrol.restart.v1").performScrollTo().performClick()
+        compose.onNodeWithTag("dubcontrol.continue.v1").performClick()
+        compose.onNodeWithTag("dubcontrol.restart.v1").performClick()
         compose.runOnIdle { assertEquals(1, continued); assertEquals(1, restarted) }
     }
 }
