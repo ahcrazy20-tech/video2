@@ -12,10 +12,21 @@ android {
         applicationId = "com.ahcrazy.video2"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        // CI passes -PversionCode=<run number>; the in-app updater compares it with the release tag.
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+        versionName = (project.findProperty("versionName") as String?) ?: "1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
+    }
+
+    // One fixed key for every build so APKs from different CI runs can update each other in place.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("video2-update.jks")
+            storePassword = "video2update"
+            keyAlias = "video2"
+            keyPassword = "video2update"
+        }
     }
 
     buildTypes {

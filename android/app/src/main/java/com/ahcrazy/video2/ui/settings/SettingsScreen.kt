@@ -37,6 +37,10 @@ import com.ahcrazy.video2.core.model.STTProvider
 import com.ahcrazy.video2.core.model.TranslatorProvider
 import com.ahcrazy.video2.core.util.L10n
 import com.ahcrazy.video2.data.AppSettings
+import com.ahcrazy.video2.data.AppUpdater
+import com.ahcrazy.video2.data.UpdateCheck
+import com.ahcrazy.video2.data.UpdateInfo
+import androidx.compose.material3.LinearProgressIndicator
 import com.ahcrazy.video2.ui.components.GlassCard
 import com.ahcrazy.video2.ui.components.PickerRow
 import com.ahcrazy.video2.ui.components.SectionTitle
@@ -192,6 +196,8 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
             }
         }
 
+        UpdateSection(ar)
+
         SectionTitle("ℹ️ " + if (ar) "عن التطبيق" else "About")
         GlassCard(Modifier.fillMaxWidth()) {
             Column {
@@ -249,6 +255,66 @@ private fun ApiKeyRow(title: String, keyId: String, getKeyUrl: String, ar: Boole
                 }
                 msg?.let { Text(it, fontSize = 11.sp, color = V2.Mint, modifier = Modifier.padding(top = 12.dp)) }
             }
+        }
+    }
+}
+
+@Composable
+private fun UpdateSection(ar: Boolean) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var info by remember { mutableStateOf<UpdateInfo?>(null) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var progress by remember { mutableStateOf<Float?>(null) }
+    var apk by remember { mutableStateOf<File?>(null) }
+    val installed = remember { AppUpdater.installedVersionName(ctx) + " (" + AppUpdater.installedVersionCode(ctx) + ")" }
+
+    SectionTitle("🔄 " + if (ar) "تحديث التطبيق" else "App update")
+    GlassCard(Modifier.fillMaxWidth()) {
+        Column {
+            StorageLine(if (ar) "النسخة الحالية" else "Installed version", -1, installed)
+            Button(onClick = {
+                checking = true; msg = null; info = null; apk = null
+                scope.launch {
+                    when (val r = AppUpdater.check(ctx)) {
+                        is UpdateCheck.Available -> info = r.info
+                        UpdateCheck.UpToDate -> msg = if (ar) "أنت على آخر نسخة ✓" else "You're up to date ✓"
+                        is UpdateCheck.Failed -> msg = (if (ar) "تعذّر التحقق: " else "Check failed: ") + r.message
+                    }
+                    checking = false
+                }
+            }, enabled = !checking && progress == null, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Text(if (checking) (if (ar) "جارٍ التحقق…" else "Checking…") else (if (ar) "تحقق من وجود تحديث" else "Check for updates"))
+            }
+            info?.let { u ->
+                Text((if (ar) "نسخة جديدة متاحة: " else "New version available: ") + u.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp))
+                if (u.notes.isNotBlank()) Text(u.notes.take(600), fontSize = 11.sp, color = V2.TextDim, modifier = Modifier.padding(top = 4.dp))
+                progress?.let { p ->
+                    if (p >= 0f) LinearProgressIndicator(progress = { p }, Modifier.fillMaxWidth().padding(top = 8.dp), color = V2.Accent)
+                    else LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp), color = V2.Accent)
+                }
+                Button(onClick = {
+                    val ready = apk
+                    if (ready != null) {
+                        if (AppUpdater.canInstall(ctx)) AppUpdater.install(ctx, ready) else AppUpdater.openInstallPermissionSettings(ctx)
+                        return@Button
+                    }
+                    progress = -1f; msg = null
+                    scope.launch {
+                        try {
+                            val f = AppUpdater.download(ctx, u) { progress = it }
+                            apk = f
+                            if (AppUpdater.canInstall(ctx)) AppUpdater.install(ctx, f)
+                            else { msg = if (ar) "فعّل \"السماح من هذا المصدر\" ثم ارجع واضغط تثبيت." else "Allow installs from this app, then come back and tap Install."; AppUpdater.openInstallPermissionSettings(ctx) }
+                        } catch (e: Exception) { msg = (if (ar) "فشل التنزيل: " else "Download failed: ") + (e.message ?: "") }
+                        progress = null
+                    }
+                }, enabled = progress == null, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Text(if (apk != null) (if (ar) "تثبيت" else "Install") else (if (ar) "تنزيل وتثبيت" else "Download & install"))
+                }
+            }
+            msg?.let { Text(it, fontSize = 11.sp, color = V2.Mint, modifier = Modifier.padding(top = 6.dp)) }
         }
     }
 }

@@ -2,9 +2,14 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths: ["android/**", ".github/workflows/build-android.yml"]
   push:
     branches: [main, "arena/**"]
     paths: ["android/**", ".github/workflows/build-android.yml"]
+
+permissions:
+  contents: write
 
 jobs:
   apk:
@@ -48,9 +53,9 @@ jobs:
         run: |
           if [ -f gradlew ]; then
             chmod +x gradlew
-            ./gradlew :app:assembleDebug --stacktrace
+            ./gradlew :app:assembleDebug -PversionCode=${{ github.run_number }} -PversionName=1.0.${{ github.run_number }} --stacktrace
           else
-            gradle :app:assembleDebug --stacktrace
+            gradle :app:assembleDebug -PversionCode=${{ github.run_number }} -PversionName=1.0.${{ github.run_number }} --stacktrace
           fi
 
       - name: Upload APK
@@ -59,3 +64,16 @@ jobs:
           name: Video2-Android
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      # Every main build becomes a GitHub Release (tag android-<run number>) that the app's
+      # Settings > "Check for updates" reads and installs from.
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/*.apk Video2.apk
+          gh release create "android-${{ github.run_number }}" Video2.apk \
+            --repo "${{ github.repository }}" --target "${{ github.sha }}" \
+            --title "Video2 1.0.${{ github.run_number }}" \
+            --notes "Automatic build of ${{ github.sha }}" --latest

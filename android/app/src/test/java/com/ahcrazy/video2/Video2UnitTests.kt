@@ -10,6 +10,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Video2UnitTests {
+    @Test fun updaterTagParsing() {
+        assertEquals(57, com.ahcrazy.video2.data.AppUpdater.versionCodeFromTag("android-57"))
+        assertEquals(null, com.ahcrazy.video2.data.AppUpdater.versionCodeFromTag("v1.2"))
+        assertTrue(com.ahcrazy.video2.data.AppUpdater.isNewer(58, 57))
+        assertTrue(!com.ahcrazy.video2.data.AppUpdater.isNewer(57, 57))
+    }
+
     @Test fun mediaKindInfer() {
         assertEquals(MediaKind.HLS, MediaKind.infer("https://x/v.m3u8?t=1", null))
         assertEquals(MediaKind.DASH, MediaKind.infer("https://x/v.mpd", null))
