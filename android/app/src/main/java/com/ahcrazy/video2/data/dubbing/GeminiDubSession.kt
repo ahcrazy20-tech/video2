@@ -212,11 +212,12 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
     private suspend fun speakWithFallback(fallback: GeminiSpeechFallback, line: DubLine, take: GeminiTake, output: File): SpeechPcmHint {
         val ctx = currentCoroutineContext()
         val wav = try {
-            fallback.synthesize(line, direction, output)
+            val hint = fallback.synthesize(line, direction, output)
             ctx.ensureActive()
-            canonicalWav(output.readBytes()) ?: throw DubFailure(DubIssue.SYNTHESIS, line.number)
+            val pcm = readSpeechWav(output, hint)
+            pcmToWav(DUB_SAMPLE_RATE, resampleLinear(pcm.samples, pcm.rate, DUB_SAMPLE_RATE))
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { throw SkipDubLine(line.number, (e.cause ?: e).message ?: e.javaClass.simpleName) }
+        catch (e: Exception) { throw SkipDubLine(line.number, if (e is EngineChainFailure) e.message.orEmpty() else describeEngineFailure(e)) }
         output.writeBytes(wav)
         synchronized(storeLock) { resume?.save(take, wav); cache.put(take, wav) }
         return SpeechPcmHint.GEMINI_PCM16
@@ -364,8 +365,8 @@ internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubA
     return directGeminiCast(attribution, votes, cues).copy(skippedScenes = failed.size)
 }
 
-private const val BATCH_MAX_LINES = 4
-private const val BATCH_MAX_CHARS = 420
+private const val BATCH_MAX_LINES = 8
+private const val BATCH_MAX_CHARS = 800
 
 internal fun batchWeight(text: String) = text.count { !it.isWhitespace() }.coerceAtLeast(1)
 

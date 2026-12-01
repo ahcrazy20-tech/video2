@@ -48,8 +48,8 @@ private const val EDGE_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
 private const val EDGE_VERSION = "143.0.3650.75"
 private const val EDGE_URL = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
 private const val EDGE_FORMAT = "audio-24khz-48kbitrate-mono-mp3"
-private const val EDGE_TIMEOUT_MS = 30_000L
-private const val EDGE_ATTEMPTS = 3
+private const val EDGE_TIMEOUT_MS = 20_000L
+private const val EDGE_ATTEMPTS = 2
 
 internal val edgeHttp by lazy {
     OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).pingInterval(0, TimeUnit.SECONDS).build()
@@ -270,33 +270,59 @@ internal class EdgeSpeechFallback(private val engine: EdgeTtsEngine, private val
     }
 }
 
+/** Why an engine could not speak a line, in a few words: the issue name, or the root cause (e.g. "ProtocolException: ... 403"). */
+internal fun describeEngineFailure(e: Throwable): String {
+    val root = generateSequence(e) { it.cause }.last()
+    val head = (e as? DubFailure)?.issue?.name
+    val tail = if (root === e && head != null) null else "${root.javaClass.simpleName}: ${root.message.orEmpty().take(90)}"
+    return listOfNotNull(head, tail).joinToString(" / ").ifBlank { root.javaClass.simpleName }
+}
+
+/** Every engine failed on one line; [message] says why for each of them. */
+internal class EngineChainFailure(message: String) : Exception(message)
+
 /**
- * Tries [first] (Groq Orpheus) and, when it cannot speak a line (terms not accepted, out of quota, offline), speaks it
- * with [last] (Edge). After a Groq failure it is skipped for a few minutes so each line doesn't wait for it again.
+ * Tries [first] (Groq Orpheus), then [last] (Edge), then [device] (the phone's own voice, no network, no quota) so a
+ * line is only left unspoken when all of them fail. After an engine fails it is skipped for a few minutes so each line
+ * doesn't wait for it again. The reasons of the latest failure of each engine are kept in [notes].
  */
 internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, private val last: GeminiSpeechFallback,
                                      private val validate: (File, SpeechPcmHint) -> Unit = { file, hint -> readSpeechWav(file, hint) },
-                                     private val now: () -> Long = System::currentTimeMillis) : GeminiSpeechFallback {
+                                     private val now: () -> Long = System::currentTimeMillis,
+                                     var device: GeminiSpeechFallback? = null) : GeminiSpeechFallback {
     private var skipFirstUntil = 0L
-    override val active: Boolean get() = first?.active == true || last.active
+    private var skipLastUntil = 0L
+    private val failures = linkedMapOf<String, String>()
+    override val active: Boolean get() = first?.active == true || last.active || device?.active == true
+
+    /** Latest failure reason per engine ("Groq", "Edge", "Phone"). */
+    val notes: Map<String, String> get() = synchronized(failures) { failures.toMap() }
 
     override suspend fun activate() { (first ?: last).activate() }
 
-    override suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint {
-        if (first != null && now() >= skipFirstUntil) {
-            first.activate()
-            try {
-                val hint = first.synthesize(line, direction, output)
-                // A file the pipeline cannot read counts as a Groq failure, so Edge speaks the line instead of the dub stopping.
-                validate(output, hint)
-                return hint
-            }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { skipFirstUntil = now() + GROQ_SKIP_MS }
-        }
-        last.activate()
-        return last.synthesize(line, direction, output)
+    private suspend fun attempt(name: String, engine: GeminiSpeechFallback, line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint? {
+        engine.activate()
+        return try {
+            val hint = engine.synthesize(line, direction, output)
+            // A file the pipeline cannot read counts as a failure of that engine, so the next one speaks the line.
+            validate(output, hint)
+            hint
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { synchronized(failures) { failures[name] = describeEngineFailure(e) }; null }
     }
 
-    private companion object { const val GROQ_SKIP_MS = 5 * 60_000L }
+    override suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint {
+        if (first != null && now() >= skipFirstUntil) {
+            attempt("Groq", first, line, direction, output)?.let { return it }
+            skipFirstUntil = now() + SKIP_MS
+        }
+        if (device == null || now() >= skipLastUntil) {
+            attempt("Edge", last, line, direction, output)?.let { return it }
+            if (device != null) skipLastUntil = now() + SKIP_MS
+        }
+        if (device != null) attempt("Phone", device, line, direction, output)?.let { return it }
+        throw EngineChainFailure(notes.entries.joinToString("; ") { "${it.key}: ${it.value}" }.ifBlank { "no engine" })
+    }
+
+    private companion object { const val SKIP_MS = 5 * 60_000L }
 }

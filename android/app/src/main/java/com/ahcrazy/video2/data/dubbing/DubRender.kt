@@ -134,7 +134,9 @@ private fun tryFitSpeech(spoken: ShortArray, frames: Int, check: () -> Unit): Sh
 internal fun fitSpeech(pcm: SpeechPcm, frames: Int, line: Int, check: () -> Unit = {}): ShortArray =
     tryFitSpeech(prepareSpeech(pcm, line, check), frames, check) ?: throw DubFailure(DubIssue.CUE_TOO_LONG, line)
 
-internal data class DubRenderReport(val fittedInGap: Int, val skipped: List<Int>, val unspoken: List<Int> = emptyList())
+internal data class DubRenderReport(val fittedInGap: Int, val skipped: List<Int>, val unspoken: List<Int> = emptyList(),
+                                    /** Why lines were left unspoken (engine failure text) and how many lines each reason covers. */
+                                    val reasons: Map<String, Int> = emptyMap())
 
 internal fun checkDubSpace(directory: File, plan: DubPlan) {
     if (directory.usableSpace < plan.frames * 2 + 16L * 1024 * 1024) throw DubFailure(DubIssue.DISK)
@@ -150,6 +152,7 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
     val check: () -> Unit = { context.ensureActive() }
     val skipped = mutableListOf<Int>()
     val unspoken = mutableListOf<Int>()
+    val reasons = linkedMapOf<String, Int>()
     var fittedInGap = 0
     try {
         checkDubSpace(output.absoluteFile.parentFile ?: throw DubFailure(DubIssue.DISK), plan)
@@ -160,7 +163,7 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
             plan.lines.forEachIndexed { i, line ->
                 check()
                 val hint = try { synthesize(line, scratch) }
-                catch (_: SkipDubLine) { unspoken += line.number; progress(i + 1, plan.lines.size); return@forEachIndexed }
+                catch (e: SkipDubLine) { unspoken += line.number; reasons.merge(e.reason, 1, Int::plus); progress(i + 1, plan.lines.size); return@forEachIndexed }
                 val pcm = try { readSpeechWav(scratch, hint, check) }
                 catch (e: DubFailure) { throw DubFailure(e.issue, line.number) }
                 val speech = prepareSpeech(pcm, line.number, check)
@@ -188,7 +191,7 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
             if (skipped.size + unspoken.size == plan.lines.size) throw DubFailure(DubIssue.CUE_TOO_LONG, skipped.firstOrNull())
             timeline.finish()
         }
-        return DubRenderReport(fittedInGap, skipped.toList(), unspoken.toList())
+        return DubRenderReport(fittedInGap, skipped.toList(), unspoken.toList(), reasons.toMap())
     } finally { scratch.delete() }
 }
 
@@ -196,7 +199,9 @@ internal sealed interface DubSelection {
     class Device(val voice: DubVoice, val preferredEngine: String?) : DubSelection
     class Azure(val voice: DubVoice, val config: AzureDubConfig) : DubSelection
     class Gemini(val session: GeminiDubSession, val api: GeminiDubApi, val options: GeminiOptions,
-                 val fallback: GeminiSpeechFallback? = null) : DubSelection
+                 val fallback: GeminiSpeechFallback? = null,
+                 /** The phone's own offline voice: the last engine tried for a line when Groq and Edge both fail. */
+                 val deviceVoice: DubVoice? = null, val deviceEngine: String? = null) : DubSelection
 }
 
 private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection: DubSelection, output: File,
@@ -216,7 +221,24 @@ private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection:
             val engine = AzureDubEngine(selection.config)
             render { line, scratch -> engine.synthesize(selection.voice, line, scratch) }
         }
-        is DubSelection.Gemini -> render { line, scratch -> selection.session.synthesize(selection.api, selection.options, line, scratch, selection.fallback) }
+        is DubSelection.Gemini -> {
+            val chain = selection.fallback as? ChainedSpeechFallback
+            val voice = selection.deviceVoice
+            suspend fun gemini() = render { line, scratch ->
+                selection.session.synthesize(selection.api, selection.options, line, scratch, selection.fallback)
+            }
+            if (chain == null || voice == null) gemini() else {
+                var started = false
+                try {
+                    AndroidDubEngine.use(context) { engine ->
+                        engine.select(voice, selection.deviceEngine)
+                        chain.device = DeviceSpeechFallback(engine)
+                        started = true
+                        try { gemini() } finally { chain.device = null }
+                    }
+                } catch (e: DubFailure) { if (started) throw e else gemini() }
+            }
+        }
     }
 }
 

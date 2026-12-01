@@ -311,7 +311,12 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         val fallback = ChainedSpeechFallback(groqFallback, EdgeSpeechFallback(EdgeTtsEngine(ctx.cacheDir)) {
             withContext(Dispatchers.Main.immediate) { usingGroq = true }
         })
-        return DubSelection.Gemini(session, api, options, fallback)
+        val deviceVoice = catalog?.let { c ->
+            val lang = if (options.egyptianArabic) "ar" else (options.language ?: "ar").substringBefore('-').lowercase()
+            val tag = c.dialects(lang).let { tags -> if ("ar-EG" in tags) "ar-EG" else tags.firstOrNull() }
+            tag?.let { c.forDialect(it).firstOrNull { v -> !v.needsDownload && !v.network } }
+        }
+        return DubSelection.Gemini(session, api, options, fallback, deviceVoice, catalog?.preferredEngine)
     }
     DisposableEffect(activity) {
         val lifecycle = LifecycleEventObserver { _, event ->
@@ -504,8 +509,9 @@ internal fun TightCueDialog(ar: Boolean, line: Int, onDecision: (Boolean) -> Uni
 private fun DubRenderReport.savedMessage(ar: Boolean): String {
     if (unspoken.isNotEmpty()) {
         val n = unspoken.take(8).joinToString(", ") + if (unspoken.size > 8) "…" else ""
-        return if (ar) "الدبلجة اتحفظت، بس ${unspoken.size} سطر محدّش من المحرّكات قدر ينطقه ($n). اضغط «كمّل» تاني وهيحاول السطور دي بس."
-            else "Dub saved, but no engine could speak ${unspoken.size} lines ($n). Press continue to retry only those."
+        val why = reasons.entries.sortedByDescending { it.value }.take(3).joinToString("\n") { "• ${it.value} سطر: ${it.key.take(160)}" }
+        return if (ar) "الدبلجة اتحفظت، بس ${unspoken.size} سطر محدّش من المحرّكات قدر ينطقه ($n). اضغط «كمّل» تاني وهيحاول السطور دي بس.\nالسبب:\n$why"
+            else "Dub saved, but no engine could speak ${unspoken.size} lines ($n). Press continue to retry only those.\nWhy:\n$why"
     }
     if (skipped.isEmpty()) return if (ar) "الدبلجة اتحفظت. ارجع للمكتبة وشغّل الفيديو." else "Dub saved. Play the video from your library."
     val numbers = skipped.take(8).joinToString(", ") + if (skipped.size > 8) "…" else ""
