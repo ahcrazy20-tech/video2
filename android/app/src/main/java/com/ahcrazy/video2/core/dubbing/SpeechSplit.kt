@@ -163,7 +163,7 @@ internal fun canonicalWav(bytes: ByteArray): ByteArray? {
             val remaining = (bytes.size - body).toLong()
             val size = if (declared == 0L || declared > remaining) remaining else declared
             val frames = (size / (2 * channels)).toInt()
-            if (frames < 50) return null
+            if (frames < 1) return null
             val view = ByteBuffer.wrap(bytes, body, frames * 2 * channels).order(ByteOrder.LITTLE_ENDIAN)
             val samples = ShortArray(frames) { var sum = 0; repeat(channels) { sum += view.short.toInt() }; (sum / channels).toShort() }
             return pcmToWav(rate, samples)
