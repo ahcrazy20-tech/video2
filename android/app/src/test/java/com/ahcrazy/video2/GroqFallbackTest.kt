@@ -228,10 +228,10 @@ class GroqFallbackTest {
         assertFalse(fallback.active)
         // ...then the quota runs out: line 2 and everything after is Groq, and Gemini isn't asked again.
         status = 429
-        assertEquals(SpeechPcmHint.HEADER, session.synthesize(api, options, lines[1], out, fallback))
+        assertEquals(SpeechPcmHint.GEMINI_PCM16, session.synthesize(api, options, lines[1], out, fallback))
         assertTrue(fallback.active)
         val sent = requests.size
-        assertEquals(SpeechPcmHint.HEADER, session.synthesize(api, options, lines[2], out, fallback))
+        assertEquals(SpeechPcmHint.GEMINI_PCM16, session.synthesize(api, options, lines[2], out, fallback))
         assertEquals(sent, requests.size)
         assertEquals(listOf(2, 3), fallback.lines)
         // Line 1 is still the Gemini take (cached): no new request and not Groq.
