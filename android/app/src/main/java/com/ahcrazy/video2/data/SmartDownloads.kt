@@ -10,6 +10,7 @@ import com.ahcrazy.video2.core.model.DownloadAuth
 import com.ahcrazy.video2.core.model.HlsVariant
 import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.core.model.MediaProblem
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -19,7 +20,18 @@ import okhttp3.HttpUrl
 internal object SmartServers {
     const val privacy = "https://yt.chocolatemoo53.com/privacy"
     const val owner = "chocolatemoo53.com"
-    val endpoints = listOf("https://yt.$owner", "https://eu.yt.$owner").map { checkNotNull(resolverEndpoint(it)) }
+    val primary = listOf("https://yt.$owner", "https://eu.yt.$owner").map { checkNotNull(resolverEndpoint(it)) }
+
+    /** Other public instances, tried only when the primary operator fails (HTTP 500, down, blocked). */
+    val fallbackInvidious = listOf("https://inv.nadeko.net", "https://yewtu.be", "https://invidious.nerdvpn.de")
+        .map { checkNotNull(resolverEndpoint(it)) }
+    val fallbackPiped = listOf("https://pipedapi.kavin.rocks", "https://pipedapi.adminforge.de")
+        .map { checkNotNull(resolverEndpoint(it)) }
+    val endpoints = primary + fallbackInvidious + fallbackPiped
+
+    fun typeOf(server: HttpUrl): ResolverType = if (server in fallbackPiped) ResolverType.PIPED else ResolverType.INVIDIOUS
+    /** Everything except the independent fallback instances shares the primary operator's quota. */
+    fun isPrimary(server: HttpUrl) = server !in fallbackInvidious && server !in fallbackPiped
 
     // Include affiliated media hosts without trusting similarly named domains.
     fun cooldownGroup(host: String): String {
@@ -113,27 +125,34 @@ internal class SmartDownloads(
         if (!permitServers()) return failure
 
         return resolving.withLock {
-            cooldowns.active(SmartServers.owner)?.let { pause ->
-                return@withLock limited(blockedStep?.takeIf { it.first == pause }?.second ?: SmartStep(SmartPhase.LOOKUP), pause)
-            }
             val preferred = lastWorking?.takeIf { nowMs() - it.first in 0..240_000 }?.second
-            val order = (listOfNotNull(preferred) + servers).distinct().take(2)
+            val all = (listOfNotNull(preferred) + servers).distinct()
+            val ownerPause = cooldowns.active(SmartServers.owner)
+            // A pause on the primary operator must not block the independent fallback servers.
+            val order = (if (ownerPause != null) all.filterNot(SmartServers::isPrimary) else all).take(5)
+            if (order.isEmpty() && ownerPause != null) {
+                return@withLock limited(blockedStep?.takeIf { it.first == ownerPause }?.second ?: SmartStep(SmartPhase.LOOKUP), ownerPause)
+            }
             var externalFailure = failure
             for (server in order) {
                 val lookup = SmartStep(SmartPhase.LOOKUP, server.host)
                 progress(lookup)
                 val found = try {
-                    withTimeoutOrNull(12_000) { resolve(server, video, if (offerQualities) 0 else maxHeight, request.title) }
-                        ?: throw ResolverFailure(ResolverProblem.NETWORK)
+                    lookupWithRetry(server, video, if (offerQualities) 0 else maxHeight, request.title)
                 } catch (e: ResolverFailure) {
                     if (e.problem == ResolverProblem.LIMIT || e.status == 429) {
-                        val pause = cooldowns.hold(SmartServers.owner, e.host ?: server.host, e.retryAfterMillis, e.retryAtMs)
+                        val pause = cooldowns.hold(if (SmartServers.isPrimary(server)) SmartServers.owner else server.host,
+                            e.host ?: server.host, e.retryAfterMillis, e.retryAtMs)
                         blockedStep = pause to lookup
-                        return@withLock limited(lookup, pause)
+                        externalFailure = limited(lookup, pause)
+                        // A limit on the primary operator stops its other region; only independent fallbacks are still tried.
+                        if (order.drop(order.indexOf(server) + 1).none { !SmartServers.isPrimary(it) }) return@withLock externalFailure
+                        continue
                     }
                     externalFailure = SmartResult.Unavailable(resolver = e.problem, httpStatus = e.status,
                         protected = e.problem == ResolverProblem.PROTECTED, step = lookup)
-                    if (e.problem in setOf(ResolverProblem.ACCESS, ResolverProblem.PROTECTED)) return@withLock externalFailure
+                    // Only a real protection verdict ends the search; one refusing server may be blocked while another works.
+                    if (e.problem == ResolverProblem.PROTECTED) return@withLock externalFailure
                     continue
                 }
                 val stage = SmartStep(SmartPhase.MEDIA, server.host)
@@ -157,7 +176,7 @@ internal class SmartDownloads(
                             return@withTimeoutOrNull ready(candidate.copy(media = verified), offerQualities, others)
                         }
                         if (verified.probeHttpStatus == 429) {
-                            val pause = cooldowns.hold(SmartServers.owner, verified.probeHost ?: server.host, null, verified.probeRetryAtMs)
+                            val pause = cooldowns.hold(if (SmartServers.isPrimary(server)) SmartServers.owner else server.host, verified.probeHost ?: server.host, null, verified.probeRetryAtMs)
                             blockedStep = pause to stage
                             return@withTimeoutOrNull limited(stage, pause)
                         }
@@ -178,6 +197,21 @@ internal class SmartDownloads(
                 if (result.protected || result.media == MediaProblem.SIGN_IN || result.httpStatus in setOf(401, 429)) return@withLock result
             }
             externalFailure
+        }
+    }
+
+    /** One quick retry for a transient server error (HTTP 5xx / dropped connection), then the next server takes over. */
+    private suspend fun lookupWithRetry(server: HttpUrl, video: YouTubeVideo, height: Int, title: String?): List<DetectedMedia> {
+        var attempt = 0
+        while (true) {
+            try {
+                return withTimeoutOrNull(12_000) { resolve(server, video, height, title) }
+                    ?: throw ResolverFailure(ResolverProblem.NETWORK)
+            } catch (e: ResolverFailure) {
+                val transient = e.problem == ResolverProblem.NETWORK && (e.status == null || e.status in 500..599)
+                if (!transient || ++attempt > 1) throw e
+                delay(700)
+            }
         }
     }
 
