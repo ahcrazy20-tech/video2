@@ -98,8 +98,11 @@ internal fun DubbingPanel(
     var dialectOverride by remember { mutableStateOf<String?>(null) }
     var voiceOverride by remember { mutableStateOf<String?>(null) }
     var allowNetwork by remember { mutableStateOf(false) }
+    val speedPrefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("gemini-speed", android.content.Context.MODE_PRIVATE)
     var geminiOptions by remember(source, provider) { mutableStateOf(GeminiOptions(false, false,
-        egyptianArabic = preferred.language == "ar" && preferred.country in setOf("", "EG"))) }
+        egyptianArabic = preferred.language == "ar" && preferred.country in setOf("", "EG"),
+        parallelLanes = speedPrefs.getInt("lanes", 6).coerceIn(1, 10), speechFlash = speedPrefs.getBoolean("flash", true),
+        speechLite = speedPrefs.getBoolean("lite", true), mixModels = speedPrefs.getBoolean("mix", false))) }
     var picker by remember { mutableStateOf<Picker?>(null) }
     val language = languageOverride ?: preferred.language
     val defaultDialect = remember(catalog, language, preferred) {
@@ -154,6 +157,8 @@ internal fun DubbingPanel(
                 onOptions = {
                     if (geminiOptions.allowModelFallback != it.allowModelFallback) onGeminiFallbackChange()
                     geminiOptions = it
+                    speedPrefs.edit().putInt("lanes", it.parallelLanes).putBoolean("flash", it.speechFlash)
+                        .putBoolean("lite", it.speechLite).putBoolean("mix", it.mixModels).apply()
                     onChoiceChanged()
                 }, onDirection = onGeminiDirection, onSettings = onGeminiSettings,
                 onResume = { onGeminiResume(geminiOptions) }, onRetrySkipped = { onGeminiRetrySkipped(geminiOptions) },
@@ -216,6 +221,7 @@ internal fun DubbingPanel(
                     style = MaterialTheme.typography.bodySmall, color = V2.Gold,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
+            state.gemini.lanes?.let { LaneStatusList(ar, it) }
             state.gemini.waiting?.let { wait ->
                 val left = countdownSeconds(wait.untilMs, wait.seconds)
                 val key = if (wait.keyCount > 1) (if (ar) " · مفتاح ${wait.keyIndex + 1} من ${wait.keyCount}" else " · key ${wait.keyIndex + 1} of ${wait.keyCount}") else ""

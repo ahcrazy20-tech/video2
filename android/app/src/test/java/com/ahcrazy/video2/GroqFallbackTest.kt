@@ -268,6 +268,27 @@ class GroqFallbackTest {
         assertEquals(DubIssue.GEMINI_LIMIT, failure.issue)
     }
 
+    @Test fun parallelPrefetchOnlyGeneratesMissingLinesAndTheRenderThenNeedsNoRequests() = runBlocking<Unit> {
+        val dir = temp.newFolder("prefetch")
+        val requests = mutableListOf<Request>()
+        val (first, api, lines) = session(DubResume(dir), requests) { 200 }
+        first.synthesize(api, options, lines[0], temp.newFile("seed.wav")) // line 1 was finished by an earlier run
+        requests.clear()
+        val lanes = listOf(com.ahcrazy.video2.data.dubbing.TtsLane(0, com.ahcrazy.video2.data.dubbing.GeminiDubModel.SPEAK),
+            com.ahcrazy.video2.data.dubbing.TtsLane(0, com.ahcrazy.video2.data.dubbing.GeminiDubModel.SPEAK_LITE))
+        val settings = com.ahcrazy.video2.data.dubbing.TtsSettings(mixModels = true)
+        val scheduler = com.ahcrazy.video2.data.dubbing.TtsScheduler(lanes, settings, paceMs = 0, pause = {})
+        val outcome = first.prefetchSpeech(api, options, scheduler) {}!!
+        assertEquals(setOf(2, 3), outcome.done)
+        assertEquals(2, requests.size)
+        val models = requests.map { it.url.encodedPath.substringAfterLast('/').substringBefore(':') }.toSet()
+        assertEquals(setOf("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"), models)
+        // The in-order render now finds every line ready, and a second prefetch (a resume) has nothing left to do.
+        lines.forEach { first.synthesize(api, options, it, temp.newFile()) }
+        assertEquals(2, requests.size)
+        assertNull(first.prefetchSpeech(api, options, scheduler) {})
+    }
+
     @Test fun savedSpeakerAnalysisIsReusedOnlyForTheSameSourceAndCoveringEveryCue() {
         val plan = planDub(listOf(SubCue(0, 1.0, 1.9, "إنت سمعت؟"), SubCue(1, 3.0, 3.9, "أيوه"), SubCue(2, 5.0, 5.9, "تمام")), 7.0)
         val original = direction(listOf(GeminiRegister.MASCULINE, GeminiRegister.FEMININE, GeminiRegister.MASCULINE))

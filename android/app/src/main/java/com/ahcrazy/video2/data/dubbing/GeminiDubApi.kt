@@ -270,6 +270,16 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
         }
 
     suspend fun synthesize(take: GeminiTake, line: Int? = null, checkSource: () -> Unit = {}): ByteArray = routed(GeminiTask.SPEECH) { model, cfg ->
+        speech(take, line, model, cfg, checkSource)
+    }
+
+    /** One speech request on an exact key and model, with no routing or waiting: the lane scheduler owns that. */
+    suspend fun synthesizeOn(take: GeminiTake, line: Int?, key: Int, model: GeminiDubModel, checkSource: () -> Unit = {}): ByteArray =
+        speech(take, line, model, configs[key.coerceIn(configs.indices)], checkSource)
+
+    val keyCount: Int get() = configs.size
+
+    private suspend fun speech(take: GeminiTake, line: Int?, model: GeminiDubModel, cfg: GeminiDubConfig, checkSource: () -> Unit): ByteArray {
         checkSource()
         val parts = generate(model, takeRequest(take), MAX_TTS_JSON, line, cfg)
         val audio = parts.mapNotNull { it.optJSONObject("inlineData") }.singleOrNull()
@@ -280,7 +290,7 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
         val wav = try { Base64.getDecoder().decode(data) }
         catch (_: IllegalArgumentException) { throw DubFailure(DubIssue.AUDIO_FORMAT, line) }
         if (wav.size !in 46..MAX_TAKE_BYTES) throw DubFailure(DubIssue.AUDIO_FORMAT, line)
-        wav
+        return wav
     }
 
     private suspend fun generate(model: GeminiDubModel, body: RequestBody, limit: Long, line: Int? = null,

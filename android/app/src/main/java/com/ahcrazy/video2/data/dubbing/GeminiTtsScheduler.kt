@@ -1,0 +1,295 @@
+package com.ahcrazy.video2.data.dubbing
+
+import com.ahcrazy.video2.core.dubbing.DubFailure
+import com.ahcrazy.video2.core.dubbing.DubIssue
+import com.ahcrazy.video2.core.dubbing.GeminiTake
+import com.ahcrazy.video2.core.media.DEFAULT_RATE_WAIT_MS
+import com.ahcrazy.video2.core.media.MAX_AUTO_RATE_WAIT_MS
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.yield
+
+/** One lane = one Gemini key with one speech model. Quotas are per project and per model, so each lane has its own limiter. */
+internal data class TtsLane(val key: Int, val model: GeminiDubModel) {
+    val label: String get() = "${key + 1}·${model.id}"
+}
+
+internal enum class LaneState { ACTIVE, COOLING, RETIRED }
+
+internal data class LaneStatus(val lane: TtsLane, val state: LaneState, val done: Int, val untilMs: Long, val busy: Boolean)
+
+internal data class TtsProgress(val done: Int, val total: Int, val lanes: List<LaneStatus>, val linesPerMin: Double,
+                                val etaSeconds: Int?, val otherModelLines: Int)
+
+internal data class TtsSettings(
+    val models: List<GeminiDubModel> = listOf(GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE),
+    val maxLanes: Int = DEFAULT_MAX_LANES,
+    /** true: any lane takes any line (fastest). false: a speaker's lines stay on one model (steadier voice). */
+    val mixModels: Boolean = false,
+) {
+    companion object { const val DEFAULT_MAX_LANES = 6; const val MAX_LANES = 10 }
+}
+
+/**
+ * The lanes to run: every key with every selected model, capped at [TtsSettings.maxLanes].
+ * Keys from the same Google project ([projectOf] returns the same id) share one quota per model, so only the first
+ * of them gets a lane for that model; the others would only fight over the same limit.
+ */
+internal fun buildTtsLanes(keyCount: Int, settings: TtsSettings, projectOf: (Int) -> String? = { null }): List<TtsLane> {
+    val models = settings.models.filter { it == GeminiDubModel.SPEAK || it == GeminiDubModel.SPEAK_LITE }.distinct()
+    if (keyCount <= 0 || models.isEmpty()) return emptyList()
+    val seen = mutableSetOf<String>()
+    return (0 until keyCount).flatMap { k -> models.map { TtsLane(k, it) } }
+        .filter { lane -> seen.add(projectOf(lane.key)?.let { "p$it:${lane.model.id}" } ?: "k${lane.key}:${lane.model.id}") }
+        .take(settings.maxLanes.coerceIn(1, TtsSettings.MAX_LANES))
+}
+
+internal class TtsJob(val number: Int, val take: GeminiTake) {
+    var attempts = 0
+    val avoid = mutableSetOf<TtsLane>()
+}
+
+/** [leftover] never reached a lane (all retired); [failed] had their own error. Both fall back to the normal path. */
+internal class TtsOutcome(val done: Set<Int>, val failed: Map<Int, Throwable>, val leftover: List<Int>)
+
+private const val MAX_JOB_ATTEMPTS = 6
+private const val RETRY_MARGIN_MS = 250L
+private val TRANSIENT_BACKOFF_MS = longArrayOf(2_000L, 6_000L, 15_000L)
+private const val BAD_KEY_PARK_MS = 60 * 60_000L
+private const val UNKNOWN_LIMIT_PARK_MS = 10 * 60_000L
+
+/**
+ * Spreads speech lines over several (key, model) lanes that pull from one shared queue, so throughput grows with the
+ * number of lanes instead of waiting on one model one request at a time.
+ * - Each lane spaces its own requests ([paceMs]); other lanes keep working while one waits.
+ * - A per-minute 429 only cools that lane. A daily/zero/project 429 retires it (and, for a project cap, its key).
+ * - A 503 or dropped connection backs that lane off and hands the line to a different lane.
+ * - When no lane is left, the unfinished lines are returned so the normal path (other keys, Groq) can finish them.
+ */
+internal class TtsScheduler(
+    private val lanes: List<TtsLane>,
+    private val settings: TtsSettings = TtsSettings(),
+    private val paceMs: Long = 4_500L,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val wallClock: () -> Long = System::currentTimeMillis,
+    private val pause: suspend (Long) -> Unit = { delay(it) },
+    /** Persist a retirement (survives a restart). */
+    private val park: (TtsLane, Long) -> Unit = { _, _ -> },
+    /** True if the lane is parked from an earlier run. */
+    private val parked: (TtsLane) -> Boolean = { false },
+    /** Google project id of a key (null = unknown). Keys of one project share their quota. */
+    private val projectOf: (Int) -> String? = { null },
+) {
+    private class LaneRuntime(val lane: TtsLane, var pace: Long) {
+        var state = LaneState.ACTIVE
+        var until = 0L          // wall clock end of cooling or retirement
+        var nextAt = 0L         // monotonic time of the next allowed request
+        var done = 0
+        var busy = false
+        var transientStreak = 0
+        var shortLimits = 0
+    }
+
+    private fun group(lane: TtsLane) = projectOf(lane.key)?.let { "p$it:${lane.model.id}" } ?: "k${lane.key}:${lane.model.id}"
+    private fun sameProject(a: TtsLane, b: TtsLane) = a.key == b.key || projectOf(a.key)?.let { it == projectOf(b.key) } == true
+    private val groupNext = mutableMapOf<String, Long>()
+    private val lock = Mutex()
+    private val runtime = lanes.associateWith { LaneRuntime(it, paceMs) }
+    private val pending = ArrayDeque<TtsJob>()
+    private var inFlight = 0
+    private var total = 0
+    private val doneLines = mutableSetOf<Int>()
+    private val failed = mutableMapOf<Int, Throwable>()
+    private val speakerModel = mutableMapOf<String, GeminiDubModel>()
+    private val initialModel = mutableMapOf<String, GeminiDubModel>()
+    private var otherModel = 0
+    private var startedAt = 0L
+
+    private fun live(r: LaneRuntime) = r.state != LaneState.RETIRED
+    private fun liveModels() = runtime.values.filter(::live).map { it.lane.model }.toSet()
+
+    private fun retire(lane: TtsLane, untilMs: Long, persist: Boolean = true) {
+        val r = runtime.getValue(lane)
+        r.state = LaneState.RETIRED
+        r.until = untilMs
+        if (persist) park(lane, untilMs)
+    }
+
+    private fun assignSpeakers(jobs: List<TtsJob>) {
+        speakerModel.clear()
+        val models = liveModels().toList().sortedBy { it.ordinal }
+        if (models.isEmpty()) return
+        val laneCount = models.associateWith { m -> runtime.values.count { live(it) && it.lane.model == m }.coerceAtLeast(1) }
+        val load = models.associateWith { 0.0 }.toMutableMap()
+        jobs.groupBy { it.take.voice }.entries.sortedByDescending { it.value.size }.forEach { (voice, lines) ->
+            val pick = models.minByOrNull { load.getValue(it) / laneCount.getValue(it) } ?: models.first()
+            speakerModel[voice] = pick
+            load[pick] = load.getValue(pick) + lines.size
+        }
+        initialModel.clear(); initialModel.putAll(speakerModel)
+    }
+
+    /** The model a speaker's lines are generated with. If that model has no live lane any more, the speaker moves. */
+    private fun modelFor(voice: String): GeminiDubModel? {
+        val models = liveModels()
+        if (models.isEmpty()) return null
+        val current = speakerModel[voice]
+        if (current != null && current in models) return current
+        val counts = pending.groupBy { it.take.voice }.mapValues { it.value.size }
+        val loads = models.associateWith { m -> speakerModel.entries.filter { it.value == m }.sumOf { counts[it.key] ?: 0 } }
+        return models.minByOrNull { loads.getValue(it) }!!.also { speakerModel[voice] = it }
+    }
+
+    private fun eligible(job: TtsJob, r: LaneRuntime): Boolean {
+        // A line that just failed on this lane goes to a different one, unless this is the only lane left.
+        if (r.lane in job.avoid && runtime.values.any { live(it) && it.lane !in job.avoid }) return false
+        if (settings.mixModels) return true
+        val model = modelFor(job.take.voice) ?: return false
+        return model == r.lane.model
+    }
+
+    private fun claim(r: LaneRuntime): TtsJob? {
+        val job = pending.firstOrNull { eligible(it, r) } ?: return null
+        pending.remove(job)
+        inFlight++
+        r.busy = true
+        if (!settings.mixModels && initialModel[job.take.voice] != r.lane.model) otherModel++
+        return job
+    }
+
+    private fun snapshot(): TtsProgress {
+        val elapsedMin = (clock() - startedAt).coerceAtLeast(1L) / 60_000.0
+        val rate = if (doneLines.isEmpty()) 0.0 else doneLines.size / elapsedMin
+        val remaining = total - doneLines.size - failed.size
+        val eta = if (rate > 0.0 && remaining > 0) (remaining / rate * 60).toInt() else null
+        return TtsProgress(doneLines.size, total, runtime.values.map {
+            LaneStatus(it.lane, it.state, it.done, it.until, it.busy)
+        }, rate, eta, otherModel)
+    }
+
+    private fun finished() = inFlight == 0 && (pending.isEmpty() || runtime.values.none(::live))
+
+    /**
+     * Runs [jobs] on the lanes. [synth] makes one request on one lane; [onDone] stores the finished audio (called
+     * from a lane's coroutine, one at a time per line). Never throws for a failed line: see [TtsOutcome].
+     */
+    suspend fun run(jobs: List<TtsJob>, synth: suspend (TtsJob, TtsLane) -> ByteArray,
+                    onDone: suspend (TtsJob, ByteArray) -> Unit, onProgress: suspend (TtsProgress) -> Unit = {}): TtsOutcome {
+        if (jobs.isEmpty() || lanes.isEmpty()) return TtsOutcome(emptySet(), emptyMap(), jobs.map { it.number })
+        lock.withLock {
+            pending.clear(); pending.addAll(jobs.sortedBy { it.number })
+            total = jobs.size
+            startedAt = clock()
+            runtime.values.forEach { if (parked(it.lane)) { it.state = LaneState.RETIRED; it.until = wallClock() } }
+            assignSpeakers(jobs)
+        }
+        onProgress(lock.withLock { snapshot() })
+        coroutineScope {
+            for (lane in lanes) launch { worker(runtime.getValue(lane), synth, onDone, onProgress) }
+        }
+        return lock.withLock {
+            TtsOutcome(doneLines.toSet(), failed.toMap(), pending.map { it.number })
+        }
+    }
+
+    private suspend fun worker(r: LaneRuntime, synth: suspend (TtsJob, TtsLane) -> ByteArray,
+                               onDone: suspend (TtsJob, ByteArray) -> Unit, onProgress: suspend (TtsProgress) -> Unit) {
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val gate = lock.withLock {
+                if (!live(r) || finished()) return
+                val wait = maxOf(maxOf(r.nextAt, groupNext[group(r.lane)] ?: 0L) - clock(), if (r.state == LaneState.COOLING) r.until - wallClock() else 0L)
+                if (wait <= 0 && r.state == LaneState.COOLING) r.state = LaneState.ACTIVE
+                wait
+            }
+            if (gate > 0) { pause(gate); continue }
+            val job = lock.withLock { if (finished()) return; if (maxOf(r.nextAt, groupNext[group(r.lane)] ?: 0L) > clock()) null else claim(r)?.also { r.nextAt = clock() + r.pace; groupNext[group(r.lane)] = r.nextAt } }
+            if (job == null) { yield(); pause(150); continue }
+            onProgress(lock.withLock { snapshot() })
+            var result: ByteArray? = null
+            var error: Throwable? = null
+            try { result = synth(job, r.lane) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Throwable) { error = e }
+            if (result != null) {
+                try { onDone(job, result) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Throwable) { error = e; result = null }
+            }
+            lock.withLock {
+                inFlight--
+                r.busy = false
+                if (result != null) {
+                    doneLines += job.number; r.done++; r.transientStreak = 0; r.shortLimits = 0
+                } else handleFailure(job, r, error!!)
+            }
+            onProgress(lock.withLock { snapshot() })
+        }
+    }
+
+    private fun requeue(job: TtsJob) { pending.addFirst(job) }
+
+    private fun handleFailure(job: TtsJob, r: LaneRuntime, error: Throwable) {
+        val e = error as? GeminiHttpFailure
+        if (e == null) {
+            // A dropped connection is retried on another lane; any other failure is the line's own problem.
+            if ((error as? DubFailure)?.issue == DubIssue.GEMINI_NETWORK && ++job.attempts < MAX_JOB_ATTEMPTS) {
+                cool(r, TRANSIENT_BACKOFF_MS[0]); job.avoid += r.lane; requeue(job)
+            } else failed[job.number] = error
+            return
+        }
+        val now = wallClock()
+        when {
+            e.isTransient() -> {
+                r.transientStreak++
+                cool(r, if (r.transientStreak >= 4) DEFAULT_RATE_WAIT_MS else
+                    maxOf(TRANSIENT_BACKOFF_MS[(r.transientStreak - 1).coerceIn(0, 2)], (e.retryAfterMs ?: 0L).coerceAtMost(30_000L)))
+                job.avoid += r.lane
+                if (++job.attempts >= MAX_JOB_ATTEMPTS) failed[job.number] = error else requeue(job)
+            }
+            e.issue == DubIssue.GEMINI_LIMIT && e.status == 429 -> {
+                val quota = e.quota
+                when (quota?.kind) {
+                    GeminiQuotaKind.DAILY, GeminiQuotaKind.ZERO, GeminiQuotaKind.PROJECT -> {
+                        val reset = nextGeminiDailyReset(now)
+                        // A daily quota belongs to the project and model; a billing/project cap to the whole project.
+                        val affected = runtime.keys.filter { other ->
+                            if (quota?.projectWide == true || quota?.kind == GeminiQuotaKind.PROJECT) sameProject(other, r.lane)
+                            else other == r.lane || (other.model == r.lane.model && sameProject(other, r.lane))
+                        }
+                        affected.forEach { retire(it, reset) }
+                    }
+                    else -> {
+                        r.shortLimits++
+                        val advertised = quota?.waitMs ?: DEFAULT_RATE_WAIT_MS
+                        // Learn a safer pace only from an explicit requests-per-minute limit.
+                        quota?.rpm?.let { rpm -> r.pace = maxOf(r.pace, (60_000L + rpm - 1) / rpm + RETRY_MARGIN_MS) }
+                        if (advertised > MAX_AUTO_RATE_WAIT_MS || r.shortLimits > 4) retire(r.lane, now + UNKNOWN_LIMIT_PARK_MS)
+                        else cool(r, advertised.coerceAtLeast(1_000) + RETRY_MARGIN_MS)
+                    }
+                }
+                requeue(job)
+            }
+            e.issue == DubIssue.GEMINI_KEY_REJECTED || e.issue == DubIssue.GEMINI_AUTH -> {
+                runtime.keys.filter { it.key == r.lane.key }.forEach { retire(it, now + BAD_KEY_PARK_MS) } // only this key, not its project
+                requeue(job)
+            }
+            e.issue == DubIssue.GEMINI_MODEL && e.status == 404 -> {
+                runtime.keys.filter { it.model == r.lane.model }.forEach { retire(it, now + BAD_KEY_PARK_MS) }
+                requeue(job)
+            }
+            else -> failed[job.number] = error
+        }
+    }
+
+    private fun cool(r: LaneRuntime, ms: Long) {
+        r.state = LaneState.COOLING
+        r.until = wallClock() + ms
+    }
+}

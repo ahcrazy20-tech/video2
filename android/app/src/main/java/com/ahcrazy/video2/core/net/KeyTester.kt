@@ -12,7 +12,9 @@ import java.util.concurrent.TimeUnit
 enum class KeyStatus { VALID, INVALID, RATE_LIMITED, ERROR, UNSUPPORTED }
 
 /** [models] are the models this key can really use (empty when the provider has no list or the key failed). */
-data class KeyTestResult(val status: KeyStatus, val models: List<String> = emptyList(), val detail: String = "") {
+data class KeyTestResult(val status: KeyStatus, val models: List<String> = emptyList(), val detail: String = "",
+                         /** Google Cloud project NUMBER behind a Gemini key, when Google's reply reveals it (never a name or email). */
+                         val project: String? = null) {
     /** Only a rejected key (401/403) may be offered for removal; busy, offline or untestable keys stay. */
     val removable get() = status == KeyStatus.INVALID
 }
@@ -43,6 +45,15 @@ class KeyTester(private val http: OkHttpClient = OkHttpClient.Builder()
             }
         }
 
+        private val projectPatterns = listOf(
+            Regex("\"consumer\"\\s*:\\s*\"projects/(\\d{4,20})\""),
+            Regex("\"containerInfo\"\\s*:\\s*\"(\\d{4,20})\""),
+            Regex("(?i)project[s]?[ /#]+(\\d{6,20})"),
+        )
+
+        /** Project number from a Google error body, or null. Nothing else (no names, emails, keys) is read. */
+        fun parseGoogleProjectNumber(body: String): String? = projectPatterns.firstNotNullOfOrNull { it.find(body)?.groupValues?.get(1) }
+
         /** Keeps only the models the chain uses when any are present, otherwise the first few. */
         fun relevant(all: List<String>, chain: List<String>): List<String> =
             chain.filter { it in all }.ifEmpty { all.take(MAX_MODELS) }
@@ -59,7 +70,9 @@ class KeyTester(private val http: OkHttpClient = OkHttpClient.Builder()
             "deepgram" -> deepgram(apiKey)
             "assemblyai" -> assembly(apiKey)
             in ChatClient.endpoints -> chat(providerId, apiKey)
-            in AppSettings.geminiSlots -> chat("gemini", apiKey) // backup Gemini keys are tested like the main one
+            in AppSettings.geminiSlots -> chat("gemini", apiKey).let { r -> // backup Gemini keys are tested like the main one
+                if (r.status == KeyStatus.INVALID) r else r.copy(project = geminiProjectNumber(apiKey))
+            }
             "elevenlabs" -> simple("https://api.elevenlabs.io/v1/user", mapOf("xi-api-key" to apiKey))
             else -> KeyTestResult(KeyStatus.UNSUPPORTED)
         }
@@ -68,6 +81,16 @@ class KeyTester(private val http: OkHttpClient = OkHttpClient.Builder()
     } catch (e: Exception) {
         KeyTestResult(KeyStatus.ERROR, detail = e.javaClass.simpleName)
     }
+
+    /**
+     * Asks a Google API this key isn't enabled for; Google's refusal normally names the owning project NUMBER
+     * ("projects/123…"). Returns null when the reply doesn't say. Only Google's own endpoint ever sees the key.
+     */
+    private fun geminiProjectNumber(key: String): String? = runCatching {
+        val req = Request.Builder().url("https://youtube.googleapis.com/youtube/v3/i18nLanguages?part=snippet")
+            .header("x-goog-api-key", key).build()
+        http.newCall(req).execute().use { parseGoogleProjectNumber(it.body?.string().orEmpty().take(32 * 1024)) }
+    }.getOrNull()
 
     private fun simple(url: String, headers: Map<String, String>): KeyTestResult {
         val (code, _) = get(url, headers)
@@ -126,12 +149,12 @@ class KeyTester(private val http: OkHttpClient = OkHttpClient.Builder()
 class KeyTestStore(ctx: android.content.Context) {
     private val prefs = ctx.getSharedPreferences("key-tests", android.content.Context.MODE_PRIVATE)
     fun save(id: String, r: KeyTestResult) {
-        prefs.edit().putString(id, JSONObject().put("s", r.status.name).put("m", JSONArray(r.models)).put("d", r.detail).toString()).apply()
+        prefs.edit().putString(id, JSONObject().put("s", r.status.name).put("m", JSONArray(r.models)).put("d", r.detail).put("p", r.project ?: "").toString()).apply()
     }
     fun load(id: String): KeyTestResult? = prefs.getString(id, null)?.let { raw ->
         runCatching {
             val o = JSONObject(raw)
-            KeyTestResult(KeyStatus.valueOf(o.getString("s")), o.getJSONArray("m").let { a -> (0 until a.length()).map(a::getString) }, o.optString("d"))
+            KeyTestResult(KeyStatus.valueOf(o.getString("s")), o.getJSONArray("m").let { a -> (0 until a.length()).map(a::getString) }, o.optString("d"), o.optString("p").ifBlank { null })
         }.getOrNull()
     }
     fun clear(id: String) { prefs.edit().remove(id).apply() }

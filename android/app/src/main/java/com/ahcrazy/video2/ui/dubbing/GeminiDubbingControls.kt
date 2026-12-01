@@ -38,6 +38,9 @@ import com.ahcrazy.video2.core.dubbing.geminiPresets
 import com.ahcrazy.video2.data.dubbing.GeminiDubModel
 import com.ahcrazy.video2.data.dubbing.GeminiRoutingEvent
 import com.ahcrazy.video2.data.dubbing.GeminiAttempt
+import com.ahcrazy.video2.data.dubbing.GeminiKeyInfo
+import com.ahcrazy.video2.data.dubbing.TtsProgress
+import com.ahcrazy.video2.data.dubbing.sharedProjectGroups
 import com.ahcrazy.video2.data.dubbing.GeminiStage
 import com.ahcrazy.video2.data.dubbing.describe
 import com.ahcrazy.video2.data.dubbing.GeminiStep
@@ -54,7 +57,8 @@ internal data class GeminiPanelState(val configured: Boolean = false, val inputE
                                     val resumed: Int = 0, val analysisRestored: Boolean = false,
                                     val keyCount: Int = 0, val groqReady: Boolean = false,
                                     val savedSteps: Int = 0, val overloaded: GeminiRoutingEvent.Overloaded? = null,
-                                    val attempts: List<GeminiAttempt> = emptyList(), val canRetryNow: Boolean = false)
+                                    val attempts: List<GeminiAttempt> = emptyList(), val canRetryNow: Boolean = false,
+                                    val lanes: TtsProgress? = null, val keys: List<GeminiKeyInfo> = emptyList())
 
 /** Which key and model the current request really uses (index is 0-based). */
 internal data class GeminiRouteInfo(val task: GeminiTask, val model: GeminiDubModel, val keyIndex: Int, val keyCount: Int)
@@ -115,6 +119,7 @@ internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: D
         Text(if (ar) "لو سيرفر Gemini زحمة (خطأ 503) بنعيد المحاولة ونجرّب موديل ومفتاح تاني تلقائي في تحليل النبرة والصوت، حتى لو الخيار ده مقفول."
             else "If Gemini is overloaded (error 503), tone analysis and speech automatically retry and try another model and key, even with this option off.",
             style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+        SpeedControls(ar, state, options, enabled, onOptions)
         if (state.direction == null && state.savedSteps > 0 && !busy) {
             Text(if (ar) "فيه ${state.savedSteps} خطوة تحليل محفوظة من المحاولة اللي فاتت. الاستكمال هيكمّل من حيث وقف من غير ما يبدأ من الأول."
                 else "${state.savedSteps} analysis steps are saved from the last attempt. Resuming continues where it stopped instead of starting over.",
@@ -304,5 +309,64 @@ private fun ReviewRow(id: String, title: String, detail: String, onClick: () -> 
         .testTag("dubbing.gemini.$id").padding(horizontal = 6.dp, vertical = 5.dp)) {
         Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(detail, style = MaterialTheme.typography.bodySmall, color = V2.TextDim, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun SpeedControls(ar: Boolean, state: GeminiPanelState, options: GeminiOptions, enabled: Boolean, onOptions: (GeminiOptions) -> Unit) {
+    Text(if (ar) "سرعة توليد الصوت" else "Speech speed", style = MaterialTheme.typography.labelMedium, color = V2.TextDim)
+    Text(if (ar) "كل مفتاح مع كل موديل صوت بيشتغل في «مسار» لوحده وله حدّه المستقل. المسارات بتشتغل مع بعض وبتسحب من نفس قايمة السطور، فالسرعة بتزيد مع عدد المسارات."
+        else "Each key with each speech model is its own lane with its own limit. Lanes run together and pull lines from one shared list, so speed grows with the number of lanes.",
+        style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+    GeminiToggle("speechFlash", "gemini-3.8-flash-tts", options.speechFlash, enabled && (options.speechLite)) { onOptions(options.copy(speechFlash = it)) }
+    GeminiToggle("speechLite", "gemini-3.8-flash-lite-tts", options.speechLite, enabled && options.speechFlash) { onOptions(options.copy(speechLite = it)) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(if (ar) "أقصى عدد مسارات: ${options.parallelLanes}" else "Max parallel lanes: ${options.parallelLanes}",
+            Modifier.weight(1f).testTag("dubbing.gemini.lanes"), style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = { onOptions(options.copy(parallelLanes = (options.parallelLanes - 1).coerceAtLeast(1))) },
+            enabled = enabled && options.parallelLanes > 1) { Text("−") }
+        OutlinedButton(onClick = { onOptions(options.copy(parallelLanes = (options.parallelLanes + 1).coerceAtMost(10))) },
+            enabled = enabled && options.parallelLanes < 10) { Text("+") }
+    }
+    GeminiToggle("mixModels", if (ar) "اخلط الموديلات للسرعة (أسرع، بس نبرة المتحدث ممكن تتغيّر شوية بين السطور)"
+        else "Mix models for speed (faster, a speaker's tone may shift slightly between lines)", options.mixModels, enabled) {
+        onOptions(options.copy(mixModels = it))
+    }
+    if (!options.mixModels) Text(if (ar) "الوضع الحالي: موديل واحد لكل متحدث، الصوت أثبت. لو الفيديو فيه متحدث واحد، هيشتغل موديل واحد بكل المفاتيح."
+        else "Now: one model per speaker, steadier voice. With a single speaker only one model runs (on all keys).",
+        style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+    state.keys.takeIf { it.isNotEmpty() }?.let { keys ->
+        keys.forEachIndexed { i, k ->
+            val name = if (k.label.isNotBlank()) "\u2066${k.label}\u2069" else (if (ar) "مفتاح ${i + 1}" else "Key ${i + 1}")
+            Text("• $name · " + (k.project?.let { if (ar) "مشروع \u2066$it\u2069" else "project $it" } ?: if (ar) "المشروع غير معروف (اختبر المفتاح من الإعدادات)" else "project unknown (test the key in Settings)"),
+                style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+        }
+        sharedProjectGroups(keys).forEach { group ->
+            Text(if (ar) "تحذير: ${group.size} مفاتيح من نفس المشروع (${group.joinToString("، ") { it.label.ifBlank { it.slot } }}) بتشارك نفس الحصة، فبنحسبهم مسار واحد لكل موديل."
+                else "Warning: ${group.size} keys share one project (${group.joinToString(", ") { it.label.ifBlank { it.slot } }}) and one quota, so they count as one lane per model.",
+                style = MaterialTheme.typography.bodySmall, color = V2.Gold, modifier = Modifier.testTag("dubbing.gemini.sharedProject"))
+        }
+    }
+}
+
+/** Live view of the running lanes: who is active, how fast, and the estimate. */
+@Composable
+internal fun LaneStatusList(ar: Boolean, p: TtsProgress) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.testTag("dubbing.gemini.laneStatus")) {
+        val rate = if (p.linesPerMin > 0) "%.1f".format(p.linesPerMin) else "…"
+        val eta = p.etaSeconds?.let { s -> if (s >= 90) "${(s + 30) / 60} ${if (ar) "د" else "min"}" else "$s ${if (ar) "ث" else "s"}" } ?: "…"
+        Text(if (ar) "${p.done} من ${p.total} · $rate سطر/دقيقة · الباقي تقريباً $eta"
+            else "${p.done} of ${p.total} · $rate lines/min · about $eta left", style = MaterialTheme.typography.bodySmall, color = V2.Text)
+        p.lanes.forEach { l ->
+            val state = when (l.state) {
+                com.ahcrazy.video2.data.dubbing.LaneState.ACTIVE -> if (l.busy) (if (ar) "شغال" else "working") else (if (ar) "جاهز" else "ready")
+                com.ahcrazy.video2.data.dubbing.LaneState.COOLING -> if (ar) "بيستنى حدّ الدقيقة" else "cooling (rate limit)"
+                com.ahcrazy.video2.data.dubbing.LaneState.RETIRED -> if (ar) "وقف لحد التجديد" else "retired until reset"
+            }
+            Text("• ${if (ar) "مفتاح" else "key"} ${l.lane.key + 1} · \u2066${l.lane.model.id}\u2069 · $state · ${l.done}",
+                style = MaterialTheme.typography.bodySmall, color = if (l.state == com.ahcrazy.video2.data.dubbing.LaneState.ACTIVE) V2.Mint else V2.Gold)
+        }
+        if (p.otherModelLines > 0) Text(if (ar) "${p.otherModelLines} سطر اتولّد بموديل غير الأساسي للمتحدث."
+            else "${p.otherModelLines} lines used a different model than their speaker's main one.", style = MaterialTheme.typography.bodySmall, color = V2.Gold)
     }
 }
