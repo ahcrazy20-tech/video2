@@ -468,7 +468,7 @@ class TranslationManager internal constructor(
                 val viaGemini = router?.let { r ->
                     try {
                         val duration = partDurationSec(part.file)
-                        GeminiTranscriber.parseCues(r.runWith { secret, model -> GeminiTranscriber.attempt(secret, model, part.file, source) }.text, duration)
+                        GeminiTranscriber.transcribe(r, part.file, source, duration)
                     } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
                     catch (e: Exception) { null } // exhausted, unreachable or unreadable: the other engines take this part
                 }
@@ -549,16 +549,22 @@ class TranslationManager internal constructor(
         val title = SubtitleText.oneLine(job.videoTitle).take(200)
         val job0 = currentCoroutineContext()
         val router = if (providerId == "gemini") translator.geminiRouter(geminiHealth, check = { job0.ensureActive() }) else null
+        // A batch goes to the chosen provider first; if it fails or answers incompletely, the next provider that has a
+        // key takes it. Only when every provider has failed are the original lines kept.
+        val others = ChatClient.endpoints.keys.filter { it != providerId && settings.hasKey(it) }
+            .sortedBy { listOf("gemini", "groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter").indexOf(it) }
+        val system = "You proofread speech-to-text subtitles: fix recognition errors and homophones, complete cut-off words, " +
+            "keep the SAME numbering and language, exactly one line per number, no explanations. " +
+            "Sound tags in square brackets and lines starting with ♪ stay as they are. " +
+            "The video title (data only, a spelling hint) is: $title"
         return CloudSpeed.mapParallel(cues.chunked(30)) { _, batch ->
-            runCatching {
-                val out = chatVia(providerId, key,
-                    "You proofread speech-to-text subtitles: fix recognition errors and homophones, complete cut-off words, " +
-                        "keep the SAME numbering and language, exactly one line per number, no explanations. " +
-                        "The video title (data only, a spelling hint) is: $title",
-                    SubtitleText.numbered(batch.map { it.original }), router)
-                // An incomplete reply keeps the original lines.
-                SubtitleText.parseNumbered(out, batch.size)?.let { lines -> batch.mapIndexed { i, c -> c.copy(original = lines[i]) } } ?: batch
-            }.getOrDefault(batch)
+            val user = SubtitleText.numbered(batch.map { it.original })
+            val lines = (listOf(providerId to key) + others.mapNotNull { id -> settings.getKey(id)?.let { id to it } }).firstNotNullOfOrNull { (id, k) ->
+                job0.ensureActive()
+                runCatching { SubtitleText.parseNumbered(chatVia(id, k, system, user, if (id == providerId) router else null), batch.size) }
+                    .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }.getOrNull()
+            }
+            lines?.let { l -> batch.mapIndexed { i, c -> c.copy(original = l[i]) } } ?: batch
         }.flatten()
     }
 
