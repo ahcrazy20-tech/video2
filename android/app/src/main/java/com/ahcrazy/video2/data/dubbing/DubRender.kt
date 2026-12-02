@@ -264,11 +264,17 @@ internal suspend fun saveDub(context: Context, library: LibraryStore, video: Sav
         is DubSelection.Gemini -> DubbedInfo(DubProvider.GEMINI.id, "scene-cast", selection.options.language ?: source.language ?: "auto",
             System.currentTimeMillis(), duration)
     }
-    return publishDub(library, video, source, metadata) { staged ->
+    var rendered = source.plan
+    // Lines left undubbed (too tight, or no engine could speak them) keep their original audio: the player un-mutes it there.
+    return publishDub<DubRenderReport>(library, video, source, metadata, infoOf = { report ->
+        val left = report.skipped + report.unspoken
+        if (left.isEmpty()) metadata else metadata.copy(spokenMs = spokenRangesMs(rendered, left))
+    }) { staged ->
         val plan = if (selection is DubSelection.Gemini) {
             selection.session.checkSource(source)
             selection.session.plan(selection.options, preview = false)
         } else source.plan
+        rendered = plan
         renderWithEngine(context, plan, selection, staged, onUnfittable, progress).also {
             if (selection is DubSelection.Gemini) selection.session.checkSource(source)
         }

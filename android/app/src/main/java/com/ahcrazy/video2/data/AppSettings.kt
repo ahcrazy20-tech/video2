@@ -106,7 +106,7 @@ class AppSettings(private val ctx: Context) {
 
     companion object {
         /** Gemini keys in the order the dubbing pipeline tries them: the main key, then the backups. */
-        val geminiSlots = listOf("gemini", "gemini2", "gemini3", "gemini4", "gemini5")
+        val geminiSlots = listOf("gemini") + (2..10).map { "gemini$it" }
 
         /** All API-key rows of SettingsView, id → official "get key" page. */
         val apiKeyRows: List<Triple<String, String, String>> = listOf(
@@ -116,6 +116,11 @@ class AppSettings(private val ctx: Context) {
             Triple("gemini3", "مفتاح Gemini 3 (احتياطي)", "https://aistudio.google.com/apikey"),
             Triple("gemini4", "مفتاح Gemini 4 (احتياطي)", "https://aistudio.google.com/apikey"),
             Triple("gemini5", "مفتاح Gemini 5 (احتياطي)", "https://aistudio.google.com/apikey"),
+            Triple("gemini6", "مفتاح Gemini 6 (احتياطي)", "https://aistudio.google.com/apikey"),
+            Triple("gemini7", "مفتاح Gemini 7 (احتياطي)", "https://aistudio.google.com/apikey"),
+            Triple("gemini8", "مفتاح Gemini 8 (احتياطي)", "https://aistudio.google.com/apikey"),
+            Triple("gemini9", "مفتاح Gemini 9 (احتياطي)", "https://aistudio.google.com/apikey"),
+            Triple("gemini10", "مفتاح Gemini 10 (احتياطي)", "https://aistudio.google.com/apikey"),
             Triple("openrouter", "مفتاح OpenRouter", "https://openrouter.ai/settings/keys"),
             Triple("cerebras", "مفتاح Cerebras", "https://cloud.cerebras.ai/"),
             Triple("sambanova", "مفتاح SambaNova", "https://cloud.sambanova.ai/apis"),

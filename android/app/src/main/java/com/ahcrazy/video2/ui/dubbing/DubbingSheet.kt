@@ -419,7 +419,6 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 pending?.join()
                 // Fail before spending analysis quota if the complete output would not fit.
                 withContext(Dispatchers.IO) { checkDubSpace(library.dubsDir, captions.plan) }
-                var skipRemaining = false
                 val chosen = pick(captions)
                 if (chosen is DubSelection.Gemini) {
                     partialState.last = 0
@@ -427,16 +426,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                     speechPrefetch(chosen)
                     partialState.last = 0
                 }
-                val report = saveDub(ctx, library, snapshot, captions, chosen, onUnfittable = { line ->
-                    withContext(Dispatchers.Main.immediate) {
-                        if (skipRemaining) true else {
-                            val choice = TightCueChoice(line, CompletableDeferred())
-                            tightCue = choice
-                            try { choice.answer.await().also { skipRemaining = it } }
-                            finally { tightCue = null }
-                        }
-                    }
-                }) { done, total ->
+                val report = saveDub(ctx, library, snapshot, captions, chosen, onUnfittable = { true }) { done, total ->
                     if (log != null) withContext(Dispatchers.IO) { log.recordState(DubRunState.RUNNING) }
                     withContext(Dispatchers.Main.immediate) {
                         progress = DubProgress(done, total)
@@ -515,8 +505,8 @@ private fun DubRenderReport.savedMessage(ar: Boolean): String {
     }
     if (skipped.isEmpty()) return if (ar) "الدبلجة اتحفظت. ارجع للمكتبة وشغّل الفيديو." else "Dub saved. Play the video from your library."
     val numbers = skipped.take(8).joinToString(", ") + if (skipped.size > 8) "…" else ""
-    return if (ar) "الدبلجة اتحفظت، و${skipped.size} سطر من غير دبلجة بسبب ضيق التوقيت: $numbers."
-        else "Dub saved. ${skipped.size} cues left undubbed because they did not fit: $numbers."
+    return if (ar) "الدبلجة اتحفظت، و${skipped.size} سطر ما دخلوش في وقتهم فسابهم بصوتهم الأصلي: $numbers."
+        else "Dub saved. ${skipped.size} cues did not fit their time and keep their original audio: $numbers."
 }
 
 private suspend fun playPreview(context: Context, file: File) {
