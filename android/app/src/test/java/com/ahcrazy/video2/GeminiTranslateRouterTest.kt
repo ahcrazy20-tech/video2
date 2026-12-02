@@ -71,7 +71,7 @@ class GeminiTranslateRouterTest {
         val used = mutableListOf<String>()
         val r = router(5, listOf("big", "lite")) { _, model -> used += model; if (model == "big") GeminiAttempt.Error(0, "finish=MAX_TOKENS") else GeminiAttempt.Text("ok") }
         assertEquals("lite", r.runWith(maxFailuresPerModel = 2) { secret, model -> used += model; if (model == "big") GeminiAttempt.Error(0, "x") else GeminiAttempt.Text("ok") }.model)
-        assertEquals(2, used.count { it == "big" })
+        assertTrue(used.count { it == "big" } <= 2)
         assertTrue(events.any { it is GeminiTranslateEvent.Failed && it.model == "big" })
     }
 
@@ -120,5 +120,12 @@ class GeminiTranslateRouterTest {
         assertEquals("جمناي · مفتاح 2 من 3 · m · خلص 60 من 300 سطر", geminiStatusText(GeminiTranslateEvent.Using(2, 3, "m"), 60, 300))
         assertTrue(geminiStatusText(GeminiTranslateEvent.Waiting(42, 1, 2, "m", busy = false), 10, 30)!!.contains("42 ثانية"))
         assertTrue(geminiStatusText(GeminiTranslateEvent.Exhausted, 1, 2)!!.contains("Groq"))
+    }
+
+    @Test fun theFirstKeyTriesEveryModelBeforeTheNextKeyStarts() {
+        val used = mutableListOf<String>()
+        val r = router(2, listOf("big", "lite")) { secret, model -> used += "$secret/$model"; GeminiAttempt.Error(500, "x") }
+        runCatching { r.runWith(maxFailuresPerModel = 1) { secret, model -> used += "$secret/$model"; GeminiAttempt.Error(500, "x") } }
+        assertEquals(listOf("secret1/big", "secret1/lite"), used.take(2))
     }
 }

@@ -72,7 +72,9 @@ class GeminiTranslateRouter internal constructor(
 
     private fun pick(skip: Set<String> = emptySet()): Pick? = synchronized(lock) {
         val now = wallClock()
-        val candidates = models.filter { it !in skip }.flatMap { m -> secrets.indices.map { (preferred + it) % secrets.size to m } }
+        // Key by key: the first key tries each of its working models in order, and only then does the next key start.
+        val usable = models.filter { it !in skip }
+        val candidates = secrets.indices.flatMap { off -> val k = (preferred + off) % secrets.size; usable.map { m -> k to m } }
             .filter { (k, m) -> pool.isLaneAvailable(k, m) }
         if (candidates.isEmpty()) return null
         val ready = candidates.associateWith { maxOf(cooling[it] ?: 0L, nextSlot[it] ?: 0L) }
