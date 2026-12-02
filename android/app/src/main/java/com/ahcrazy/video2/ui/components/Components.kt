@@ -37,7 +37,7 @@ import com.ahcrazy.video2.ui.theme.glassSurface
 
 @Composable
 fun GlassCard(modifier: Modifier = Modifier, emphasized: Boolean = false, content: @Composable () -> Unit) {
-    Box(modifier.glassSurface(RoundedCornerShape(19.dp), emphasized).padding(14.dp)) { content() }
+    Box(modifier.glassSurface(RoundedCornerShape(22.dp), emphasized).padding(15.dp)) { content() }
 }
 
 @Composable

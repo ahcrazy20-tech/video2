@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import androidx.compose.ui.unit.sp
 import com.ahcrazy.video2.core.util.L10n
 import com.ahcrazy.video2.ui.theme.V2
@@ -107,24 +110,31 @@ internal fun AppTabs(
             savedState.SaveableStateProvider(selected.name) { content(selected) }
         }
         if (immersive) Spacer(Modifier.windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)))
-        else Column(Modifier.fillMaxWidth().glassSurface(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
+        else Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+            .padding(horizontal = 10.dp, vertical = 6.dp).glassSurface(RoundedCornerShape(30.dp), emphasized = true)) {
             val labelHeight = with(LocalDensity.current) { 13.sp.toDp() }.coerceAtMost(22.dp)
             val slide by animateFloatAsState(selected.ordinal.toFloat(),
-                spring(dampingRatio = .72f, stiffness = Spring.StiffnessMediumLow), label = "tab-slide")
-            val indicator = V2.Accent
+                spring(dampingRatio = .68f, stiffness = Spring.StiffnessLow), label = "tab-slide")
+            val gap = abs(selected.ordinal - slide).coerceAtMost(1.5f)
+            val pillFrom = V2.Action
+            val pillTo = V2.Accent
             Box(Modifier.fillMaxWidth()) {
-            Box(Modifier.align(Alignment.TopStart).fillMaxWidth(1f / AppTab.entries.size).height(3.dp)
-                .graphicsLayer { translationX = slide * size.width * (if (rtl) -1f else 1f) },
-                contentAlignment = Alignment.Center) {
-                Box(Modifier.width(26.dp).height(3.dp).clip(RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp))
-                    .background(Brush.horizontalGradient(listOf(indicator, V2.Mint))))
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+                val slot = (maxWidth - 2.dp * (AppTab.entries.size - 1)) / AppTab.entries.size
+                Box(Modifier.align(Alignment.TopStart).padding(top = 8.dp).width(slot).height(34.dp)
+                    .graphicsLayer { translationX = slide * (slot + 2.dp).toPx() * (if (rtl) -1f else 1f) },
+                    contentAlignment = Alignment.Center) {
+                    // The pill stretches while it travels and settles back, so the move feels liquid.
+                    Box(Modifier.width(60.dp).height(34.dp).graphicsLayer { scaleX = 1f + gap * .55f; scaleY = 1f - gap * .08f }
+                        .clip(RoundedCornerShape(17.dp))
+                        .background(Brush.horizontalGradient(listOf(pillFrom.copy(alpha = .92f), pillTo.copy(alpha = .38f)))))
+                }
             }
             Row(Modifier.fillMaxWidth().height(64.dp).selectableGroup().padding(horizontal = 2.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 AppTab.entries.forEach { tab ->
                     val active = tab == selected
-                    val tint by animateColorAsState(if (active) V2.Accent else V2.TextDim, tween(220), label = "tab-tint")
+                    val tint by animateColorAsState(if (active) Color.White else V2.TextDim, tween(220), label = "tab-tint")
                     val glow by animateFloatAsState(if (active) 1f else 0f,
                         spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow), label = "tab-glow")
                     val accent = V2.Accent
@@ -136,9 +146,7 @@ internal fun AppTabs(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Box(Modifier.size(34.dp).graphicsLayer { scaleX = 1f + .08f * glow; scaleY = 1f + .08f * glow }
-                            .background(Brush.radialGradient(listOf(accent.copy(alpha = (.36f * glow).coerceIn(0f, 1f)),
-                                accent.copy(alpha = (.08f * glow).coerceIn(0f, 1f)))), CircleShape),
+                        Box(Modifier.size(34.dp).graphicsLayer { scaleX = 1f + .10f * glow; scaleY = 1f + .10f * glow; translationY = -2.dp.toPx() * glow },
                             contentAlignment = Alignment.Center) {
                             Icon(tab.icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
                         }

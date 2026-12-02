@@ -57,6 +57,7 @@ import com.ahcrazy.video2.ui.theme.V2
 import com.ahcrazy.video2.ui.theme.Video2Theme
 import com.ahcrazy.video2.ui.theme.Video2Appearance
 import com.ahcrazy.video2.ui.theme.galaxyBackground
+import com.ahcrazy.video2.ui.theme.KadrSplash
 import com.ahcrazy.video2.ui.theme.screenEnter
 import com.ahcrazy.video2.ui.translate.ConversionScreen
 import com.ahcrazy.video2.ui.dubbing.DubbingControlScreen
@@ -107,6 +108,7 @@ fun Video2Root() {
     var showDubControl by remember { mutableStateOf(false) }
     var dubPreferGemini by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    var splash by rememberSaveable { mutableStateOf(true) }
 
     Video2Theme(rtl = ar, appearance = Video2Appearance.fromStored(appearance)) {
         Box(Modifier.fillMaxSize().galaxyBackground()) {
@@ -155,6 +157,7 @@ fun Video2Root() {
             IncomingLinkHost(ar, active = !locked, bannerAllowed = !locked && playingVideo == null && playingStream == null,
                 onOpenBrowser = { url -> browserUrl = url; tab = AppTab.BROWSER; playingVideo = null; playingStream = null },
                 onOpenDownloads = { tab = AppTab.DOWNLOADS })
+            if (splash) KadrSplash { splash = false }
             if (!locked) dubTarget?.let { v ->
                 DubbingSheet(v, ar, onOpenSettings = { dubTarget = null; showDubControl = false; selectTab(AppTab.SETTINGS) },
                     onOpenGeminiSettings = { dubTarget = null; showDubControl = false; apiKeyRequest = "gemini"; selectTab(AppTab.SETTINGS) },
