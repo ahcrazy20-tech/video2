@@ -24,11 +24,11 @@ enum class STTProvider(val id: String, val titleAr: String, val titleEn: String)
     DEEPGRAM("deepgram", "Deepgram Nova-3 (دقة عالية، رصيد مجاني)", "Deepgram Nova-3"),
     AZURE("azure", "Azure Speech", "Azure Speech"),
     SILICONFLOW("siliconflow", "SiliconFlow SenseVoice", "SiliconFlow SenseVoice"),
-    GEMINI_TRANSCRIBE("gemini", "Gemini Transcribe (85+ لغة)", "Gemini Transcribe"),
+    GEMINI_TRANSCRIBE("gemini", "Gemini (أدق، بيلتقط الموسيقى والانفعالات)", "Gemini (most accurate, music and vocal sounds)"),
     ELEVENLABS_SCRIBE("elevenlabs", "ElevenLabs Scribe (99 لغة)", "ElevenLabs Scribe");
     val keyId: String? get() = if (this == AUTO) null else id
     /** Only these are implemented in the Android app so far. */
-    val supportedOnAndroid: Boolean get() = this == AUTO || this == GROQ || this == DEEPGRAM || this == ASSEMBLYAI
+    val supportedOnAndroid: Boolean get() = this == AUTO || this == GROQ || this == DEEPGRAM || this == ASSEMBLYAI || this == GEMINI_TRANSCRIBE
     companion object { fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO }
 }
 

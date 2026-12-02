@@ -179,13 +179,15 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
      * remembered in [health] (by slot and a short digest of the key, never the key) so a restart doesn't hit them again.
      */
     internal fun geminiRouter(health: android.content.SharedPreferences?, check: () -> Unit = {},
+                              models: List<String> = ModelChain.modelsFor("gemini", "gemini-2.5-flash"),
+                              paceMs: Long = com.ahcrazy.video2.data.GEMINI_TRANSLATE_PACE_MS,
                               onEvent: (GeminiTranslateEvent) -> Unit = {}): GeminiTranslateRouter {
         val keys = AppSettings.geminiSlots.mapNotNull { slot -> settings.getKey(slot)?.let { slot to it } }.distinctBy { it.second }
         val slots = keys.map { (slot, key) -> "$slot-" + java.security.MessageDigest.getInstance("SHA-256")
             .digest(key.toByteArray()).take(4).joinToString("") { "%02x".format(it) } }
         val pool = GeminiKeyPool(slots, health?.all?.mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }?.toMap().orEmpty(),
             persist = { state -> health?.edit()?.clear()?.apply { state.forEach { (k, v) -> putLong(k, v) } }?.apply() })
-        return GeminiTranslateRouter(keys.map { it.second }, ModelChain.modelsFor("gemini", "gemini-2.5-flash"), pool,
+        return GeminiTranslateRouter(keys.map { it.second }, models, pool, paceMs = paceMs,
             check = check, onEvent = onEvent, send = chat::geminiAttempt)
     }
 
