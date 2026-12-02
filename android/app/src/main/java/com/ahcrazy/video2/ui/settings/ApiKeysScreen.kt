@@ -72,6 +72,8 @@ private val keyNotes = (2..10).associate { "gemini$it" to backupGeminiNote } + m
         "You can add up to 9 backup Gemini keys (from different projects). Dubbing rotates between them at each limit and falls back to Groq when all are used up."),
     "groq" to ("بنستخدمه كاحتياطي أخير للدبلجة (Orpheus) لما كل مفاتيح Gemini تخلص حصتها. لازم تقبل شروط موديل Orpheus مرة من console.groq.com." to
         "Used as the last fallback for dubbing (Orpheus) when every Gemini key is out of quota. Accept the Orpheus model terms once at console.groq.com."),
+    "googletts" to ("احتياطي للدبلجة بأصوات Google القياسية (عربي وفرنسي وإسباني وتركي وغيرهم) لما حصة Gemini تخلص. محتاج مشروع Google Cloud بفوترة مفعّلة وتفعيل Cloud Text-to-Speech API؛ الاستخدام جوه الحصة الشهرية المجانية من Google مش بيتحاسب، راجع صفحة الأسعار عندهم."
+        to "Fallback for dubbing with Google's standard voices when Gemini quota runs out. Needs a Google Cloud project with billing enabled and the Cloud Text-to-Speech API turned on; usage inside Google's monthly free allowance is not charged, check their pricing page."),
     "deepgram" to ("رصيد مجاني 200 دولار بدون بطاقة" to "Free $200 credit, no card"),
     "assemblyai" to ("رصيد مجاني بدون بطاقة" to "Free credit, no card"),
 )

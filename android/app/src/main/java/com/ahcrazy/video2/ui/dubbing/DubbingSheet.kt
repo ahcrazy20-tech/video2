@@ -80,6 +80,10 @@ import com.ahcrazy.video2.data.dubbing.ChainedSpeechFallback
 import com.ahcrazy.video2.data.dubbing.EdgeSpeechFallback
 import com.ahcrazy.video2.data.dubbing.EdgeTtsEngine
 import com.ahcrazy.video2.data.dubbing.GroqSpeechFallback
+import com.ahcrazy.video2.data.dubbing.GeminiSpeechFallback
+import com.ahcrazy.video2.data.dubbing.GoogleCloudSpeechFallback
+import com.ahcrazy.video2.data.dubbing.OrderedSpeechFallback
+import com.ahcrazy.video2.data.dubbing.loadGoogleTtsConfig
 import com.ahcrazy.video2.data.dubbing.loadGeminiDubKeys
 import com.ahcrazy.video2.data.dubbing.loadGroqDubConfig
 import com.ahcrazy.video2.data.dubbing.restoreGeminiDub
@@ -315,8 +319,13 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 withContext(Dispatchers.Main.immediate) { usingGroq = true }
             }
         }
-        // Groq Orpheus first (if set up), then Edge neural voices (no key, unofficial) so a dub never stops for lack of a voice.
-        val fallback = ChainedSpeechFallback(groqFallback, EdgeSpeechFallback(EdgeTtsEngine(ctx.cacheDir)) {
+        val googleFallback = loadGoogleTtsConfig(app.settings)?.let { google ->
+            GoogleCloudSpeechFallback(google) { withContext(Dispatchers.Main.immediate) { usingGroq = true } }
+        }
+        val paid = listOfNotNull(groqFallback?.let { "Groq" to it }, googleFallback?.let { "Google" to it })
+        val firstFallback: GeminiSpeechFallback? = when (paid.size) { 0 -> null; 1 -> paid.first().second; else -> OrderedSpeechFallback(paid) }
+        // Groq Orpheus and Google Cloud TTS first (if set up), then Edge neural voices (no key, unofficial) so a dub never stops for lack of a voice.
+        val fallback = ChainedSpeechFallback(firstFallback, EdgeSpeechFallback(EdgeTtsEngine(ctx.cacheDir)) {
             withContext(Dispatchers.Main.immediate) { usingGroq = true }
         })
         val deviceVoice = catalog?.let { c ->

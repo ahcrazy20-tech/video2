@@ -129,6 +129,7 @@ class AppSettings(private val ctx: Context) {
             Triple("assemblyai", "مفتاح AssemblyAI", "https://www.assemblyai.com/dashboard/signup"),
             Triple("deepgram", "مفتاح Deepgram", "https://console.deepgram.com/signup"),
             Triple("azure", "مفتاح Azure Speech", "https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices"),
+            Triple("googletts", "مفتاح Google Cloud Text-to-Speech", "https://console.cloud.google.com/apis/credentials"),
             Triple("deepl", "مفتاح DeepL", "https://www.deepl.com/pro-api"),
             Triple("sttai", "مفتاح STT.ai", "https://stt.ai/"),
             Triple("speechmatics", "مفتاح Speechmatics", "https://portal.speechmatics.com/"),
