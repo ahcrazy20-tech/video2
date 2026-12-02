@@ -32,6 +32,7 @@ class AppSettings(private val ctx: Context) {
         val BACKGROUND_PLAYBACK = booleanPreferencesKey("player.backgroundPlayback")
         val AUTO_PIP = booleanPreferencesKey("player.autoPip")
         val ORIGINAL_UNDER_DUB = intPreferencesKey("player.originalUnderDubPercent")
+        val MUSIC_TRACK = booleanPreferencesKey("player.useSeparatedMusic")
         fun resolver(type: ResolverType) = stringPreferencesKey("dl.external.${type.name.lowercase()}")
         fun model(purpose: String, provider: String) = stringPreferencesKey("model.$purpose.$provider")
     }
@@ -62,8 +63,11 @@ class AppSettings(private val ctx: Context) {
     val autoPip: Flow<Boolean> = ctx.dataStore.data.map { it[K.AUTO_PIP] ?: true }
     suspend fun setBackgroundPlayback(v: Boolean) = ctx.dataStore.edit { it[K.BACKGROUND_PLAYBACK] = v }
     /** Volume (percent) of the original sound while a dub speaks: 0 = muted, otherwise it stays faintly under the dub (music, effects). */
-    val originalUnderDub: Flow<Int> = ctx.dataStore.data.map { (it[K.ORIGINAL_UNDER_DUB] ?: 0).coerceIn(0, 60) }
+    val originalUnderDub: Flow<Int> = ctx.dataStore.data.map { (it[K.ORIGINAL_UNDER_DUB] ?: 12).coerceIn(0, 60) }
     suspend fun setOriginalUnderDub(percent: Int) = ctx.dataStore.edit { it[K.ORIGINAL_UNDER_DUB] = percent.coerceIn(0, 60) }
+    /** Play the separated music-and-effects track under a dub when one was prepared for the video. On by default. */
+    val useSeparatedMusic: Flow<Boolean> = ctx.dataStore.data.map { it[K.MUSIC_TRACK] ?: true }
+    suspend fun setUseSeparatedMusic(v: Boolean) = ctx.dataStore.edit { it[K.MUSIC_TRACK] = v }
     suspend fun setAutoPip(v: Boolean) = ctx.dataStore.edit { it[K.AUTO_PIP] = v }
 
     suspend fun setAppearance(v: String) = ctx.dataStore.edit { it[K.APPEARANCE] = v }

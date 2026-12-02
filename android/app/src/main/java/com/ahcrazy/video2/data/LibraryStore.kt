@@ -112,6 +112,7 @@ class LibraryStore(ctx: Context) {
         video.subtitleFiles.values.forEach { File(it).delete() }
         File(subtitlesDir, video.id).deleteRecursively()
         video.dubbedAudioPath?.let { File(it).delete() }
+        File(dubsDir, "${video.id}.music.wav").delete()
     }
 
     @Synchronized fun rename(video: SavedVideo, newTitle: String) {

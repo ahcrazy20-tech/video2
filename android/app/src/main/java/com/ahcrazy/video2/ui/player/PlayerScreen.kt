@@ -72,6 +72,7 @@ import com.ahcrazy.video2.core.model.DownloadAuth
 import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.core.model.SubCue
+import com.ahcrazy.video2.data.separation.SeparationState
 import com.ahcrazy.video2.core.model.TranslationPhase
 import com.ahcrazy.video2.core.util.CaptionBackground
 import com.ahcrazy.video2.core.util.CaptionColor
@@ -219,6 +220,27 @@ fun PlayerScreen(
     var dubPlayback by remember(dub) { mutableStateOf(dub?.playback()) }
     val canDub = dub != null
 
+    // Optional instrumental track (music and effects without the voices), prepared on the device by the AI separator.
+    val separator = app.musicSeparator
+    val separationStates by separator.states.collectAsState()
+    val separation = video?.let { separationStates[it.id] } ?: SeparationState.Idle
+    var musicReady by remember(video?.id) { mutableStateOf(video != null && separator.isReady(video.id)) }
+    LaunchedEffect(separation, video?.id) { musicReady = video != null && separator.isReady(video.id) }
+    val musicEnabled by app.settings.useSeparatedMusic.collectAsState(true)
+    val music = remember(player, musicReady, video?.id) {
+        if (musicReady && video != null) ExoPlayer.Builder(ctx).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.fromFile(separator.musicFile(video.id)))); prepare()
+        } else null
+    }
+    var musicPlayback by remember(music) { mutableStateOf(music?.playback()) }
+    DisposableEffect(music) {
+        val listener = object : Player.Listener {
+            override fun onEvents(p: Player, events: Player.Events) { musicPlayback = p.playback() }
+        }
+        music?.addListener(listener)
+        onDispose { music?.removeListener(listener); music?.release() }
+    }
+
     DisposableEffect(activity) {
         val previousOrientation = activity.requestedOrientation
         val callback = Consumer<PictureInPictureModeChangedInfo> { info -> pip = info.isInPictureInPictureMode }
@@ -313,15 +335,41 @@ fun PlayerScreen(
     val dubLength = dubPlayback?.duration ?: 0L
     val dubActive = dubOn && dub != null && dubPlayback?.error == null && (dubLength == 0L || position < dubLength)
     // A half-built dub only covers the lines finished so far: the original stays audible everywhere else.
-    val spokenRanges = remember(video?.dubbedInfo) { video?.dubbedInfo?.takeIf { it.partial || it.spokenMs.isNotEmpty() }?.spokenMs?.chunked(2) }
-    val inSpoken = spokenRanges == null || spokenRanges.any { it.size == 2 && position >= it[0] && position < it[1] }
+    val spokenRanges = remember(video?.dubbedInfo, cues) { duckRanges(video?.dubbedInfo, cues) }
+    val inSpoken = isDubSpeaking(spokenRanges, position)
     val audibleDub = dubActive && playback.playing && dubPlayback?.playing == true && inSpoken
-    val underDub by app.settings.originalUnderDub.collectAsState(0)
-    LaunchedEffect(player, dub, muted, audibleDub, underDub) {
+    val underDub by app.settings.originalUnderDub.collectAsState(12)
+    // With a separated music track under a finished dub, the original (voices included) is only needed where a caption is
+    // on screen but no dubbed line covers it (a line the dub skipped). Otherwise smart ducking of the original is used.
+    val musicMode = music != null && musicEnabled && musicPlayback?.error == null && dubActive && video?.dubbedInfo?.partial != true
+    val undubbed = musicMode && !inSpoken && cues.any { position >= (it.startSec * 1000).toLong() && position < (it.endSec * 1000).toLong() }
+    LaunchedEffect(player, dub, music, muted, audibleDub, underDub, musicMode, undubbed) {
         // If the dubbed file hasn't loaded, failed, or ended before the video, don't leave the original muted.
         // While the dub speaks the original can stay faintly audible (music and effects) at the chosen level.
-        player.volume = if (muted) 0f else if (audibleDub) underDub / 100f else 1f
+        // Smooth ramp (about 0.25 s) so the music does not jump at every line boundary.
+        music?.volume = if (muted || !musicMode) 0f else 1f
+        val target = if (muted) 0f else if (musicMode) (if (undubbed) 1f else 0f) else originalVolume(audibleDub, underDub)
+        val from = player.volume
+        if (kotlin.math.abs(target - from) > 0.01f) for (step in 1..5) {
+            player.volume = from + (target - from) * step / 5f
+            delay(50)
+        }
+        player.volume = target
         dub?.volume = if (muted || !audibleDub) 0f else 1f
+    }
+    LaunchedEffect(player, music, musicMode, playback.playing, rate) {
+        if (music == null) return@LaunchedEffect
+        if (!musicMode || !playback.playing) { music.pause(); return@LaunchedEffect }
+        music.setPlaybackSpeed(rate)
+        music.seekTo(player.currentPosition)
+        music.play()
+        while (true) {
+            if (music.playerError != null) break
+            if (music.playbackState == Player.STATE_READY && abs(music.currentPosition - player.currentPosition) > 200) {
+                music.seekTo(player.currentPosition)
+            }
+            delay(250)
+        }
     }
     LaunchedEffect(player, dub, dubActive, playback.playing, rate) {
         if (dub == null) return@LaunchedEffect
@@ -577,6 +625,15 @@ fun PlayerScreen(
                 PlayerTool(Icons.Filled.AutoAwesome, if (ar) "المساعد الذكي: ملخص وأسئلة" else "Smart assistant") { panel = Panel.ASSISTANT }
                     .takeIf { video != null && cues.isNotEmpty() },
                 PlayerTool(Icons.Filled.RecordVoiceOver, if (ar) "الدبلجة" else "Dubbed audio", if (dubOn) on else off) { dubOn = !dubOn; dismiss() }.takeIf { canDub },
+                PlayerTool(Icons.Filled.MusicNote, if (ar) "الموسيقى والمؤثرات (فصل بالذكاء الاصطناعي)" else "Music & effects (AI separation)",
+                    separationDetail(separation, musicReady, musicEnabled, ar)) {
+                    val v = video ?: return@PlayerTool
+                    when (separation) {
+                        is SeparationState.Failed -> { separator.clearFailure(v.id); separator.start(v) }
+                        SeparationState.Idle -> if (musicReady) scope.launch { app.settings.setUseSeparatedMusic(!musicEnabled) } else separator.start(v)
+                        else -> separator.cancel(v.id)
+                    }
+                }.takeIf { canDub && video != null },
                 PlayerTool(Icons.Filled.VolumeDown, if (ar) "صوت الأصل أثناء الدبلجة" else "Original sound under the dub",
                     if (underDub == 0) (if (ar) "مكتوم" else "Muted") else "$underDub%") {
                     val next = UNDER_DUB_STEPS.firstOrNull { it > underDub } ?: UNDER_DUB_STEPS.first()
@@ -672,5 +729,20 @@ private fun BoxScope.SeekRipple(forward: Boolean) {
     }
 }
 
+private fun separationDetail(state: SeparationState, ready: Boolean, enabled: Boolean, ar: Boolean): String = when (state) {
+    is SeparationState.Downloading -> if (ar) "بينزّل الموديل ${(state.progress * 100).toInt()}٪ · دوس للإلغاء" else "Downloading the model ${(state.progress * 100).toInt()}% · tap to cancel"
+    is SeparationState.Decoding -> if (ar) "بيقرا الصوت ${(state.progress * 100).toInt()}٪ · دوس للإلغاء" else "Reading audio ${(state.progress * 100).toInt()}% · tap to cancel"
+    is SeparationState.Separating -> {
+        val eta = state.etaSeconds?.let { if (ar) " · باقي ~${it / 60 + 1} د" else " · ~${it / 60 + 1} min left" }.orEmpty()
+        (if (ar) "بيفصل ${(state.progress * 100).toInt()}٪" else "Separating ${(state.progress * 100).toInt()}%") + eta + (if (ar) " · دوس للإلغاء" else " · tap to cancel")
+    }
+    is SeparationState.Failed -> (if (ar) state.reason.ar else state.reason.en) + (if (ar) " · دوس لإعادة المحاولة" else " · tap to retry")
+    SeparationState.Idle -> when {
+        ready && enabled -> if (ar) "شغّال · دوس للإيقاف" else "On · tap to turn off"
+        ready -> if (ar) "متوقف · دوس للتشغيل" else "Off · tap to turn on"
+        else -> if (ar) "دوس لتجهيزه على الجهاز (موديل ٦٧ ميجا بيتنزّل مرة واحدة)" else "Tap to prepare it on this phone (one-time 67 MB model)"
+    }
+}
+
 /** Levels the player tool cycles through for the original sound under a dub. */
-private val UNDER_DUB_STEPS = listOf(0, 10, 20, 35, 50)
+private val UNDER_DUB_STEPS = listOf(0, 6, 12, 20, 35, 50)

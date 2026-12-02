@@ -268,7 +268,8 @@ internal suspend fun saveDub(context: Context, library: LibraryStore, video: Sav
     // Lines left undubbed (too tight, or no engine could speak them) keep their original audio: the player un-mutes it there.
     return publishDub<DubRenderReport>(library, video, source, metadata, infoOf = { report ->
         val left = report.skipped + report.unspoken
-        if (left.isEmpty()) metadata else metadata.copy(spokenMs = spokenRangesMs(rendered, left))
+        // Always save where the dub speaks, so the player can keep the original (music, effects) up everywhere else.
+        metadata.copy(spokenMs = spokenRangesMs(rendered, left))
     }) { staged ->
         val plan = if (selection is DubSelection.Gemini) {
             selection.session.checkSource(source)

@@ -1,0 +1,29 @@
+package com.ahcrazy.video2.ui.player
+
+import com.ahcrazy.video2.core.model.DubbedInfo
+import com.ahcrazy.video2.core.model.SubCue
+
+/** The dub speech may start a little before its caption and run a little past it. */
+private const val LEAD_MS = 100L
+private const val TAIL_MS = 400L
+
+/**
+ * Where the dub is speaking, as (start, end) pairs in ms; the original sound is lowered only inside them and stays at
+ * full volume everywhere else (music, effects, gaps). Order of trust: the exact ranges saved with the dub, then the
+ * caption times (older dubs saved no ranges), then null = no information, treat the whole file as spoken.
+ * A partial dub with nothing saved yet has no spoken part, so the original stays fully audible.
+ */
+internal fun duckRanges(info: DubbedInfo?, cues: List<SubCue>): List<LongRange>? {
+    if (info == null) return null
+    if (info.spokenMs.isNotEmpty()) return info.spokenMs.chunked(2).filter { it.size == 2 }.map { it[0]..it[1] }
+    if (info.partial) return emptyList()
+    if (cues.isEmpty()) return null
+    return cues.map { ((it.startSec * 1000).toLong() - LEAD_MS).coerceAtLeast(0)..((it.endSec * 1000).toLong() + TAIL_MS) }
+}
+
+internal fun isDubSpeaking(ranges: List<LongRange>?, positionMs: Long): Boolean =
+    ranges == null || ranges.any { positionMs in it.first until it.last }
+
+/** Volume of the original sound: full outside the dubbed lines, [underPercent] while one is spoken. */
+internal fun originalVolume(dubAudible: Boolean, underPercent: Int): Float =
+    if (dubAudible) (underPercent.coerceIn(0, 100) / 100f) else 1f
