@@ -132,12 +132,13 @@ private fun audioRequest(audio: GeminiAudioSlice, config: JSONObject, prompt: St
     }
 }
 
-private fun takeRequest(take: GeminiTake, model: GeminiDubModel = GeminiDubModel.SPEAK): RequestBody {
+internal fun takeRequest(take: GeminiTake, model: GeminiDubModel = GeminiDubModel.SPEAK): RequestBody {
     // The 2.5 preview TTS model takes the older request shape (prebuilt voice, no language/style fields) and refuses
     // bare text ("tried to generate text"), so its text is introduced with "Say:".
     val legacy = model == GeminiDubModel.SPEAK_25
     val part = JSONObject().put("text", if (legacy) "Say: ${take.text}" else take.text)
-    if (!legacy && take.style.isNotEmpty()) part.put("speech_metadata", JSONObject().put("style", take.style))
+    // gemini-3.1-flash-tts-preview answers HTTP 400 "Speech metadata is not supported for this model" to any request that has it.
+    if (!legacy && model != GeminiDubModel.SPEAK_31 && take.style.isNotEmpty()) part.put("speech_metadata", JSONObject().put("style", take.style))
     val speech = if (legacy) JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", take.voice)))
         else JSONObject().put("voiceConfig", JSONObject().put("voice", take.voice))
     if (!legacy) take.language?.let { speech.put("languageCode", it) }
