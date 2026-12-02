@@ -95,6 +95,11 @@
             android:foregroundServiceType="dataSync" />
 
         <service
+            android:name=".data.KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".data.offline.OfflineWorkService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />

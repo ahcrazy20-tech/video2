@@ -68,6 +68,15 @@ class EdgeTtsTest {
         assertEquals("en-US-AriaNeural", edgeVoiceFor(d, 2, false).name)
     }
 
+    @Test fun thirdSpeakerOfAGenderGetsADifferentVoiceNotJustAPitch() {
+        val d = direction(List(4) { GeminiRegister.MASCULINE })
+        val names = (1..4).map { edgeVoiceFor(d, it, true).name }
+        assertEquals("ar-EG-ShakirNeural", names[0]); assertEquals("ar-EG-ShakirNeural", names[1])
+        assertEquals("ar-SA-HamedNeural", names[2]); assertEquals("ar-EG-ShakirNeural", names[3])
+        assertEquals(edgeVoiceFor(d, 3, true), edgeVoiceFor(d, 3, true))
+        assertNotEquals(edgeVoiceFor(d, 2, true), edgeVoiceFor(d, 4, true))
+    }
+
     @Test fun resamplingKeepsDurationAndEndpoints() {
         val input = ShortArray(480) { (it * 10).toShort() }
         val out = resampleLinear(input, 48_000, 24_000)

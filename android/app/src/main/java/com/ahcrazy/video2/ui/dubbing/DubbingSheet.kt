@@ -49,6 +49,7 @@ import com.ahcrazy.video2.data.dubbing.GeminiDubApi
 import com.ahcrazy.video2.data.dubbing.GeminiDubMedia
 import com.ahcrazy.video2.data.dubbing.GeminiDubModel
 import com.ahcrazy.video2.data.dubbing.GeminiDubRouter
+import com.ahcrazy.video2.data.KeepAlive
 import com.ahcrazy.video2.data.dubbing.GeminiDubSession
 import com.ahcrazy.video2.data.dubbing.GeminiHttpFailure
 import com.ahcrazy.video2.data.dubbing.GeminiQuotaKind
@@ -421,6 +422,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         progress = DubProgress(0, captions.plan.lines.size)
         geminiRendering = gemini
         val log = if (gemini) DubResume.forVideo(ctx.cacheDir, video.id) else null
+        val keepKey = "dub:${video.id}"
+        KeepAlive.acquire(ctx, keepKey, if (ar) "جارٍ توليد الدبلجة في الخلفية" else "Generating the dub in the background")
         renderJob = scope.launch {
             try {
                 pending?.join()
@@ -451,7 +454,10 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 withContext(Dispatchers.IO) { log?.recordState(DubRunState.FAILED, (e as? DubFailure)?.issue?.name) }
                 notice = errorNotice(e)
             }
-            finally { progress = null; geminiRendering = false; geminiStage = null; waiting = null; overloaded = null; refreshSaved() }
+            finally {
+                KeepAlive.release(ctx, keepKey)
+                progress = null; geminiRendering = false; geminiStage = null; waiting = null; overloaded = null; refreshSaved()
+            }
         }
     }
 
