@@ -76,6 +76,19 @@ class MdxDspTest {
         }
     }
 
+    @Test fun resamplerKeepsDurationAndContent() {
+        val resampler = com.ahcrazy.video2.data.separation.StereoResampler(44_100)
+        resampler.setInputRate(48_000)
+        val out = ArrayList<Float>()
+        for (i in 0 until 48_000) {
+            val v = sin(2 * PI * 440 * i / 48_000.0).toFloat()
+            resampler.push(v, v) { l, _ -> out += l }
+        }
+        assertEquals(44_100.0, out.size.toDouble(), 3.0)
+        // The 440 Hz tone is still there: sample 1000 of the output sits at t = 1000 / 44100 s.
+        assertEquals(sin(2 * PI * 440 * 1000 / 44_100.0), out[1000].toDouble(), 0.01)
+    }
+
     @Test fun inverseUndoesTheForwardTransformForABandLimitedSignal() {
         val left = signal()
         val right = FloatArray(Mdx.CHUNK) { (0.5 * sin(0.02 * it)).toFloat() }

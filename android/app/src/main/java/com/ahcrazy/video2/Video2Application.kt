@@ -28,6 +28,7 @@ class Video2Application : Application() {
                 automatic = true, exactVariant = variant) })
     }
     internal val offlineWork by lazy { OfflineWork(this) }
+    internal val musicSeparator by lazy { com.ahcrazy.video2.data.separation.MusicSeparator(this, library.dubsDir) }
     internal val offlineModels by lazy { OfflineModels(this, offlineWork) }
     internal val speedTest by lazy { com.ahcrazy.video2.data.offline.SpeedTest(this, offlineModels, offlineWork) }
     internal val libraryBackup by lazy { LibraryBackup(this, library, offlineWork) }

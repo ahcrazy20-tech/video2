@@ -87,6 +87,8 @@ android {
     }
     packaging {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+        // Moonshine and the ONNX Runtime AAR both ship libonnxruntime.so (same 1.23.2 version).
+        jniLibs { pickFirsts += "**/libonnxruntime.so" }
     }
 }
 
@@ -157,6 +159,8 @@ dependencies {
     implementation(libs.okhttp)
     // Bundles ORT 1.23.2. Re-audit the CPU guard in MoonshineCompatibility.kt before upgrading.
     implementation("ai.moonshine:moonshine-voice:0.1.6")
+    // Same ONNX Runtime version Moonshine bundles; used to run the optional music-separation model.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.security.crypto)
