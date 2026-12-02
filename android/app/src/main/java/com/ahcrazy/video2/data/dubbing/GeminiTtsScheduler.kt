@@ -44,7 +44,7 @@ internal data class TtsSettings(
     /** true: any lane takes any line (fastest). false: a speaker's lines stay on one model (steadier voice). */
     val mixModels: Boolean = false,
 ) {
-    companion object { const val DEFAULT_MAX_LANES = 40; const val MAX_LANES = 40 }
+    companion object { const val DEFAULT_MAX_LANES = 20; const val MAX_LANES = 20 }
 }
 
 /**

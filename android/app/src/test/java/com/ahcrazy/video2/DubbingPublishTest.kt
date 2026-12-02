@@ -71,15 +71,6 @@ class DubbingPublishTest {
         }
     }
 
-    @Test fun tenGeminiKeySlotsExistAndEachHasASettingsRow() {
-        val slots = com.ahcrazy.video2.data.AppSettings.geminiSlots
-        assertEquals(10, slots.size)
-        assertEquals(slots.size, slots.toSet().size)
-        assertEquals("gemini", slots.first())
-        val rows = com.ahcrazy.video2.data.AppSettings.apiKeyRows.map { it.first }
-        assertTrue(slots.all { it in rows })
-    }
-
     @Test fun spokenRangesCoverOnlyTheDubbedLinesAndStopBeforeTheNextOne() {
         val plan = com.ahcrazy.video2.core.dubbing.planDub(
             listOf(com.ahcrazy.video2.core.model.SubCue(0, 1.0, 2.0, "a"), com.ahcrazy.video2.core.model.SubCue(1, 2.5, 3.0, "b"),

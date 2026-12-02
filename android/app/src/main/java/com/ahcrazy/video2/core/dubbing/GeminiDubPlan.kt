@@ -91,7 +91,7 @@ internal data class GeminiDirection(val cast: List<GeminiCharacter>, val matches
 internal data class GeminiOptions(val allowAudio: Boolean, val allowText: Boolean, val egyptianArabic: Boolean,
                                   val reactions: Boolean = true, val allowModelFallback: Boolean = false,
                                   /** Speech speed-up: how many (key, model) lanes run at once, which speech models, and one-model-per-speaker. */
-                                  val parallelLanes: Int = 40, val speechFlash: Boolean = true, val speechLite: Boolean = true, val speech31: Boolean = true, val speech25: Boolean = true,
+                                  val parallelLanes: Int = 20, val speechFlash: Boolean = true, val speechLite: Boolean = true, val speech31: Boolean = true, val speech25: Boolean = true,
                                   val mixModels: Boolean = false) {
     val consented: Boolean get() = allowAudio && allowText
     val language: String? get() = if (egyptianArabic) "ar-EG" else null
