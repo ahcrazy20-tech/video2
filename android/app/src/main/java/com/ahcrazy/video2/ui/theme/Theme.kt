@@ -35,7 +35,13 @@ import androidx.compose.ui.unit.sp
 enum class Video2Appearance(val id: String, val ar: String, val en: String, val swatch: Color, val ink: Color) {
     GALAXY("galaxy", "جلاكسي", "Galaxy", Color(0xFF4B77F3), Color(0xFF0D1731)),
     NEBULA("nebula", "سديم", "Nebula", Color(0xFF9C60E7), Color(0xFF1D1335)),
-    CLASSIC("classic", "كلاسيك", "Classic", Color(0xFFD95F65), Color(0xFF171F2C));
+    CLASSIC("classic", "كلاسيك", "Classic", Color(0xFFD95F65), Color(0xFF171F2C)),
+    PLUM("plum", "برقوق", "Plum", Color(0xFFB45FE0), Color(0xFF1E0C2A)),
+    AURORA("aurora", "شفق", "Aurora", Color(0xFF2FC4A8), Color(0xFF07191C)),
+    SUNSET("sunset", "غروب", "Sunset", Color(0xFFF2683F), Color(0xFF200E13)),
+    OCEAN("ocean", "محيط", "Ocean", Color(0xFF2493DA), Color(0xFF051722)),
+    EMERALD("emerald", "زمرد", "Emerald", Color(0xFF38B76A), Color(0xFF08160E)),
+    MIDNIGHT("midnight", "منتصف الليل", "Midnight", Color(0xFF7B67F0), Color(0xFF000000));
 
     companion object { fun fromStored(id: String?) = entries.firstOrNull { it.id == id } ?: GALAXY }
 }
@@ -50,6 +56,18 @@ private val nebula = Palette(Color(0xFF110D20), Color(0xFF33204F), Color(0xFF211
     Color(0xFFE1C5FF), Color(0xFF7042BA), Color(0xFF71598D))
 private val classic = Palette(Color(0xFF0C111A), Color(0xFF0C111A), Color(0xFF171F2C), Color(0xFF202B3B),
     Color(0xFFFF827D), Color(0xFFA83643), Color(0xFF52647C), glass = false)
+private val plum = Palette(Color(0xFF16081F), Color(0xFF4A1F5E), Color(0xFF2A1636), Color(0xFF3F2253),
+    Color(0xFFF0B6FF), Color(0xFF9B4DCA), Color(0xFF7E5C95))
+private val aurora = Palette(Color(0xFF05151A), Color(0xFF0F4F4C), Color(0xFF0D2A2D), Color(0xFF18423F),
+    Color(0xFF7FF0D2), Color(0xFF1F9E88), Color(0xFF4C8A86))
+private val sunset = Palette(Color(0xFF1A0B10), Color(0xFF5F2538), Color(0xFF2C1519), Color(0xFF49252C),
+    Color(0xFFFFB38A), Color(0xFFD9553F), Color(0xFF94605F))
+private val ocean = Palette(Color(0xFF03121C), Color(0xFF0B4D70), Color(0xFF0A2638), Color(0xFF133C57),
+    Color(0xFF8FD8FF), Color(0xFF1E7FC0), Color(0xFF4F85A6))
+private val emerald = Palette(Color(0xFF06120B), Color(0xFF14522F), Color(0xFF0F2619), Color(0xFF1B402B),
+    Color(0xFFA6F5B5), Color(0xFF2E9F5B), Color(0xFF50886A))
+private val midnight = Palette(Color(0xFF000000), Color(0xFF14102B), Color(0xFF0F0F17), Color(0xFF1A1A26),
+    Color(0xFFC4B5FD), Color(0xFF6D5AE6), Color(0xFF55527A))
 private val LocalPalette = staticCompositionLocalOf { galaxy }
 
 object V2 {
@@ -85,18 +103,21 @@ fun Modifier.galaxyBackground(): Modifier {
             Brush.radialGradient(listOf(color, Color.Transparent), Offset(size.width * x, size.height * y), radius),
             Offset(size.width * x, size.height * y), radius)
         val reach = size.maxDimension.coerceAtLeast(1f)
-        val glows = listOf(glow(p.accent.copy(alpha = .13f), .92f, .06f, reach * .38f),
-            glow(p.button.copy(alpha = .16f), .05f, .62f, reach * .45f))
+        val glows = listOf(glow(p.accent.copy(alpha = .15f), .92f, .06f, reach * .40f),
+            glow(p.button.copy(alpha = .22f), .05f, .62f, reach * .48f),
+            glow(p.top.copy(alpha = .55f), .55f, .95f, reach * .42f))
         onDrawBehind {
             val d = drift.value
             glows.forEachIndexed { i, (shade, centre, radius) ->
-                val sign = if (i == 0) -1f else 1f
-                translate(left = sign * size.width * .10f * d, top = size.height * .05f * (1f - 2f * d) * sign) {
+                val sign = if (i == 1) 1f else -1f
+                val phase = if (i == 2) 1f - d else d
+                translate(left = sign * size.width * .18f * phase, top = size.height * .07f * (1f - 2f * phase) * sign) {
                     drawCircle(shade, radius, centre)
                 }
             }
-            stars.forEach { (x, y, size01) ->
-                drawCircle(Color.White.copy(alpha = .10f + size01 * .30f), (.5f + size01).dp.toPx() * .8f,
+            stars.forEachIndexed { n, (x, y, size01) ->
+                val twinkle = if (n % 3 == 0) .55f + .45f * d else if (n % 3 == 1) 1f - .45f * d else 1f
+                drawCircle(Color.White.copy(alpha = (.10f + size01 * .30f) * twinkle), (.5f + size01).dp.toPx() * .8f,
                     Offset(x * size.width, y * size.height))
             }
         }
@@ -129,6 +150,12 @@ fun Video2Theme(rtl: Boolean = true, appearance: Video2Appearance = Video2Appear
         Video2Appearance.GALAXY -> galaxy
         Video2Appearance.NEBULA -> nebula
         Video2Appearance.CLASSIC -> classic
+        Video2Appearance.PLUM -> plum
+        Video2Appearance.AURORA -> aurora
+        Video2Appearance.SUNSET -> sunset
+        Video2Appearance.OCEAN -> ocean
+        Video2Appearance.EMERALD -> emerald
+        Video2Appearance.MIDNIGHT -> midnight
     }
     val scheme = remember(palette) { darkColorScheme(
         primary = palette.accent, onPrimary = palette.bg, primaryContainer = palette.soft, onPrimaryContainer = V2.Text,

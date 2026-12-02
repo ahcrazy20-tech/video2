@@ -11,6 +11,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import kotlinx.coroutines.launch
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -118,4 +123,36 @@ fun GlowProgress(progress: Float, modifier: Modifier = Modifier) {
 fun ScreenTitle(text: String, modifier: Modifier = Modifier) {
     val brush = Brush.linearGradient(listOf(V2.Text, V2.Accent))
     Text(text, modifier, style = MaterialTheme.typography.headlineMedium.copy(brush = brush))
+}
+
+/** One-time opening: a ring sweeps around the name while it scales in, then the whole thing fades away. */
+@Composable
+fun KadrSplash(onDone: () -> Unit) {
+    val spin = remember { Animatable(0f) }
+    val pop = remember { Animatable(0f) }
+    val fade = remember { Animatable(1f) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.coroutineScope {
+            launch { spin.animateTo(1f, tween(1250, easing = FastOutSlowInEasing)) }
+            launch { pop.animateTo(1f, spring(dampingRatio = .55f, stiffness = Spring.StiffnessLow)) }
+        }
+        fade.animateTo(0f, tween(320))
+        onDone()
+    }
+    val accent = V2.Accent
+    val mint = V2.Mint
+    val bg = V2.Bg
+    androidx.compose.foundation.layout.Box(
+        Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }.background(bg).pointerInput(Unit) {},
+        contentAlignment = androidx.compose.ui.Alignment.Center) {
+        Canvas(Modifier.size(170.dp).graphicsLayer { rotationZ = spin.value * 360f; scaleX = pop.value; scaleY = pop.value }) {
+            val stroke = 6.dp.toPx()
+            drawArc(Brush.sweepGradient(listOf(Color.Transparent, accent, mint, Color.Transparent)), 0f, 360f * spin.value.coerceAtLeast(.02f),
+                false, Offset(stroke, stroke), Size(size.width - stroke * 2, size.height - stroke * 2),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = StrokeCap.Round))
+        }
+        androidx.compose.material3.Text("كادر", fontSize = 40.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+            modifier = Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value; alpha = pop.value.coerceIn(0f, 1f) },
+            style = MaterialTheme.typography.headlineMedium.copy(fontSize = 40.sp, brush = Brush.linearGradient(listOf(V2.Text, accent))))
+    }
 }
