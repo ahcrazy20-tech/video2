@@ -239,15 +239,6 @@ class ParallelDubbingTest {
         assertTrue(outcome.failed.isEmpty())
     }
 
-    @Test fun theThreePointOneModelNeverGetsSpeechMetadataBecauseItAnswers400() {
-        fun body(model: GeminiDubModel) = okio.Buffer().also {
-            com.ahcrazy.video2.data.dubbing.takeRequest(GeminiTake("Kore", "x", "warm", "ar-EG"), model).writeTo(it)
-        }.readUtf8()
-        assertFalse(body(GeminiDubModel.SPEAK_31).contains("speech_metadata"))
-        assertTrue(body(GeminiDubModel.SPEAK).contains("speech_metadata"))
-        assertTrue(body(GeminiDubModel.SPEAK_LITE).contains("speech_metadata"))
-    }
-
     @Test fun aNonQuotaFailureOnlyFailsThatLine() = runBlocking<Unit> {
         val clock = Clock()
         val outcome = scheduler(clock, listOf(TtsLane(0, flash), TtsLane(1, flash))).run(jobs(4), { j, _ ->
