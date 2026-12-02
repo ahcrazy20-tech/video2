@@ -86,6 +86,8 @@ internal fun BrowserScreen(
     val fullscreen = tab.fullscreen
     var qualityFor by remember(tab.id, captureRevision) { mutableStateOf<String?>(null) }
     var checkingUrls by remember(tab.id, captureRevision) { mutableStateOf(emptyList<String>()) }
+    val library = remember { BrowserLibrary(ctx) }
+    var menuOpen by remember { mutableStateOf(false) }
     var pasteUrl by remember { mutableStateOf("") }
     var pasteTitle by remember { mutableStateOf("") }
     val extractor = remember { ctx.assets.open("extractor.js").bufferedReader().use { it.readText() } }
@@ -112,6 +114,7 @@ internal fun BrowserScreen(
             direct = plan.media.map { SmartCandidate(it, tab.auth(it)) }, peerTube = plan.peerTube)
     }
 
+    LaunchedEffect(tab.url, tab.title, tab.loading) { if (!tab.loading && tab.url.isNotBlank() && tab.failure == null) library.visit(tab.url, tab.title) }
     BackHandler(enabled = fullscreen != null || tab.canGoBack) { if (fullscreen != null) tab.exitFullscreen() else tab.goBack() }
     LaunchedEffect(openUrl) {
         if (!openUrl.isNullOrBlank()) { session.current.open(openUrl); onConsumeOpenUrl() }
@@ -247,9 +250,28 @@ internal fun BrowserScreen(
                         BadgedBox(badge = { if (session.tabs.size > 1) Badge(containerColor = V2.CardSoft) { Text("${session.tabs.size}") } }) {
                             IconButton(onClick = { shown = "tabs" }) { Icon(Icons.Filled.Tab, if (ar) "التبويبات" else "Tabs") }
                         }
-                        if (tab.url.isBlank()) {
-                            IconButton(onClick = { session.add() }) { Icon(Icons.Filled.Add, if (ar) "تبويب جديد" else "New tab") }
-                        } else {
+                        if (tab.url.isNotBlank()) {
+                            val starred = library.isBookmarked(tab.url)
+                            IconButton(onClick = {
+                                val added = library.toggleBookmark(tab.url, tab.title)
+                                scope.launch { snackbars.showSnackbar(if (added) (if (ar) "اتحفظت في المفضلة" else "Bookmarked") else if (ar) "اتشالت من المفضلة" else "Bookmark removed") }
+                            }) { Icon(if (starred) Icons.Filled.Star else Icons.Filled.StarBorder, if (ar) "مفضلة" else "Bookmark", tint = if (starred) V2.Gold else Color.White) }
+                        }
+                        Box {
+                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.testTag("browser.menu")) { Icon(Icons.Filled.MoreVert, if (ar) "المزيد" else "More") }
+                            DropdownMenu(menuOpen, { menuOpen = false }) {
+                                DropdownMenuItem(text = { Text(if (ar) "السجل" else "History") }, leadingIcon = { Icon(Icons.Filled.History, null) }, onClick = { menuOpen = false; shown = "history" })
+                                DropdownMenuItem(text = { Text(if (ar) "المفضلة" else "Bookmarks") }, leadingIcon = { Icon(Icons.Filled.Star, null) }, onClick = { menuOpen = false; shown = "bookmarks" })
+                                DropdownMenuItem(text = { Text(if (ar) "تبويب جديد" else "New tab") }, leadingIcon = { Icon(Icons.Filled.Add, null) }, onClick = { menuOpen = false; session.add() })
+                                if (tab.url.isNotBlank()) DropdownMenuItem(text = { Text(if (ar) "نسخ الرابط" else "Copy link") }, leadingIcon = { Icon(Icons.Filled.ContentCopy, null) }, onClick = {
+                                    menuOpen = false
+                                    (ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                                        .setPrimaryClip(android.content.ClipData.newPlainText("url", tab.url))
+                                    scope.launch { snackbars.showSnackbar(if (ar) "اتنسخ الرابط" else "Link copied") }
+                                })
+                            }
+                        }
+                        if (tab.url.isNotBlank()) {
                             IconButton(onClick = { shown = "adblock" }, modifier = Modifier.testTag("browser.shield")) {
                                 Icon(Icons.Filled.Shield, if (ar) "مانع الإعلانات" else "Ad blocker",
                                     tint = if (effectiveAdMode == BrowserAdMode.OFF || adPaused) V2.TextDim else V2.Accent)
@@ -262,7 +284,8 @@ internal fun BrowserScreen(
             }
             Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                 if (tab.url.isBlank()) {
-                    BrowserStart(ar, onSearch = { focus.clearFocus(); tab.open("https://www.google.com/") }, onDirect = { shown = "paste" })
+                    BrowserHome(ar, library, onOpen = { focus.clearFocus(); tab.open(it) }, onDirect = { shown = "paste" },
+                        onHistory = { shown = "history" }, onBookmarks = { shown = "bookmarks" })
                 } else {
                     // The native view is clipped to the page; it never covers Compose's toolbars or tab buttons.
                     key(tab.id) {
@@ -349,6 +372,8 @@ internal fun BrowserScreen(
         })
     }
 
+    if (shown == "history") HistorySheet(ar, library, onOpen = { shown = ""; tab.open(it) }, onClose = { shown = "" })
+    if (shown == "bookmarks") BookmarksSheet(ar, library, onOpen = { shown = ""; tab.open(it) }, onClose = { shown = "" })
     if (shown == "adblock") {
         AlertDialog(onDismissRequest = { shown = "" }, title = { Text(if (ar) "مانع الإعلانات" else "Ad blocker") },
             text = { Text(when {
@@ -431,23 +456,6 @@ internal fun BrowserScreen(
                 })
             } },
             dismissButton = { TextButton(onClick = { shown = "" }) { Text(if (ar) "إلغاء" else "Cancel") } })
-    }
-}
-
-@Composable
-private fun BrowserStart(ar: Boolean, onSearch: () -> Unit, onDirect: () -> Unit) {
-    BrowserPanel(Modifier.testTag("browser.start")) {
-        Surface(shape = RoundedCornerShape(25.dp), color = V2.CardSoft) {
-            Icon(Icons.Filled.Explore, null, Modifier.padding(18.dp).size(42.dp), tint = V2.Mint)
-        }
-        Text(if (ar) "متصفح كادر" else "Kadr Browser", style = MaterialTheme.typography.headlineMedium)
-        Text(if (ar) "افتح صفحة وشغّل الفيديو، وبعدها اضغط «الالتقاط» عشان تشوف المصادر المتاحة."
-            else "Open a page and play the video, then tap Capture to see available sources.",
-            color = V2.TextDim, textAlign = TextAlign.Center)
-        Button(onClick = onSearch) { Text(if (ar) "افتح Google" else "Open Google") }
-        TextButton(onClick = onDirect, modifier = Modifier.testTag("browser.start.direct")) {
-            Text(if (ar) "عندي رابط تحميل مباشر" else "I have a direct download URL")
-        }
     }
 }
 
