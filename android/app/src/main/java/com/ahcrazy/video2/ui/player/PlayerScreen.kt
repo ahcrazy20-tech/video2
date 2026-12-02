@@ -313,14 +313,21 @@ fun PlayerScreen(
     val dubLength = dubPlayback?.duration ?: 0L
     val dubActive = dubOn && dub != null && dubPlayback?.error == null && (dubLength == 0L || position < dubLength)
     // A half-built dub only covers the lines finished so far: the original stays audible everywhere else.
-    val spokenRanges = remember(video?.dubbedInfo) { video?.dubbedInfo?.takeIf { it.partial || it.spokenMs.isNotEmpty() }?.spokenMs?.chunked(2) }
-    val inSpoken = spokenRanges == null || spokenRanges.any { it.size == 2 && position >= it[0] && position < it[1] }
+    val spokenRanges = remember(video?.dubbedInfo, cues) { duckRanges(video?.dubbedInfo, cues) }
+    val inSpoken = isDubSpeaking(spokenRanges, position)
     val audibleDub = dubActive && playback.playing && dubPlayback?.playing == true && inSpoken
     val underDub by app.settings.originalUnderDub.collectAsState(0)
     LaunchedEffect(player, dub, muted, audibleDub, underDub) {
         // If the dubbed file hasn't loaded, failed, or ended before the video, don't leave the original muted.
         // While the dub speaks the original can stay faintly audible (music and effects) at the chosen level.
-        player.volume = if (muted) 0f else if (audibleDub) underDub / 100f else 1f
+        // Smooth ramp (about 0.25 s) so the music does not jump at every line boundary.
+        val target = if (muted) 0f else originalVolume(audibleDub, underDub)
+        val from = player.volume
+        if (kotlin.math.abs(target - from) > 0.01f) for (step in 1..5) {
+            player.volume = from + (target - from) * step / 5f
+            delay(50)
+        }
+        player.volume = target
         dub?.volume = if (muted || !audibleDub) 0f else 1f
     }
     LaunchedEffect(player, dub, dubActive, playback.playing, rate) {
@@ -673,4 +680,4 @@ private fun BoxScope.SeekRipple(forward: Boolean) {
 }
 
 /** Levels the player tool cycles through for the original sound under a dub. */
-private val UNDER_DUB_STEPS = listOf(0, 10, 20, 35, 50)
+private val UNDER_DUB_STEPS = listOf(0, 6, 12, 20, 35, 50)
