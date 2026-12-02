@@ -11,6 +11,10 @@ plugins {
 
 val offlineLibs = layout.buildDirectory.dir("generated/offline/jniLibs")
 val offlineNotices = layout.buildDirectory.dir("generated/offline/assets")
+// The full ONNX Runtime library, extracted from its AAR so the app's own jniLibs (which win over library copies) carry it.
+// Moonshine bundles a reduced libonnxruntime.so of the same version that cannot load .onnx models.
+val ortLibs = layout.buildDirectory.dir("generated/ort/jniLibs")
+val ortAar by configurations.creating { isCanBeConsumed = false; isCanBeResolved = true }
 // A local/release operator can use the original signing key without putting it in the repo.
 // Unconfigured CI still uses its own debug signing key; that is not an upgrade guarantee.
 val signingStore = providers.environmentVariable("VIDEO2_SIGNING_STORE").orNull
@@ -19,6 +23,7 @@ fun signingSecret(name: String): String = providers.environmentVariable(name).or
 
 android {
     sourceSets.getByName("main").jniLibs.srcDir(offlineLibs)
+    sourceSets.getByName("main").jniLibs.srcDir(ortLibs)
     sourceSets.getByName("main").assets.srcDir(offlineNotices)
     namespace = "com.ahcrazy.video2"
     compileSdk = 34
@@ -103,6 +108,16 @@ val compileOfflineRuntimes by tasks.registering(Exec::class) {
             offlineLibs.get().asFile, sdkDir.get().asFile, offlineNotices.get().asFile)
     }
 }
+val extractOrtRuntime by tasks.registering(Copy::class) {
+    from({ zipTree(ortAar.singleFile) }) {
+        include("jni/arm64-v8a/libonnxruntime.so")
+        eachFile { path = "arm64-v8a/libonnxruntime.so" }
+        includeEmptyDirs = false
+    }
+    into(ortLibs)
+}
+tasks.named("preBuild") { dependsOn(extractOrtRuntime) }
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach { dependsOn(extractOrtRuntime) }
 // Order packaging's jniLibs merge explicitly as well as preBuild.
 tasks.named("preBuild") { dependsOn(compileOfflineRuntimes) }
 tasks.matching { it.name.startsWith("merge") && (it.name.endsWith("JniLibFolders") || it.name.endsWith("Assets")) }
@@ -125,6 +140,10 @@ val verifyOfflineDebugApk by tasks.registering {
                 check(zip.getEntry("lib/arm64-v8a/lib$engine.so") != null) { "${apk.name} is missing the $engine runtime" }
             }
             check(zip.getEntry("assets/licenses/foxlet-THIRD-PARTY.txt") != null) { "Missing Foxlet notices" }
+            // Music separation needs the full ONNX Runtime (about 19 MB), not Moonshine's reduced copy (about 6 MB).
+            check((zip.getEntry("lib/arm64-v8a/libonnxruntime.so")?.size ?: 0L) > 15L * 1024 * 1024) {
+                "${apk.name} packaged the reduced libonnxruntime.so, so music separation cannot load its model"
+            }
             check(zip.entries().asSequence().none { it.name.endsWith(".gguf") ||
                 it.name.substringAfterLast('/') in setOf("encoder.ort", "decoder_kv.ort", "model.enar.intgemm.alphas.bin") ||
                 it.name.substringAfterLast('/').let { name -> name.startsWith("ggml-") && name.endsWith(".bin") } }) {
@@ -161,6 +180,7 @@ dependencies {
     implementation("ai.moonshine:moonshine-voice:0.1.6")
     // Same ONNX Runtime version Moonshine bundles; used to run the optional music-separation model.
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
+    ortAar("com.microsoft.onnxruntime:onnxruntime-android:1.23.2@aar")
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.security.crypto)
