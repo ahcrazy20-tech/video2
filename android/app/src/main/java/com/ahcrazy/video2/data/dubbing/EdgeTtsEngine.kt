@@ -101,6 +101,77 @@ internal fun edgeVoiceFor(direction: GeminiDirection, cue: Int, arabic: Boolean)
     }
 }
 
+/** A language the Edge fallback can speak: its locale and a female and a male voice list. */
+internal class EdgeLang(val locale: String, val feminine: List<String>, val masculine: List<String>)
+
+private fun lang(locale: String, f: String, m: String) = EdgeLang(locale, listOf(f), listOf(m))
+internal val edgeLanguages: Map<String, EdgeLang> = mapOf(
+    "fr" to lang("fr-FR", "fr-FR-DeniseNeural", "fr-FR-HenriNeural"),
+    "es" to lang("es-ES", "es-ES-ElviraNeural", "es-ES-AlvaroNeural"),
+    "de" to lang("de-DE", "de-DE-KatjaNeural", "de-DE-ConradNeural"),
+    "it" to lang("it-IT", "it-IT-ElsaNeural", "it-IT-DiegoNeural"),
+    "pt" to lang("pt-BR", "pt-BR-FranciscaNeural", "pt-BR-AntonioNeural"),
+    "tr" to lang("tr-TR", "tr-TR-EmelNeural", "tr-TR-AhmetNeural"),
+    "ru" to lang("ru-RU", "ru-RU-SvetlanaNeural", "ru-RU-DmitryNeural"),
+    "hi" to lang("hi-IN", "hi-IN-SwaraNeural", "hi-IN-MadhurNeural"),
+    "ja" to lang("ja-JP", "ja-JP-NanamiNeural", "ja-JP-KeitaNeural"),
+    "ko" to lang("ko-KR", "ko-KR-SunHiNeural", "ko-KR-InJoonNeural"),
+    "zh" to lang("zh-CN", "zh-CN-XiaoxiaoNeural", "zh-CN-YunxiNeural"),
+    "id" to lang("id-ID", "id-ID-GadisNeural", "id-ID-ArdiNeural"),
+    "fa" to lang("fa-IR", "fa-IR-DilaraNeural", "fa-IR-FaridNeural"),
+    "ur" to lang("ur-PK", "ur-PK-UzmaNeural", "ur-PK-AsadNeural"),
+)
+
+private val latinHints = mapOf(
+    "fr" to setOf("le", "la", "les", "des", "est", "une", "que", "pas", "vous", "nous", "je", "il", "et", "dans", "pour"),
+    "es" to setOf("el", "los", "las", "una", "que", "por", "con", "para", "es", "no", "se", "su", "pero", "como", "yo"),
+    "de" to setOf("der", "die", "das", "und", "ist", "nicht", "ich", "sie", "ein", "eine", "zu", "mit", "auf", "den", "wir"),
+    "it" to setOf("il", "che", "di", "una", "non", "per", "sono", "con", "della", "gli", "questo", "ma", "anche", "io", "mi"),
+    "pt" to setOf("os", "uma", "que", "não", "para", "com", "você", "é", "eu", "mas", "como", "do", "da", "em", "isso"),
+    "tr" to setOf("bir", "ve", "bu", "için", "ne", "ben", "sen", "değil", "çok", "var", "ama", "ile", "mi", "da", "de"),
+    "id" to setOf("yang", "dan", "ini", "itu", "tidak", "saya", "dengan", "untuk", "ada", "dari", "kamu", "akan", "di", "ke", "apa"),
+    "en" to setOf("the", "and", "is", "you", "that", "it", "of", "to", "in", "this", "what", "are", "i", "we", "have"),
+)
+
+/**
+ * Guesses the language of a line to speak: by script first (Arabic, Cyrillic, Devanagari, CJK, Hangul, Kana), then, for Latin text,
+ * by common words. Returns an [edgeLanguages] key, "ar" for Arabic script, or "en" when nothing clearly matches.
+ */
+internal fun edgeLanguageOf(text: String): String {
+    val letters = text.filter { it.isLetter() }
+    if (letters.isEmpty()) return "en"
+    fun share(range: (Char) -> Boolean) = letters.count(range) * 2 >= letters.length
+    return when {
+        isMostlyArabic(text) -> when {
+            text.any { it in "پچژگ" } -> "fa"
+            text.any { it in "ٹڈڑںے" } -> "ur"
+            else -> "ar"
+        }
+        share { it in '\u0400'..'\u04FF' } -> "ru"
+        share { it in '\u0900'..'\u097F' } -> "hi"
+        share { it in '\uAC00'..'\uD7AF' } -> "ko"
+        letters.any { it in '\u3040'..'\u30FF' } -> "ja"
+        share { it in '\u4E00'..'\u9FFF' } -> "zh"
+        else -> {
+            val words = text.lowercase().split(Regex("[^\\p{L}']+")).filter { it.isNotEmpty() }
+            val scores = latinHints.mapValues { (_, hints) -> words.count { it in hints } }
+            val best = scores.maxByOrNull { it.value }
+            if (best == null || best.value < 2) "en" else best.key
+        }
+    }
+}
+
+/** Same casting as [edgeVoiceFor] for a language other than Arabic or English: gender kept, same-gender speakers differ in pitch. */
+internal fun edgeVoiceForLanguage(direction: GeminiDirection, cue: Int, language: EdgeLang): EdgeVoice {
+    val speaker = direction.matches.getValue(cue).speaker
+    val character = direction.cast.first { it.id == speaker }
+    val feminine = character.preset.register == GeminiRegister.FEMININE
+    val sameRegister = direction.cast.filter { (it.preset.register == GeminiRegister.FEMININE) == feminine }.map { it.id }.sorted()
+    val index = sameRegister.indexOf(speaker).coerceAtLeast(0)
+    val voices = if (feminine) language.feminine else language.masculine
+    return EdgeVoice(voices[index % voices.size], pitchSteps[(index / voices.size) % pitchSteps.size])
+}
+
 internal fun xmlEscape(text: String) = buildString {
     for (c in text) when (c) { '&' -> append("&amp;"); '<' -> append("&lt;"); '>' -> append("&gt;"); '"' -> append("&quot;"); '\'' -> append("&apos;"); else -> append(c) }
 }
@@ -275,8 +346,15 @@ internal class EdgeSpeechFallback(private val engine: EdgeTtsEngine, private val
 
     override suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint {
         val text = groqSpeechText(line.text)
-        val arabic = isMostlyArabic(text)
-        engine.synthesize(edgeVoiceFor(direction, line.number, arabic), text, if (arabic) "ar-EG" else "en-US", line.number, output)
+        val code = edgeLanguageOf(text)
+        val other = edgeLanguages[code]
+        when {
+            other != null -> engine.synthesize(edgeVoiceForLanguage(direction, line.number, other), text, other.locale, line.number, output)
+            else -> {
+                val arabic = code == "ar"
+                engine.synthesize(edgeVoiceFor(direction, line.number, arabic), text, if (arabic) "ar-EG" else "en-US", line.number, output)
+            }
+        }
         return SpeechPcmHint.HEADER
     }
 }

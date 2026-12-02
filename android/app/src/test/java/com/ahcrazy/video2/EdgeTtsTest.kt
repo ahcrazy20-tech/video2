@@ -19,6 +19,9 @@ import com.ahcrazy.video2.data.dubbing.edgeAudioPayload
 import com.ahcrazy.video2.data.dubbing.edgeSecMsGec
 import com.ahcrazy.video2.data.dubbing.edgeSsml
 import com.ahcrazy.video2.data.dubbing.edgeVoiceFor
+import com.ahcrazy.video2.data.dubbing.edgeLanguageOf
+import com.ahcrazy.video2.data.dubbing.edgeLanguages
+import com.ahcrazy.video2.data.dubbing.edgeVoiceForLanguage
 import com.ahcrazy.video2.data.dubbing.resampleLinear
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -75,6 +78,28 @@ class EdgeTtsTest {
         assertEquals("ar-SA-HamedNeural", names[2]); assertEquals("ar-EG-ShakirNeural", names[3])
         assertEquals(edgeVoiceFor(d, 3, true), edgeVoiceFor(d, 3, true))
         assertNotEquals(edgeVoiceFor(d, 2, true), edgeVoiceFor(d, 4, true))
+    }
+
+    @Test fun detectsTheLanguageOfALineToSpeak() {
+        assertEquals("ar", edgeLanguageOf("أهلا يا صاحبي عامل إيه"))
+        assertEquals("ru", edgeLanguageOf("Привет, как дела у тебя"))
+        assertEquals("hi", edgeLanguageOf("नमस्ते आप कैसे हैं"))
+        assertEquals("ko", edgeLanguageOf("안녕하세요 만나서 반갑습니다"))
+        assertEquals("ja", edgeLanguageOf("こんにちは、元気ですか"))
+        assertEquals("zh", edgeLanguageOf("你好，你今天怎么样"))
+        assertEquals("fr", edgeLanguageOf("Je ne sais pas pourquoi il est dans la maison"))
+        assertEquals("es", edgeLanguageOf("No sé por qué es que se fue con su amigo"))
+        assertEquals("de", edgeLanguageOf("Ich weiß nicht, ob das ein Problem ist und wir gehen"))
+        assertEquals("en", edgeLanguageOf("Hello there, how are you doing today"))
+        assertEquals("en", edgeLanguageOf("123 ..."))
+    }
+
+    @Test fun otherLanguagesKeepGenderAndSeparateSameGenderSpeakers() {
+        val d = direction(listOf(GeminiRegister.MASCULINE, GeminiRegister.FEMININE, GeminiRegister.MASCULINE))
+        val fr = edgeLanguages.getValue("fr")
+        assertEquals("fr-FR-HenriNeural", edgeVoiceForLanguage(d, 1, fr).name)
+        assertEquals("fr-FR-DeniseNeural", edgeVoiceForLanguage(d, 2, fr).name)
+        assertNotEquals(edgeVoiceForLanguage(d, 1, fr).pitchHz, edgeVoiceForLanguage(d, 3, fr).pitchHz)
     }
 
     @Test fun resamplingKeepsDurationAndEndpoints() {
