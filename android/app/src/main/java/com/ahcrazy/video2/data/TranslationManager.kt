@@ -430,23 +430,51 @@ class TranslationManager internal constructor(
         if (!library.attachSubtitles(job.videoId, path, files, target.code)) throw OfflineFailure(OfflineIssue.VIDEO)
     }
 
-    /** Transcribes the audio part by part; every finished part is saved so a retry skips it. */
+    private fun partDurationSec(file: File): Double = runCatching {
+        val r = android.media.MediaMetadataRetriever()
+        try { r.setDataSource(file.absolutePath); (r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0 }
+        finally { r.release() }
+    }.getOrDefault(0.0)
+
+    /**
+     * Transcribes the audio part by part; every finished part is saved so a retry skips it. Gemini goes first
+     * (about 15 minutes per request, rotating over every key and model); a part Gemini cannot do falls back to
+     * the other speech engines.
+     */
     private suspend fun CoroutineScope.transcribeCloud(job: TranslationJob, video: File, dir: File): List<SubCue> {
         patch(job.id) { it.copy(phase = TranslationPhase.EXTRACTING, progress = 0.05) }
-        val parts = AudioExtractor.extract(video, File(dir, "audio")) { ensureActive() }
+        val parts = AudioExtractor.extractLarge(video, File(dir, "audio")) { ensureActive() }
         val finished = AtomicInteger()
+        val lastGemini = java.util.concurrent.atomic.AtomicReference<GeminiTranslateEvent?>(null)
+        val wantsGemini = job.sttProvider == "auto" || job.sttProvider == "gemini"
+        val router = if (wantsGemini) translator.geminiRouter(geminiHealth, check = { ensureActive() },
+            models = GeminiTranscriber.MODELS, paceMs = GeminiTranscriber.PACE_MS) { ev ->
+            if (ev !is GeminiTranslateEvent.Waiting) lastGemini.set(ev)
+            patch(job.id, progressOnly = true) { it.copy(message = geminiTranscribeStatus(ev, finished.get(), parts.size)) }
+        }.takeIf { it.hasKeys } else null
         fun report() = patch(job.id) {
             val n = finished.get()
             it.copy(phase = TranslationPhase.TRANSCRIBING, progress = 0.1 + 0.3 * n / parts.size,
-                message = if (parts.size > 1) "خلص $n من ${parts.size} أجزاء" else null)
+                message = (if (router != null) geminiTranscribeStatus(lastGemini.get(), n, parts.size) else null)
+                    ?: if (parts.size > 1) "خلص $n من ${parts.size} أجزاء" else null)
         }
         ensureActive()
         report()
-        val results = CloudSpeed.mapParallel(parts) { i, part ->
-            val saved = File(dir, "stt-part-$i.json")
-            val cues = if (saved.exists()) CueJson.read(saved) else
-                stt.transcribe(SttClient.order(job.sttProvider) { settings.hasKey(it) }, part.file, job.sourceLang,
-                    checkCancelled = { ensureActive() }).also { CueJson.write(saved, it) }
+        val source = SubLang.of(job.sourceLang)
+        // One request per part, so as many parts at once as there are keys.
+        val results = CloudSpeed.mapParallel(parts, limit = (router?.keyCount ?: CloudSpeed.PARALLEL).coerceIn(1, 10)) { i, part ->
+            val saved = File(dir, "stt2-part-$i.json")
+            val cues = if (saved.exists()) CueJson.read(saved) else {
+                val viaGemini = router?.let { r ->
+                    try {
+                        val duration = partDurationSec(part.file)
+                        GeminiTranscriber.parseCues(r.runWith { secret, model -> GeminiTranscriber.attempt(secret, model, part.file, source) }.text, duration)
+                    } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
+                    catch (e: Exception) { null } // exhausted, unreachable or unreadable: the other engines take this part
+                }
+                (viaGemini ?: stt.transcribe(SttClient.order(job.sttProvider) { settings.hasKey(it) }, part.file, job.sourceLang,
+                    checkCancelled = { ensureActive() })).also { CueJson.write(saved, it) }
+            }
             finished.incrementAndGet()
             if (isActive) report()
             cues

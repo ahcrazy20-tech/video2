@@ -84,7 +84,10 @@ class GeminiTranslateRouter internal constructor(
         throw GeminiExhaustedException(pool.soonestLaneRetryMs(models))
     }
 
-    fun run(system: String, user: String): GeminiReply {
+    fun run(system: String, user: String): GeminiReply = runWith { secret, model -> send(secret, model, system, user) }
+
+    /** Same rotation, parking and waiting, for a request the caller builds itself (audio transcription). */
+    fun runWith(call: (secret: String, model: String) -> GeminiAttempt): GeminiReply {
         var transient = 0
         while (true) {
             check()
@@ -97,7 +100,7 @@ class GeminiTranslateRouter internal constructor(
                 onEvent(if (first) GeminiTranslateEvent.Using(pick.key + 1, keyCount, pick.model)
                     else GeminiTranslateEvent.Rotated(pick.key + 1, keyCount, pick.model))
             }
-            when (val r = send(secrets[pick.key], pick.model, system, user)) {
+            when (val r = call(secrets[pick.key], pick.model)) {
                 is GeminiAttempt.Text -> {
                     synchronized(lock) { streak.remove(lane); busyLanes.remove(lane); preferred = pick.key }
                     return GeminiReply(r.value, pick.model)

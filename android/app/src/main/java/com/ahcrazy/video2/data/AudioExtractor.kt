@@ -23,6 +23,10 @@ object AudioExtractor {
     fun extract(input: File, outDir: File, checkCancelled: () -> Unit): List<AudioPart> =
         extractParts(input, outDir, MAX_PART_US, MAX_PART_BYTES, checkCancelled)
 
+    /** Big parts (about 15 minutes) for Gemini, which counts requests, not minutes; small enough to stay under its 20 MB request cap. */
+    fun extractLarge(input: File, outDir: File, checkCancelled: () -> Unit): List<AudioPart> =
+        extractParts(input, outDir, 15 * 60 * 1_000_000L, 13L * 1024 * 1024, checkCancelled)
+
     /** The whole audio track as one m4a file (for «صوت فقط»); the result is a single part. */
     fun extractWhole(input: File, outDir: File, checkCancelled: () -> Unit): AudioPart =
         extractParts(input, outDir, Long.MAX_VALUE, Long.MAX_VALUE, checkCancelled).first()
