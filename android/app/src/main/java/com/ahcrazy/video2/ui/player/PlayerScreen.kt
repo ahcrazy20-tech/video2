@@ -316,9 +316,11 @@ fun PlayerScreen(
     val spokenRanges = remember(video?.dubbedInfo) { video?.dubbedInfo?.takeIf { it.partial || it.spokenMs.isNotEmpty() }?.spokenMs?.chunked(2) }
     val inSpoken = spokenRanges == null || spokenRanges.any { it.size == 2 && position >= it[0] && position < it[1] }
     val audibleDub = dubActive && playback.playing && dubPlayback?.playing == true && inSpoken
-    LaunchedEffect(player, dub, muted, audibleDub) {
+    val underDub by app.settings.originalUnderDub.collectAsState(0)
+    LaunchedEffect(player, dub, muted, audibleDub, underDub) {
         // If the dubbed file hasn't loaded, failed, or ended before the video, don't leave the original muted.
-        player.volume = if (muted || audibleDub) 0f else 1f
+        // While the dub speaks the original can stay faintly audible (music and effects) at the chosen level.
+        player.volume = if (muted) 0f else if (audibleDub) underDub / 100f else 1f
         dub?.volume = if (muted || !audibleDub) 0f else 1f
     }
     LaunchedEffect(player, dub, dubActive, playback.playing, rate) {
@@ -575,6 +577,11 @@ fun PlayerScreen(
                 PlayerTool(Icons.Filled.AutoAwesome, if (ar) "المساعد الذكي: ملخص وأسئلة" else "Smart assistant") { panel = Panel.ASSISTANT }
                     .takeIf { video != null && cues.isNotEmpty() },
                 PlayerTool(Icons.Filled.RecordVoiceOver, if (ar) "الدبلجة" else "Dubbed audio", if (dubOn) on else off) { dubOn = !dubOn; dismiss() }.takeIf { canDub },
+                PlayerTool(Icons.Filled.VolumeDown, if (ar) "صوت الأصل أثناء الدبلجة" else "Original sound under the dub",
+                    if (underDub == 0) (if (ar) "مكتوم" else "Muted") else "$underDub%") {
+                    val next = UNDER_DUB_STEPS.firstOrNull { it > underDub } ?: UNDER_DUB_STEPS.first()
+                    scope.launch { app.settings.setOriginalUnderDub(next) }
+                }.takeIf { canDub },
                 PlayerTool(Icons.Filled.Repeat, if (ar) "تكرار الفيديو" else "Repeat video", if (loop) on else off) {
                     loop = !loop; player.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF; dismiss()
                 },
@@ -664,3 +671,6 @@ private fun BoxScope.SeekRipple(forward: Boolean) {
         Text(if (forward) "+10" else "−10", color = Color.White, style = MaterialTheme.typography.titleLarge.copy(textDirection = TextDirection.Ltr))
     }
 }
+
+/** Levels the player tool cycles through for the original sound under a dub. */
+private val UNDER_DUB_STEPS = listOf(0, 10, 20, 35, 50)

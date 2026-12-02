@@ -31,6 +31,7 @@ class AppSettings(private val ctx: Context) {
         val AZURE_REGION = stringPreferencesKey("azure.region")
         val BACKGROUND_PLAYBACK = booleanPreferencesKey("player.backgroundPlayback")
         val AUTO_PIP = booleanPreferencesKey("player.autoPip")
+        val ORIGINAL_UNDER_DUB = intPreferencesKey("player.originalUnderDubPercent")
         fun resolver(type: ResolverType) = stringPreferencesKey("dl.external.${type.name.lowercase()}")
         fun model(purpose: String, provider: String) = stringPreferencesKey("model.$purpose.$provider")
     }
@@ -60,6 +61,9 @@ class AppSettings(private val ctx: Context) {
     /** Shrink the video into a small floating window when the user leaves the app. On by default. */
     val autoPip: Flow<Boolean> = ctx.dataStore.data.map { it[K.AUTO_PIP] ?: true }
     suspend fun setBackgroundPlayback(v: Boolean) = ctx.dataStore.edit { it[K.BACKGROUND_PLAYBACK] = v }
+    /** Volume (percent) of the original sound while a dub speaks: 0 = muted, otherwise it stays faintly under the dub (music, effects). */
+    val originalUnderDub: Flow<Int> = ctx.dataStore.data.map { (it[K.ORIGINAL_UNDER_DUB] ?: 0).coerceIn(0, 60) }
+    suspend fun setOriginalUnderDub(percent: Int) = ctx.dataStore.edit { it[K.ORIGINAL_UNDER_DUB] = percent.coerceIn(0, 60) }
     suspend fun setAutoPip(v: Boolean) = ctx.dataStore.edit { it[K.AUTO_PIP] = v }
 
     suspend fun setAppearance(v: String) = ctx.dataStore.edit { it[K.APPEARANCE] = v }
