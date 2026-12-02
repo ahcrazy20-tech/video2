@@ -77,6 +77,7 @@ import com.ahcrazy.video2.ui.components.SectionTitle
 import com.ahcrazy.video2.ui.theme.GlowProgress
 import com.ahcrazy.video2.ui.theme.ScreenTitle
 import com.ahcrazy.video2.ui.theme.V2
+import com.ahcrazy.video2.ui.theme.appear
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -142,7 +143,7 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
                 val retired = offline && job.offlineModel == RETIRED_TRANSLATOR_ID
                 val running = job.phase !in setOf(TranslationPhase.FAILED, TranslationPhase.PAUSED, TranslationPhase.CANCELLED, TranslationPhase.DONE)
                 val stopping = offline && localWork?.key == job.id && localWork?.stopping == true
-                GlassCard(Modifier.fillMaxWidth().animateItem().padding(bottom = 10.dp)
+                GlassCard(Modifier.fillMaxWidth().animateItem().appear().padding(bottom = 10.dp)
                     .clickable(enabled = job.phase == TranslationPhase.DONE) { onReviewJob(job) }) {
                     Column {
                         Text(job.videoTitle, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)

@@ -47,6 +47,8 @@ import com.ahcrazy.video2.ui.components.GlassCard
 import com.ahcrazy.video2.ui.components.cooldownSeconds
 import com.ahcrazy.video2.ui.components.formatCooldown
 import com.ahcrazy.video2.ui.theme.V2
+import com.ahcrazy.video2.ui.theme.GlowProgress
+import com.ahcrazy.video2.ui.theme.appear
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -116,12 +118,14 @@ fun DownloadsScreen(ar: Boolean, onOpenSource: (DownloadJob) -> Unit, onOpenLibr
         items(jobs, key = { it.id }) { job ->
             val page = httpMediaUrl(job.media.pageUrl ?: job.media.publicPageUrl ?: job.media.requestReferer)?.toString()
             val plan = app.downloads.rules.planOf(job.id)
+            Box(Modifier.animateItem().appear()) {
             JobRow(job, ar, cooldown = app.downloads.retryCooldown(job), waitReason = waiting[job.id], plan = plan,
                 onFront = { app.downloads.rules.moveToFront(job.id, jobs) }, onBack = { app.downloads.rules.moveToBack(job.id, jobs) },
                 onStartNow = { app.downloads.rules.clearPlan(job.id) },
                 onPause = { app.downloads.cancel(job.id) }, onResume = { app.downloads.resume(job.id) },
                 onRemove = { app.downloads.remove(job.id) }, onOpenSource = page?.let { { onOpenSource(job) } },
                 onOpenLibrary = onOpenLibrary)
+            }
         }
     }
 }
@@ -164,7 +168,7 @@ private fun JobRow(job: DownloadJob, ar: Boolean, cooldown: DownloadCooldown?, w
                 Text(if (showPercent) "${(job.progress.coerceIn(0.0, 1.0) * 100).toInt()}% · $bytes" else bytes,
                     style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
                 if (job.state == DownloadState.RUNNING && !showPercent) LinearProgressIndicator(Modifier.fillMaxWidth(), color = tint)
-                else if (job.state != DownloadState.COMPLETED) LinearProgressIndicator(progress = { job.progress.toFloat().coerceIn(0f, 1f) }, Modifier.fillMaxWidth(), color = tint)
+                else if (job.state != DownloadState.COMPLETED) GlowProgress(job.progress.toFloat().coerceIn(0f, 1f), Modifier.fillMaxWidth())
             }
             val error = if (job.httpStatus == 429) {
                 if (ar) "المصدر وقف نقل الملف مؤقتًا (HTTP 429)." else "The source rate-limited the transfer (HTTP 429)."

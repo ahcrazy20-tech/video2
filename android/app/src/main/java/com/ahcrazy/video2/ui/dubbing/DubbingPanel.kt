@@ -54,6 +54,7 @@ import com.ahcrazy.video2.core.dubbing.azureDubVoices
 import com.ahcrazy.video2.data.dubbing.DubSource
 import com.ahcrazy.video2.data.dubbing.GeminiTask
 import com.ahcrazy.video2.ui.theme.V2
+import com.ahcrazy.video2.ui.theme.GlowProgress
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -101,7 +102,7 @@ internal fun DubbingPanel(
     val speedPrefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("gemini-speed", android.content.Context.MODE_PRIVATE)
     var geminiOptions by remember(source, provider) { mutableStateOf(GeminiOptions(false, false,
         egyptianArabic = preferred.language == "ar" && preferred.country in setOf("", "EG"),
-        parallelLanes = speedPrefs.getInt("lanes20", 20).coerceIn(1, 20), speechFlash = speedPrefs.getBoolean("flash", true),
+        parallelLanes = speedPrefs.getInt("lanes40", 40).coerceIn(1, 40), speechFlash = speedPrefs.getBoolean("flash", true),
         speechLite = speedPrefs.getBoolean("lite", true), speech31 = speedPrefs.getBoolean("s31", true), speech25 = speedPrefs.getBoolean("s25", true), mixModels = speedPrefs.getBoolean("mix", false))) }
     var picker by remember { mutableStateOf<Picker?>(null) }
     val language = languageOverride ?: preferred.language
@@ -157,7 +158,7 @@ internal fun DubbingPanel(
                 onOptions = {
                     if (geminiOptions.allowModelFallback != it.allowModelFallback) onGeminiFallbackChange()
                     geminiOptions = it
-                    speedPrefs.edit().putInt("lanes20", it.parallelLanes).putBoolean("flash", it.speechFlash)
+                    speedPrefs.edit().putInt("lanes40", it.parallelLanes).putBoolean("flash", it.speechFlash)
                         .putBoolean("lite", it.speechLite).putBoolean("s31", it.speech31).putBoolean("s25", it.speech25).putBoolean("mix", it.mixModels).apply()
                     onChoiceChanged()
                 }, onDirection = onGeminiDirection, onSettings = onGeminiSettings,
@@ -267,7 +268,7 @@ internal fun DubbingPanel(
         }
         state.progress?.let { p ->
             if (geminiStage == null) {
-                LinearProgressIndicator(progress = { p.done.toFloat() / p.total.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
+                GlowProgress(p.done.toFloat() / p.total.coerceAtLeast(1), modifier = Modifier.fillMaxWidth())
                 val generating = if (ar) "جارٍ التوليد: ${p.done} / ${p.total}" else "Generating: ${p.done} / ${p.total}"
                 val model = state.gemini.alternates[GeminiTask.SPEECH] ?: GeminiTask.SPEECH.primary
                 val route = state.gemini.route?.takeIf { it.task == GeminiTask.SPEECH }

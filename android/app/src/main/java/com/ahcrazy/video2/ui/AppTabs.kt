@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -42,6 +43,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.ui.Alignment
@@ -51,6 +54,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -89,11 +94,15 @@ internal fun AppTabs(
         // Alpha only affects drawing. A hidden full-screen tab can still intercept input and
         // run effects. Keep its saved state, not its layout or Android views, in the hierarchy.
         // The new tab fades in. The browser is left exactly as it was: no layer, no delay.
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        var lastIndex by remember { mutableIntStateOf(selected.ordinal) }
+        val direction = remember(selected) { (selected.ordinal - lastIndex).coerceIn(-1, 1).also { lastIndex = selected.ordinal } }
         val enter = remember(selected) { Animatable(if (selected == AppTab.BROWSER) 1f else 0f) }
         LaunchedEffect(enter) { enter.animateTo(1f, tween(240, easing = FastOutSlowInEasing)) }
         Box(Modifier.weight(1f).fillMaxWidth().then(if (selected == AppTab.BROWSER) Modifier else Modifier.graphicsLayer {
             alpha = enter.value
             translationY = (1f - enter.value) * 14.dp.toPx()
+            translationX = (1f - enter.value) * 28.dp.toPx() * direction * (if (rtl) -1f else 1f)
         })) {
             savedState.SaveableStateProvider(selected.name) { content(selected) }
         }
@@ -101,6 +110,16 @@ internal fun AppTabs(
         else Column(Modifier.fillMaxWidth().glassSurface(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
             .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
             val labelHeight = with(LocalDensity.current) { 13.sp.toDp() }.coerceAtMost(22.dp)
+            val slide by animateFloatAsState(selected.ordinal.toFloat(),
+                spring(dampingRatio = .72f, stiffness = Spring.StiffnessMediumLow), label = "tab-slide")
+            val indicator = V2.Accent
+            Box(Modifier.fillMaxWidth()) {
+            Box(Modifier.align(Alignment.TopStart).fillMaxWidth(1f / AppTab.entries.size).height(3.dp)
+                .graphicsLayer { translationX = slide * size.width * (if (rtl) -1f else 1f) },
+                contentAlignment = Alignment.Center) {
+                Box(Modifier.width(26.dp).height(3.dp).clip(RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp))
+                    .background(Brush.horizontalGradient(listOf(indicator, V2.Mint))))
+            }
             Row(Modifier.fillMaxWidth().height(64.dp).selectableGroup().padding(horizontal = 2.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 AppTab.entries.forEach { tab ->
@@ -129,6 +148,7 @@ internal fun AppTabs(
                         }
                     }
                 }
+            }
             }
         }
     }
