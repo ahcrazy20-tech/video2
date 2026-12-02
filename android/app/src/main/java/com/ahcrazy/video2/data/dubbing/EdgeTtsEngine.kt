@@ -69,6 +69,10 @@ internal data class EdgeVoice(val name: String, val pitchHz: Int)
 private val edgeArabic = GeminiRegister.entries.associateWith { reg ->
     if (reg == GeminiRegister.FEMININE) listOf("ar-EG-SalmaNeural") else listOf("ar-EG-ShakirNeural")
 }
+/** Extra Arabic voices (Saudi) for the third speaker onward, so a crowded scene is not only pitch-shifted copies of one voice. */
+private val edgeArabicExtra = GeminiRegister.entries.associateWith { reg ->
+    if (reg == GeminiRegister.FEMININE) listOf("ar-SA-ZariyahNeural", "ar-EG-SalmaNeural") else listOf("ar-SA-HamedNeural", "ar-EG-ShakirNeural")
+}
 private val edgeEnglishFeminine = listOf("en-US-AriaNeural", "en-US-JennyNeural", "en-US-MichelleNeural")
 private val edgeEnglishMasculine = listOf("en-US-GuyNeural", "en-US-ChristopherNeural", "en-US-EricNeural")
 private val pitchSteps = intArrayOf(0, -18, 14, -30, 28)
@@ -83,8 +87,15 @@ internal fun edgeVoiceFor(direction: GeminiDirection, cue: Int, arabic: Boolean)
     val feminine = character.preset.register == GeminiRegister.FEMININE
     val sameRegister = direction.cast.filter { (it.preset.register == GeminiRegister.FEMININE) == feminine }.map { it.id }.sorted()
     val index = sameRegister.indexOf(speaker).coerceAtLeast(0)
-    return if (arabic) EdgeVoice(edgeArabic.getValue(character.preset.register).first(), pitchSteps[index % pitchSteps.size])
-    else {
+    return if (arabic) {
+        // First two speakers of a gender: the Egyptian voice (second one pitched). Further ones alternate with a Saudi voice.
+        if (index < 2) EdgeVoice(edgeArabic.getValue(character.preset.register).first(), pitchSteps[index])
+        else {
+            val extra = edgeArabicExtra.getValue(character.preset.register)
+            val k = index - 2
+            EdgeVoice(extra[k % extra.size], pitchSteps[(k / extra.size + (k % extra.size) * 2) % pitchSteps.size])
+        }
+    } else {
         val voices = if (feminine) edgeEnglishFeminine else edgeEnglishMasculine
         EdgeVoice(voices[index % voices.size], pitchSteps[(index / voices.size) % pitchSteps.size])
     }

@@ -71,6 +71,7 @@ class TranslationManager internal constructor(
     ctx: Context, private val library: LibraryStore, private val settings: AppSettings,
     private val offlineModels: OfflineModels, private val offlineWork: OfflineWork
 ) {
+    private val appContext = ctx.applicationContext
     private companion object {
         val RESUMABLE = setOf(TranslationPhase.PAUSED, TranslationPhase.FAILED, TranslationPhase.CANCELLED)
         val ACTIVE = TranslationPhase.entries.toSet() - RESUMABLE - TranslationPhase.DONE
@@ -330,6 +331,8 @@ class TranslationManager internal constructor(
         check(job.mode == TranslationMode.CLOUD)
         if (cloudWorkers.containsKey(job.id)) return
         patch(job.id) { it.copy(phase = TranslationPhase.PREPARING, message = null) }
+        val keepKey = "translate:${job.id}"
+        KeepAlive.acquire(appContext, keepKey, "جارٍ ترجمة الترجمات في الخلفية")
         val worker = scope.launch(start = CoroutineStart.LAZY) {
             val dir = File(root, job.id).apply { mkdirs() }
             try {
@@ -414,7 +417,10 @@ class TranslationManager internal constructor(
             }
         }
         cloudWorkers[job.id] = worker
-        worker.invokeOnCompletion { synchronized(this) { cloudWorkers.remove(job.id) } }
+        worker.invokeOnCompletion {
+            KeepAlive.release(appContext, keepKey)
+            synchronized(this) { cloudWorkers.remove(job.id) }
+        }
         worker.start()
     }
 
