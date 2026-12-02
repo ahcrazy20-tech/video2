@@ -149,6 +149,7 @@ internal fun geminiTranscribeStatus(ev: GeminiTranslateEvent?, done: Int, total:
         is GeminiTranslateEvent.Using -> "تفريغ جمناي · مفتاح ${ev.key} من ${ev.keyCount} · ${ev.model} · $parts"
         is GeminiTranslateEvent.Rotated -> "تفريغ جمناي · اتبدّل لمفتاح ${ev.key} من ${ev.keyCount} · ${ev.model} · $parts"
         is GeminiTranslateEvent.Waiting -> "جمناي ${if (ev.busy) "مشغول" else "وصلنا لحد الدقيقة"}، هستنى ${ev.seconds} ثانية · مفتاح ${ev.key} من ${ev.keyCount} · $parts"
+        is GeminiTranslateEvent.Failed -> "جمناي · ${ev.model} فشل (${ev.note}) · مفتاح ${ev.key} · $parts"
         GeminiTranslateEvent.Exhausted -> "حصة جمناي خلصت، بكمّل بمزود تفريغ تاني · $parts"
     }
 }

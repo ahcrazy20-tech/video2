@@ -67,6 +67,14 @@ class GeminiTranslateRouterTest {
         assertTrue(events.any { it is GeminiTranslateEvent.Rotated && it.key == 2 })
     }
 
+    @Test fun aModelThatKeepsFailingOneRequestIsLeftForTheNextModelInsteadOfCyclingKeys() {
+        val used = mutableListOf<String>()
+        val r = router(5, listOf("big", "lite")) { _, model -> used += model; if (model == "big") GeminiAttempt.Error(0, "finish=MAX_TOKENS") else GeminiAttempt.Text("ok") }
+        assertEquals("lite", r.runWith(maxFailuresPerModel = 2) { secret, model -> used += model; if (model == "big") GeminiAttempt.Error(0, "x") else GeminiAttempt.Text("ok") }.model)
+        assertEquals(2, used.count { it == "big" })
+        assertTrue(events.any { it is GeminiTranslateEvent.Failed && it.model == "big" })
+    }
+
     @Test fun overloadedServerBacksOffThenSucceeds() {
         var calls = 0
         val r = router(1, listOf("big")) { _, _ -> if (++calls <= 2) GeminiAttempt.Error(503, "overloaded") else GeminiAttempt.Text("ok") }

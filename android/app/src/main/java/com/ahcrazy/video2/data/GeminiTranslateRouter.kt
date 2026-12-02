@@ -20,6 +20,8 @@ sealed interface GeminiTranslateEvent {
     data class Using(val key: Int, val keyCount: Int, val model: String) : GeminiTranslateEvent
     data class Waiting(val seconds: Int, val key: Int, val keyCount: Int, val model: String, val busy: Boolean) : GeminiTranslateEvent
     data class Rotated(val key: Int, val keyCount: Int, val model: String) : GeminiTranslateEvent
+    /** One try failed for a reason other than a limit; [note] is a short, key-free hint (status and a few words). */
+    data class Failed(val key: Int, val model: String, val note: String) : GeminiTranslateEvent
     /** Every key and model is out of daily quota; the caller may use another provider. */
     data object Exhausted : GeminiTranslateEvent
 }
@@ -68,9 +70,9 @@ class GeminiTranslateRouter internal constructor(
 
     private class Pick(val key: Int, val model: String, val readyAt: Long)
 
-    private fun pick(): Pick? = synchronized(lock) {
+    private fun pick(skip: Set<String> = emptySet()): Pick? = synchronized(lock) {
         val now = wallClock()
-        val candidates = models.flatMap { m -> secrets.indices.map { (preferred + it) % secrets.size to m } }
+        val candidates = models.filter { it !in skip }.flatMap { m -> secrets.indices.map { (preferred + it) % secrets.size to m } }
             .filter { (k, m) -> pool.isLaneAvailable(k, m) }
         if (candidates.isEmpty()) return null
         val ready = candidates.associateWith { maxOf(cooling[it] ?: 0L, nextSlot[it] ?: 0L) }
@@ -87,11 +89,15 @@ class GeminiTranslateRouter internal constructor(
     fun run(system: String, user: String): GeminiReply = runWith { secret, model -> send(secret, model, system, user) }
 
     /** Same rotation, parking and waiting, for a request the caller builds itself (audio transcription). */
-    fun runWith(call: (secret: String, model: String) -> GeminiAttempt): GeminiReply {
+    fun runWith(maxFailuresPerModel: Int = Int.MAX_VALUE, call: (secret: String, model: String) -> GeminiAttempt): GeminiReply {
         var transient = 0
+        // A model that failed this request [maxFailuresPerModel] times (on any keys) is left for the next model, so a
+        // model that cannot do this request does not keep every key busy.
+        val failures = HashMap<String, Int>()
         while (true) {
             check()
-            val pick = pick() ?: exhausted()
+            val skip = failures.filterValues { it >= maxFailuresPerModel }.keys
+            val pick = pick(skip) ?: if (skip.isNotEmpty()) throw GeminiUnavailableException() else exhausted()
             waitUntil(pick)
             val lane = pick.key to pick.model
             if (lastUsed != lane) {
@@ -106,10 +112,21 @@ class GeminiTranslateRouter internal constructor(
                     return GeminiReply(r.value, pick.model)
                 }
                 is GeminiAttempt.Error -> {
+                    failures.merge(pick.model, 1, Int::plus)
+                    onEvent(GeminiTranslateEvent.Failed(pick.key + 1, pick.model, errorNote(r)))
                     if (handle(pick, r) == Outcome.TRANSIENT && ++transient > MAX_TRANSIENT) throw GeminiUnavailableException()
                 }
             }
         }
+    }
+
+    /** Status and a few plain words from Google's error, never the key or the request. */
+    private fun errorNote(r: GeminiAttempt.Error): String {
+        val msg = runCatching {
+            val root = if (r.body.trimStart().startsWith("[")) JSONArray(r.body).optJSONObject(0) else JSONObject(r.body)
+            root?.optJSONObject("error")?.optString("message").orEmpty()
+        }.getOrDefault("").ifBlank { r.body }
+        return "HTTP ${r.status} " + msg.replace(Regex("\\s+"), " ").take(80)
     }
 
     private enum class Outcome { PARKED, COOLED, TRANSIENT }
@@ -186,6 +203,7 @@ internal fun geminiStatusText(ev: GeminiTranslateEvent?, done: Int, total: Int):
         is GeminiTranslateEvent.Waiting ->
             (if (ev.busy) "جمناي مشغول، هستنى ${ev.seconds} ثانية وأكمّل من نفس المكان" else
                 "وصلنا لحد الدقيقة، هستنى ${ev.seconds} ثانية وأكمّل من نفس المكان") + " · مفتاح ${ev.key} من ${ev.keyCount} · $lines"
+        is GeminiTranslateEvent.Failed -> "جمناي · ${ev.model} فشل (${ev.note}) · $lines"
         GeminiTranslateEvent.Exhausted -> "حصة جمناي اليومية خلصت على كل المفاتيح، بكمّل بـ Groq · $lines"
     }
 }

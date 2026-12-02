@@ -468,7 +468,7 @@ class TranslationManager internal constructor(
                 val viaGemini = router?.let { r ->
                     try {
                         val duration = partDurationSec(part.file)
-                        GeminiTranscriber.parseCues(r.runWith { secret, model -> GeminiTranscriber.attempt(secret, model, part.file, source) }.text, duration)
+                        GeminiTranscriber.parseCues(r.runWith(maxFailuresPerModel = 2) { secret, model -> GeminiTranscriber.attempt(secret, model, part.file, source) }.text, duration)
                     } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
                     catch (e: Exception) { null } // exhausted, unreachable or unreadable: the other engines take this part
                 }
