@@ -13,6 +13,7 @@ import com.ahcrazy.video2.core.model.TranslationMode
 import com.ahcrazy.video2.core.model.TranslatorProvider
 import com.ahcrazy.video2.core.net.AlignmentException
 import com.ahcrazy.video2.core.net.ChatClient
+import com.ahcrazy.video2.core.net.UsageStage
 import com.ahcrazy.video2.core.net.ModelUsage
 import com.ahcrazy.video2.core.net.SttClient
 import com.ahcrazy.video2.core.net.TranslateClient
@@ -454,7 +455,8 @@ class TranslationManager internal constructor(
         val lastGemini = java.util.concurrent.atomic.AtomicReference<GeminiTranslateEvent?>(null)
         val wantsGemini = job.sttProvider == "auto" || job.sttProvider == "gemini"
         val router = if (wantsGemini) translator.geminiRouter(geminiHealth, check = { ensureActive() },
-            models = GeminiTranscriber.MODELS, paceMs = GeminiTranscriber.PACE_MS) { ev ->
+            models = GeminiTranscriber.MODELS, paceMs = GeminiTranscriber.PACE_MS,
+            stage = UsageStage.TRANSCRIBE) { ev ->
             if (ev !is GeminiTranslateEvent.Waiting) lastGemini.set(ev)
             patch(job.id, progressOnly = true) { it.copy(message = geminiTranscribeStatus(ev, finished.get(), parts.size)) }
         }.takeIf { it.hasKeys } else null
@@ -541,7 +543,7 @@ class TranslationManager internal constructor(
     /** Gemini goes through the key-rotating router (when it has keys); every other provider uses the plain chat client. */
     private fun chatVia(id: String, key: String, system: String, user: String,
                         router: GeminiTranslateRouter? = null): String {
-        val r = router ?: if (id == "gemini") translator.geminiRouter(geminiHealth) else null
+        val r = router ?: if (id == "gemini") translator.geminiRouter(geminiHealth, stage = UsageStage.REVIEW) else null
         return if (r != null && r.hasKeys) r.run(system, user).text else chat.chat(id, key, system, user)
     }
 
@@ -554,7 +556,7 @@ class TranslationManager internal constructor(
         }
         val title = SubtitleText.oneLine(job.videoTitle).take(200)
         val job0 = currentCoroutineContext()
-        val router = if (providerId == "gemini") translator.geminiRouter(geminiHealth, check = { job0.ensureActive() }) else null
+        val router = if (providerId == "gemini") translator.geminiRouter(geminiHealth, check = { job0.ensureActive() }, stage = UsageStage.REVIEW) else null
         // A batch goes to the chosen provider first; if it fails or answers incompletely, the next provider that has a
         // key takes it. Only when every provider has failed are the original lines kept.
         val others = ChatClient.endpoints.keys.filter { it != providerId && settings.hasKey(it) }

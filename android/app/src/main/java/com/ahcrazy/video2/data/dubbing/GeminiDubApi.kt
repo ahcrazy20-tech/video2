@@ -1,5 +1,10 @@
 package com.ahcrazy.video2.data.dubbing
 
+import com.ahcrazy.video2.core.net.UsageLedger
+import com.ahcrazy.video2.core.net.UsageLedgers
+import com.ahcrazy.video2.core.net.UsageOutcome
+import com.ahcrazy.video2.core.net.UsageStage
+import com.ahcrazy.video2.core.net.usageKey
 import com.ahcrazy.video2.core.dubbing.DUB_SAMPLE_RATE
 import com.ahcrazy.video2.core.dubbing.DubFailure
 import com.ahcrazy.video2.core.dubbing.DubIssue
@@ -204,7 +209,10 @@ internal data class GeminiSpeakerResult(val words: List<GeminiSpeechWord>, val e
 internal class GeminiDubApi(private val config: GeminiDubConfig, private val http: Call.Factory = geminiDubHttp,
                             private val router: GeminiDubRouter? = null,
                             private val backoff: suspend (Long) -> Unit = { delay(it) },
-                            extraConfigs: List<GeminiDubConfig> = emptyList()) {
+                            extraConfigs: List<GeminiDubConfig> = emptyList(),
+                            /** Slot names of [config] and [extraConfigs] in order, so usage is counted per key. */
+                            private val slots: List<String> = emptyList(),
+                            private val ledger: () -> UsageLedger? = { UsageLedgers.shared }) {
     /** Primary key first; the router rotates through the rest when one reaches its limit. */
     private val configs = listOf(config) + extraConfigs
 
@@ -305,7 +313,7 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
 
     private suspend fun generate(model: GeminiDubModel, body: RequestBody, limit: Long, line: Int? = null,
                                  cfg: GeminiDubConfig = config): List<JSONObject> {
-        val response = fetch(model, cfg.request(model, body), limit, line)
+        val response = counted(model, cfg, line) { fetch(model, cfg.request(model, body), limit, line) }
         val json = parseObject(response, DubIssue.GEMINI_SERVICE, line)
         val reason = json.optJSONArray("candidates")?.optJSONObject(0)?.optString("finishReason")
         if (json.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty().isNotEmpty() ||
@@ -314,6 +322,37 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
         if (reason != "STOP" || parts == null) throw DubFailure(
             if (model in SPEECH_MODELS) DubIssue.SYNTHESIS else DubIssue.GEMINI_ANALYSIS, line)
         return parts.geminiObjects().filterNot { it.optBoolean("thought") }
+    }
+
+    /**
+     * Counts the request for the usage screen and applies the user's limits and every stage's knowledge of spent
+     * quotas: a key+model that is parked or over its limit is refused without spending a request, which the lane
+     * scheduler and router read like any daily limit and move on to the next key or model.
+     */
+    private suspend fun <T> counted(model: GeminiDubModel, cfg: GeminiDubConfig, line: Int?, call: suspend () -> T): T {
+        val l = ledger() ?: return call()
+        val idx = configs.indexOf(cfg).coerceAtLeast(0)
+        val slot = usageKey(slots.getOrElse(idx) { if (idx == 0) "gemini" else "gemini${idx + 1}" })
+        val stage = if (model in SPEECH_MODELS) UsageStage.TTS else UsageStage.DUB_ANALYSIS
+        if (l.stageAtLimit(stage) || l.laneAtLimit(stage, slot, model.id) || l.isModelParked(slot, model.id))
+            throw GeminiHttpFailure(DubIssue.GEMINI_LIMIT, line, model, 429, GeminiQuota(GeminiQuotaKind.DAILY, false, null, null))
+        try {
+            return call().also { l.record(stage, slot, model.id, UsageOutcome.OK) }
+        } catch (e: GeminiHttpFailure) {
+            l.record(stage, slot, model.id, if (e.status == 429) UsageOutcome.LIMITED else UsageOutcome.ERROR)
+            val q = e.quota
+            if (e.status == 429 && q != null) {
+                val reset = nextGeminiDailyReset(System.currentTimeMillis())
+                when {
+                    q.kind == GeminiQuotaKind.PROJECT || q.projectWide -> GeminiDubModel.entries.forEach { l.parkModel(slot, it.id, reset) }
+                    q.kind == GeminiQuotaKind.DAILY || q.kind == GeminiQuotaKind.ZERO -> l.parkModel(slot, model.id, reset)
+                }
+            }
+            throw e
+        } catch (e: DubFailure) {
+            l.record(stage, slot, model.id, UsageOutcome.ERROR)
+            throw e
+        }
     }
 
     private suspend fun fetch(model: GeminiDubModel, request: Request, limit: Long, line: Int? = null): String {

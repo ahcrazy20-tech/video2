@@ -1,5 +1,10 @@
 package com.ahcrazy.video2.data
 
+import com.ahcrazy.video2.core.net.UsageLedger
+import com.ahcrazy.video2.core.net.UsageLedgers
+import com.ahcrazy.video2.core.net.UsageOutcome
+import com.ahcrazy.video2.core.net.UsageStage
+import com.ahcrazy.video2.core.net.usageKey
 import com.ahcrazy.video2.data.dubbing.GeminiKeyPool
 import com.ahcrazy.video2.data.dubbing.GeminiQuotaKind
 import com.ahcrazy.video2.data.dubbing.geminiQuota
@@ -27,7 +32,7 @@ sealed interface GeminiTranslateEvent {
 }
 
 /** Every Gemini key and model is parked (daily quota or a rejected key). Only now is another provider acceptable. */
-class GeminiExhaustedException(val retryInMs: Long?) : IllegalStateException("حصة جمناي خلصت لكل المفاتيح")
+class GeminiExhaustedException(val retryInMs: Long?, message: String = "حصة جمناي خلصت لكل المفاتيح") : IllegalStateException(message)
 
 /** Gemini kept failing (overloaded or unreachable) well past the waits; progress is saved and a retry resumes. */
 class GeminiUnavailableException : IllegalStateException("جمناي مش بيرد دلوقتي — الترجمة محفوظة وتكمل من نفس المكان")
@@ -55,6 +60,9 @@ class GeminiTranslateRouter internal constructor(
     private val sleep: (Long) -> Unit = Thread::sleep,
     private val check: () -> Unit = {},
     private val onEvent: (GeminiTranslateEvent) -> Unit = {},
+    /** Which part of the app this router serves, for the usage screen and the user's limits. */
+    private val stage: UsageStage = UsageStage.TRANSLATE,
+    private val ledger: () -> UsageLedger? = { UsageLedgers.shared },
     private val send: (secret: String, model: String, system: String, user: String) -> GeminiAttempt,
 ) {
     private val lock = Any()
@@ -68,6 +76,29 @@ class GeminiTranslateRouter internal constructor(
     val keyCount: Int get() = secrets.size
     val hasKeys: Boolean get() = secrets.isNotEmpty() && models.isNotEmpty()
 
+    private fun slotKey(k: Int): String = usageKey(pool.slots.getOrElse(k) { "gemini${k + 1}" })
+
+    /** Keys of the same Google project share one quota per model, so they cool down and pace together. */
+    private fun peerKeys(k: Int): List<Int> {
+        val mine = ledger()?.peers?.invoke(slotKey(k)) ?: return listOf(k)
+        return secrets.indices.filter { it == k || slotKey(it) in mine }
+    }
+
+    /** Not parked here or by any other stage, and under the user's per-key limit. */
+    private fun usable(k: Int, m: String): Boolean {
+        if (!pool.isLaneAvailable(k, m)) return false
+        val l = ledger() ?: return true
+        return !l.isModelParked(slotKey(k), m) && !l.laneAtLimit(stage, slotKey(k), m)
+    }
+
+    /** A spent daily quota: every key of the project, every stage. */
+    private fun parkQuota(k: Int, m: String, untilMs: Long) {
+        peerKeys(k).forEach { pool.parkLane(it, m, untilMs) }
+        ledger()?.parkModel(slotKey(k), m, untilMs)
+    }
+
+    private fun coolPeers(k: Int, m: String, untilMs: Long) = peerKeys(k).forEach { cooling[it to m] = untilMs }
+
     private class Pick(val key: Int, val model: String, val readyAt: Long)
 
     private fun pick(skip: Set<String> = emptySet()): Pick? = synchronized(lock) {
@@ -75,11 +106,11 @@ class GeminiTranslateRouter internal constructor(
         // Key by key: the first key tries each of its working models in order, and only then does the next key start.
         val usable = models.filter { it !in skip }
         val candidates = secrets.indices.flatMap { off -> val k = (preferred + off) % secrets.size; usable.map { m -> k to m } }
-            .filter { (k, m) -> pool.isLaneAvailable(k, m) }
+            .filter { (k, m) -> usable(k, m) }
         if (candidates.isEmpty()) return null
         val ready = candidates.associateWith { maxOf(cooling[it] ?: 0L, nextSlot[it] ?: 0L) }
         val (lane, at) = ready.entries.firstOrNull { it.value <= now }?.toPair() ?: ready.entries.minBy { it.value }.toPair()
-        nextSlot[lane] = maxOf(at, now) + paceMs
+        peerKeys(lane.first).forEach { nextSlot[it to lane.second] = maxOf(at, now) + paceMs }
         Pick(lane.first, lane.second, at)
     }
 
@@ -98,17 +129,26 @@ class GeminiTranslateRouter internal constructor(
         val failures = HashMap<String, Int>()
         while (true) {
             check()
+            ledger()?.takeIf { it.stageAtLimit(stage) }?.let {
+                throw GeminiExhaustedException(null, "وصلت للحد اليومي اللي حددته لـ${stage.ar} (${it.stageLimit(stage)} طلب)")
+            }
             val skip = failures.filterValues { it >= maxFailuresPerModel }.keys
             val pick = pick(skip) ?: if (skip.isNotEmpty()) throw GeminiUnavailableException() else exhausted()
             waitUntil(pick)
             val lane = pick.key to pick.model
-            if (lastUsed != lane) {
-                val first = lastUsed == null
-                lastUsed = lane
-                onEvent(if (first) GeminiTranslateEvent.Using(pick.key + 1, keyCount, pick.model)
-                    else GeminiTranslateEvent.Rotated(pick.key + 1, keyCount, pick.model))
-            }
-            when (val r = call(secrets[pick.key], pick.model)) {
+            // Reported on every request, so the card always shows the key and model that is working right now.
+            val first = lastUsed == null
+            val changed = lastUsed != lane
+            lastUsed = lane
+            onEvent(if (!first && changed) GeminiTranslateEvent.Rotated(pick.key + 1, keyCount, pick.model)
+                else GeminiTranslateEvent.Using(pick.key + 1, keyCount, pick.model))
+            val reply = call(secrets[pick.key], pick.model)
+            ledger()?.record(stage, slotKey(pick.key), pick.model, when {
+                reply is GeminiAttempt.Text -> UsageOutcome.OK
+                (reply as GeminiAttempt.Error).status == 429 -> UsageOutcome.LIMITED
+                else -> UsageOutcome.ERROR
+            })
+            when (val r = reply) {
                 is GeminiAttempt.Text -> {
                     synchronized(lock) { streak.remove(lane); busyLanes.remove(lane); preferred = pick.key }
                     return GeminiReply(r.value, pick.model)
@@ -139,7 +179,8 @@ class GeminiTranslateRouter internal constructor(
         return synchronized(lock) {
             val n = (streak[lane] ?: 0) + 1
             streak[lane] = n
-            fun parkKey(untilMs: Long) = models.forEach { pool.parkLane(pick.key, it, untilMs) }
+            fun parkKey(untilMs: Long) = models.forEach { parkQuota(pick.key, it, untilMs) }
+            fun parkRejectedKey(untilMs: Long) = models.forEach { pool.parkLane(pick.key, it, untilMs) }
             when {
                 r.status == 429 -> {
                     val q = geminiQuota(errorDetails(r.body), r.retryAfterMs)
@@ -147,17 +188,17 @@ class GeminiTranslateRouter internal constructor(
                     if (q.projectWide || q.kind == GeminiQuotaKind.PROJECT || r.body.contains("billing", true)) {
                         parkKey(nextGeminiDailyReset(now)); Outcome.PARKED
                     } else if (q.kind == GeminiQuotaKind.DAILY || q.kind == GeminiQuotaKind.ZERO || textDaily) {
-                        pool.parkLane(pick.key, pick.model, nextGeminiDailyReset(now)); Outcome.PARKED
+                        parkQuota(pick.key, pick.model, nextGeminiDailyReset(now)); Outcome.PARKED
                     } else {
                         // A per-minute limit, or a bare 429 that may be one: wait about a minute, a bit longer if it repeats.
                         val base = (q.waitMs ?: r.retryAfterMs ?: 60_000L).coerceAtLeast(1_000L) + MARGIN_MS
                         busyLanes -= lane
-                        cooling[lane] = now + (base * (1.0 + 0.5 * (n - 1).coerceAtMost(2))).toLong().coerceAtMost(150_000L)
+                        coolPeers(pick.key, pick.model, now + (base * (1.0 + 0.5 * (n - 1).coerceAtMost(2))).toLong().coerceAtMost(150_000L))
                         Outcome.COOLED
                     }
                 }
                 r.status == 401 || r.status == 403 || (r.status == 400 && r.body.contains("API key", true)) -> {
-                    parkKey(now + BAD_KEY_PARK_MS); Outcome.PARKED
+                    parkRejectedKey(now + BAD_KEY_PARK_MS); Outcome.PARKED
                 }
                 r.status == 404 -> { pool.parkLane(pick.key, pick.model, now + BAD_KEY_PARK_MS); Outcome.PARKED }
                 r.status == 0 || r.status in 500..599 -> {

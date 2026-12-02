@@ -255,7 +255,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             }, pool = pool, basePaceMs = GEMINI_PACE_MS,
                 route = { task, model, key, count -> withContext(Dispatchers.Main.immediate) { route = GeminiRouteInfo(task, model, key, count) } })
             geminiPool = pool
-            GeminiDubApi(keys.configs.first(), router = router, extraConfigs = keys.configs.drop(1)).also { geminiApi = it }
+            GeminiDubApi(keys.configs.first(), router = router, extraConfigs = keys.configs.drop(1), slots = keys.slots).also { geminiApi = it }
         }
     }
     /** Runs the missing speech lines on several (key, model) lanes at once; the in-order render then finds them ready. */

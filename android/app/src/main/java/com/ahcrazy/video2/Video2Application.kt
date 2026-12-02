@@ -43,6 +43,15 @@ class Video2Application : Application() {
     override fun onCreate() {
         super.onCreate()
         settings = AppSettings(this)
+        com.ahcrazy.video2.core.net.UsageLedgers.shared = com.ahcrazy.video2.core.net.UsageLedger(
+            getSharedPreferences("gemini-usage", MODE_PRIVATE)).also { ledger ->
+            // Keys a key test found in the same Google project share one quota, so a spent model is spent for all of them.
+            val tests = com.ahcrazy.video2.core.net.KeyTestStore(this)
+            ledger.peers = { slot ->
+                val project = tests.load(slot)?.project
+                if (project == null) listOf(slot) else AppSettings.geminiSlots.filter { tests.load(it)?.project == project }
+            }
+        }
         library = LibraryStore(this)
         downloads = DownloadManager(this, library, downloadCooldowns)
         translations = TranslationManager(this, library, settings, offlineModels, offlineWork)

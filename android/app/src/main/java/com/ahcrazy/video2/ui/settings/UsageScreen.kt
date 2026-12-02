@@ -1,0 +1,121 @@
+package com.ahcrazy.video2.ui.settings
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ahcrazy.video2.core.net.UsageLedger
+import com.ahcrazy.video2.core.net.UsageStage
+import com.ahcrazy.video2.ui.components.GlassCard
+import com.ahcrazy.video2.ui.theme.V2
+import com.ahcrazy.video2.ui.theme.glassSurface
+import com.ahcrazy.video2.ui.theme.pressScale
+import kotlinx.coroutines.delay
+
+private fun keyName(slot: String, ar: Boolean): String {
+    val n = if (slot == "gemini") 1 else slot.removePrefix("gemini").toIntOrNull() ?: 0
+    return if (n > 0) (if (ar) "مفتاح $n" else "Key $n") else slot
+}
+
+@Composable
+internal fun UsageEntry(ar: Boolean, onOpen: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 12.dp).pressScale().glassSurface(RoundedCornerShape(19.dp))
+        .clickable(role = Role.Button, onClick = onOpen).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(Icons.Outlined.BarChart, null, tint = V2.Accent)
+        Column(Modifier.weight(1f)) {
+            Text(if (ar) "الاستهلاك والحدود" else "Usage & limits", style = MaterialTheme.typography.titleMedium)
+            Text(if (ar) "طلبات جمناي النهاردة لكل مرحلة ومفتاح وموديل، وحدود تحددها" else "Today's Gemini requests per stage, key and model, with limits you set",
+                color = V2.TextDim, style = MaterialTheme.typography.bodySmall)
+        }
+        Icon(if (ar) Icons.Filled.ChevronLeft else Icons.Filled.ChevronRight, null, tint = V2.TextDim)
+    }
+}
+
+/** Today's Gemini requests by stage, key and model, the user's limits, and the key+model pairs that are out of quota. */
+@Composable
+internal fun UsageScreen(ar: Boolean, ledger: UsageLedger?, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(2_000); tick++ } }
+    val rows = remember(tick) { ledger?.rows().orEmpty() }
+    val parked = remember(tick) { ledger?.parkedPairs().orEmpty() }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
+        Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text(if (ar) "رجوع" else "Back") }
+            Text(if (ar) "الاستهلاك والحدود" else "Usage & limits", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        }
+        Text(if (ar) "العدّاد بيتصفّر مع تجديد حصة جوجل (12 بالليل بتوقيت المحيط الهادي). 0 في الحد يعني من غير حد. لما مرحلة توصل لحدها بتقف جمناي فيها وبتكمل بمزود تاني لو متاح."
+            else "Counters reset with Google's quota (midnight Pacific). 0 means no limit. When a stage reaches its limit, Gemini stops for it and another provider is used if available.",
+            fontSize = 12.sp, color = V2.TextDim, modifier = Modifier.padding(vertical = 8.dp))
+        if (ledger == null) { Text(if (ar) "العدّاد مش متاح." else "Counters unavailable."); return@Column }
+        UsageStage.entries.forEach { stage ->
+            val mine = rows.filter { it.stage == stage }
+            val total = mine.sumOf { it.requests }
+            GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (ar) stage.ar else stage.en, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        Text(if (ar) "$total طلب النهاردة" else "$total requests today", color = V2.Accent, fontSize = 13.sp)
+                    }
+                    LimitField(if (ar) "حد المرحلة اليومي (كل المفاتيح)" else "Stage daily limit (all keys)", ledger.stageLimit(stage)) { ledger.setStageLimit(stage, it) }
+                    LimitField(if (ar) "حد كل مفتاح على كل موديل" else "Limit per key and model", ledger.laneLimit(stage)) { ledger.setLaneLimit(stage, it) }
+                    if (mine.isEmpty()) Text(if (ar) "مفيش طلبات لسه." else "No requests yet.", fontSize = 12.sp, color = V2.TextDim)
+                    mine.forEach { r ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${keyName(r.key, ar)} · ${r.model}", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            val extra = buildString {
+                                if (r.limited > 0) append(if (ar) " · حد ${r.limited}" else " · limit ${r.limited}")
+                                if (r.error > 0) append(if (ar) " · خطأ ${r.error}" else " · err ${r.error}")
+                            }
+                            Text("${r.requests}$extra", fontSize = 12.sp, color = V2.TextDim)
+                        }
+                    }
+                }
+            }
+        }
+        GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(if (ar) "موديلات خلصت حصتها النهاردة" else "Models out of quota today", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                if (parked.isEmpty()) Text(if (ar) "ولا واحد." else "None.", fontSize = 12.sp, color = V2.TextDim)
+                val hours = { until: Long -> ((until - System.currentTimeMillis()) / 3_600_000L).coerceAtLeast(0) }
+                parked.forEach { (key, model, until) ->
+                    Text("${keyName(key, ar)} · $model · " + (if (ar) "يرجع بعد ${hours(until)} ساعة" else "back in ${hours(until)} h"), fontSize = 12.sp)
+                }
+                OutlinedButton(onClick = {
+                    ledger.clearToday()
+                    listOf("gemini-translate-key-health", "gemini-key-health").forEach { ctx.getSharedPreferences(it, android.content.Context.MODE_PRIVATE).edit().clear().apply() }
+                    tick++
+                }, modifier = Modifier.padding(top = 6.dp)) {
+                    Text(if (ar) "تصفير العدّاد وفتح كل الموديلات" else "Reset counters and unpark all")
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun LimitField(label: String, value: Int, onSave: (Int) -> Unit) {
+    var text by remember(value) { mutableStateOf(if (value == 0) "" else value.toString()) }
+    OutlinedTextField(text, { t -> val d = t.filter(Char::isDigit).take(6); text = d; onSave(d.toIntOrNull() ?: 0) },
+        label = { Text(label, fontSize = 12.sp) }, placeholder = { Text("0") }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+}
