@@ -181,6 +181,7 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
     internal fun geminiRouter(health: android.content.SharedPreferences?, check: () -> Unit = {},
                               models: List<String> = ModelChain.modelsFor("gemini", "gemini-2.5-flash"),
                               paceMs: Long = com.ahcrazy.video2.data.GEMINI_TRANSLATE_PACE_MS,
+                              stage: UsageStage = UsageStage.TRANSLATE,
                               onEvent: (GeminiTranslateEvent) -> Unit = {}): GeminiTranslateRouter {
         val keys = AppSettings.geminiSlots.mapNotNull { slot -> settings.getKey(slot)?.let { slot to it } }.distinctBy { it.second }
         val slots = keys.map { (slot, key) -> "$slot-" + java.security.MessageDigest.getInstance("SHA-256")
@@ -188,7 +189,7 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
         val pool = GeminiKeyPool(slots, health?.all?.mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }?.toMap().orEmpty(),
             persist = { state -> health?.edit()?.clear()?.apply { state.forEach { (k, v) -> putLong(k, v) } }?.apply() })
         return GeminiTranslateRouter(keys.map { it.second }, models, pool, paceMs = paceMs,
-            check = check, onEvent = onEvent, send = chat::geminiAttempt)
+            check = check, onEvent = onEvent, stage = stage, send = chat::geminiAttempt)
     }
 
     fun translateBatch(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider,

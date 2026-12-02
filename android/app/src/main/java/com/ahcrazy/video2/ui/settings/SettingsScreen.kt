@@ -111,6 +111,11 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
             onApiKeyRequestHandled()
         }
     }
+    var usageOpen by rememberSaveable { mutableStateOf(false) }
+    if (usageOpen) {
+        UsageScreen(ar, com.ahcrazy.video2.core.net.UsageLedgers.shared) { usageOpen = false }
+        return
+    }
     if (keysOpen) {
         val checks = remember(app) {
             GeminiKeyChecks(models = { GeminiDubApi(loadGeminiDubConfig(app.settings)).unavailableModels() },
@@ -204,6 +209,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
         }
 
         ApiKeysEntry(ar) { focus.clearFocus(); keysOpen = true }
+        UsageEntry(ar) { focus.clearFocus(); usageOpen = true }
 
         SectionTitle("🗂️ " + if (ar) "المكتبة الذكية" else "Smart library")
         GlassCard(Modifier.fillMaxWidth()) {
