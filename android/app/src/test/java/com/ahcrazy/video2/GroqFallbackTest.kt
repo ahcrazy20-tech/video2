@@ -303,6 +303,15 @@ class GroqFallbackTest {
         assertEquals(listOf(2), retryGroq.lines)
     }
 
+    @Test fun theThreePointOneModelNeverGetsSpeechMetadataBecauseItAnswers400() {
+        fun body(model: com.ahcrazy.video2.data.dubbing.GeminiDubModel) = okio.Buffer().also {
+            com.ahcrazy.video2.data.dubbing.takeRequest(com.ahcrazy.video2.core.dubbing.GeminiTake("Kore", "x", "warm", "ar-EG"), model).writeTo(it)
+        }.readUtf8()
+        assertFalse(body(com.ahcrazy.video2.data.dubbing.GeminiDubModel.SPEAK_31).contains("speech_metadata"))
+        assertTrue(body(com.ahcrazy.video2.data.dubbing.GeminiDubModel.SPEAK).contains("speech_metadata"))
+        assertTrue(body(com.ahcrazy.video2.data.dubbing.GeminiDubModel.SPEAK_LITE).contains("speech_metadata"))
+    }
+
     @Test fun aRestartResumesFromTheSavedLinesWithoutNewRequests() = runBlocking<Unit> {
         val dir = temp.newFolder("checkpoint")
         val requests = mutableListOf<Request>()

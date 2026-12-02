@@ -103,6 +103,8 @@ private const val GEMINI_PACE_MS = 4_500L
 /** Free-tier speech models allow 3 requests a minute per key (measured), so each parallel lane sends one every ~20 s. */
 private const val GEMINI_LANE_PACE_MS = 20_500L
 
+private const val PREFETCH_ROUNDS = 2
+
 private data class TightCueChoice(val line: Int, val answer: CompletableDeferred<Boolean>)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -279,13 +281,18 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             projectOf = { projects.getOrNull(it) })
         val resume = DubResume.forVideo(ctx.cacheDir, video.id)
         try {
-            selection.session.prefetchSpeech(selection.api, opts, scheduler) { p ->
-                withContext(Dispatchers.Main.immediate) {
-                    lanePanel = p
-                    progress = DubProgress(p.done, p.total)
-                    maybePartial(selection, p.done)
-                }
-                withContext(Dispatchers.IO) { resume.recordState(DubRunState.RUNNING) }
+            // Lines that failed or never reached a lane (a split batch, a lane that died) are tried again on every key and
+            // model that is still usable, in parallel, instead of being left to the one-by-one pass that follows.
+            repeat(PREFETCH_ROUNDS) {
+                val outcome = selection.session.prefetchSpeech(selection.api, opts, scheduler) { p ->
+                    withContext(Dispatchers.Main.immediate) {
+                        lanePanel = p
+                        progress = DubProgress(p.done, p.total)
+                        maybePartial(selection, p.done)
+                    }
+                    withContext(Dispatchers.IO) { resume.recordState(DubRunState.RUNNING) }
+                } ?: return@repeat
+                if (outcome.done.isEmpty() || (outcome.failed.isEmpty() && outcome.leftover.isEmpty())) return
             }
         } finally { lanePanel = null }
     }

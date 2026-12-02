@@ -414,6 +414,7 @@ internal fun laneErrorText(ar: Boolean, e: com.ahcrazy.video2.data.dubbing.LaneE
         LaneKind.KEY -> if (ar) "المفتاح مرفوض (${e.status ?: ""})" else "key rejected (${e.status ?: ""})"
         LaneKind.BUSY -> if (ar) "${e.status ?: ""} السيرفر مشغول" else "${e.status ?: ""} server busy"
         LaneKind.TIMEOUT, LaneKind.NETWORK -> if (ar) "الطلب اتأخر أو الاتصال قطع، بننقله لمسار تاني" else "request timed out or dropped, moved to another lane"
-        LaneKind.OTHER -> if (ar) "خطأ ${e.status ?: ""}" else "error ${e.status ?: ""}"
+        LaneKind.OTHER -> if (e.status == 400) (if (ar) "400 الموديل رفض شكل الطلب، بننقل سطوره لموديل تاني" else "400 the model rejected the request, moving its lines to another model")
+            else if (ar) "خطأ ${e.status ?: ""}" else "error ${e.status ?: ""}"
     }
 }

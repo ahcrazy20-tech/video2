@@ -228,6 +228,17 @@ class ParallelDubbingTest {
         assertTrue(last!!.otherModelLines > 0)
     }
 
+    @Test fun aModelThatAnswers400IsRetiredAndItsLinesStillGetVoicedByAnotherModel() = runBlocking<Unit> {
+        val clock = Clock()
+        val rejecting = GeminiDubModel.SPEAK_31
+        val lanes = listOf(TtsLane(0, flash), TtsLane(0, rejecting), TtsLane(1, rejecting))
+        val outcome = scheduler(clock, lanes, TtsSettings(models = listOf(flash, rejecting), mixModels = true)).run(jobs(8),
+            { _, lane -> if (lane.model == rejecting) throw GeminiHttpFailure(DubIssue.GEMINI_SERVICE, null, rejecting, 400) else ok },
+            { _, _ -> })
+        assertEquals((1..8).toSet(), outcome.done)
+        assertTrue(outcome.failed.isEmpty())
+    }
+
     @Test fun aNonQuotaFailureOnlyFailsThatLine() = runBlocking<Unit> {
         val clock = Clock()
         val outcome = scheduler(clock, listOf(TtsLane(0, flash), TtsLane(1, flash))).run(jobs(4), { j, _ ->
