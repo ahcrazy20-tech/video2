@@ -120,6 +120,7 @@ internal class TtsScheduler(
         var busy = false
         var transientStreak = 0
         var shortLimits = 0
+        var badRequests = 0     // consecutive HTTP 400 answers: this model rejects what we send
         var error: LaneError? = null
         var probeAt = 0L        // wall clock: when a retired lane may be tried again (0 = never within this run)
         var probeGap = PROBE_FIRST_MS
@@ -280,7 +281,7 @@ internal class TtsScheduler(
                 inFlight--
                 r.busy = false
                 if (result != null) {
-                    doneLines += job.numbers; if (job.isBatch) batchesOk++; r.done += job.numbers.size; r.transientStreak = 0; r.shortLimits = 0; r.suspect = false; r.error = null; r.probeGap = PROBE_FIRST_MS
+                    doneLines += job.numbers; if (job.isBatch) batchesOk++; r.done += job.numbers.size; r.transientStreak = 0; r.shortLimits = 0; r.badRequests = 0; r.suspect = false; r.error = null; r.probeGap = PROBE_FIRST_MS
                 } else handleFailure(job, r, error!!)
             }
             onProgress(lock.withLock { snapshot() })
@@ -366,6 +367,15 @@ internal class TtsScheduler(
                 val missing = LaneError(404, LaneError.Kind.MODEL_MISSING)
                 runtime.keys.filter { it.model == r.lane.model }.forEach { retire(it, now + BAD_KEY_PARK_MS, persist = false, error = missing) }
                 requeue(job)
+            }
+            e.status == 400 -> {
+                // A model that rejects our request shape must not take lines down with it: the line goes to another lane,
+                // and the lane that keeps refusing is parked for this run (not saved: a later app version may fix the shape).
+                val rejected = LaneError(400, LaneError.Kind.OTHER)
+                r.error = rejected
+                job.avoid += r.lane
+                if (++r.badRequests >= 2 && r.done == 0) runtime.keys.filter { it.model == r.lane.model }.forEach { retire(it, now + BAD_KEY_PARK_MS, persist = false, error = rejected) }
+                if (++job.attempts >= MAX_JOB_ATTEMPTS) failJob(job, error) else requeue(job)
             }
             else -> { r.error = LaneError(e.status, LaneError.Kind.OTHER); failJob(job, error) }
         }
