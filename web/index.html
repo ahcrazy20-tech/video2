@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="galaxy">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#080E1E">
+<title>فيديو ٢ — نسخة الويب</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="splash"><div class="logo"><img src="icon.svg" alt=""></div><h1>فيديو ٢</h1><p>تفريغ • ترجمة • دبلجة</p></div>
+<div class="bg"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div>
+<header class="top">
+  <div class="brand"><img src="icon.svg" alt=""><b>فيديو ٢</b><span class="chip">ويب</span></div>
+  <div class="row"><span id="keyBadge" class="chip" title="عدد المفاتيح"></span><button class="icon" id="themeBtn" title="الثيم">🎨</button></div>
+</header>
+<main id="main">
+
+<section id="tab-start" class="tab on">
+  <div class="card hero">
+    <h2>ابدأ من ملف فيديو أو صوت</h2>
+    <p class="dim">كل المعالجة بتحصل في المتصفح عندك. الصوت بيتقسم لأجزاء وبيتبعت لجمناي بمفاتيحك، والفيديو نفسه ما بيترفعش.</p>
+    <label class="drop" id="drop"><input type="file" id="file" accept="video/*,audio/*" hidden><span class="big">📂</span><b>اختار ملف أو اسحبه هنا</b><small class="dim">MP4 • MKV • WEBM • MP3 • M4A • WAV … (الأفضل لحد ساعة)</small></label>
+    <div class="row"><input id="url" placeholder="أو لينك مباشر لملف فيديو/صوت (لازم السيرفر يسمح CORS)" dir="ltr"><button class="btn ghost" id="urlBtn">تحميل</button></div>
+    <small class="dim">لينكات يوتيوب وغيره مش بتشتغل من المتصفح (قيود الموقع) — استخدم تطبيق الأندرويد للتحميل ثم ارفع الملف هنا.</small>
+  </div>
+
+  <div class="card" id="srcCard" hidden>
+    <div class="row between"><b id="srcName"></b><span class="chip" id="srcInfo"></span></div>
+    <video id="video" controls playsinline></video>
+    <div class="subbox" id="subOverlay"></div>
+  </div>
+
+  <div class="card">
+    <h3>١. التفريغ (جمناي)</h3>
+    <div class="grid2">
+      <label>لغة الكلام<select id="srcLang"></select></label>
+      <label>مدة الجزء<select id="chunkMin"><option value="3">٣ دقايق</option><option value="5">٥ دقايق</option><option value="6" selected>٦ دقايق</option></select></label>
+    </div>
+    <div class="row wrap"><button class="btn" id="btnTx" disabled>🎙️ ابدأ التفريغ</button><button class="btn ghost" id="btnTxStop" hidden>⏹ إيقاف</button><button class="btn ghost" id="btnTxRetry" hidden>↻ أعد الأجزاء الفاشلة</button></div>
+    <div class="prog"><i id="txProg"></i></div>
+    <div id="chunks" class="chunks"></div>
+    <div id="lanes" class="lanes"></div>
+    <pre id="log" class="log"></pre>
+  </div>
+</section>
+
+<section id="tab-edit" class="tab">
+  <div class="card">
+    <div class="grid2">
+      <label>ترجم إلى<select id="tgtLang"></select></label>
+      <label>حجم الدفعة<select id="batchN"><option>20</option><option selected>40</option><option>80</option></select></label>
+    </div>
+    <div class="row wrap"><button class="btn" id="btnTr" disabled>🌍 ترجم</button><button class="btn ghost" id="btnTrStop" hidden>⏹ إيقاف</button>
+      <button class="btn ghost" id="exSrt">SRT</button><button class="btn ghost" id="exVtt">VTT</button><button class="btn ghost" id="exTxt">نص</button><button class="btn ghost" id="exBi">ثنائي اللغة</button>
+      <button class="btn ghost" id="exJson">حفظ مشروع</button><label class="btn ghost" for="imp">فتح مشروع</label><input type="file" id="imp" accept=".json,.srt,.vtt" hidden></div>
+    <div class="prog"><i id="trProg"></i></div>
+    <div class="row wrap"><input id="find" placeholder="🔎 بحث في الترجمة"><button class="btn ghost" id="addCue">+ سطر</button><span class="dim" id="cueCount"></span></div>
+  </div>
+  <div id="cues"></div>
+</section>
+
+<section id="tab-dub" class="tab">
+  <div class="card">
+    <h3>الدبلجة بأصوات جمناي</h3>
+    <p class="dim">كل سطر مترجم بيتحول لصوت. المتكلم الراجل بصوت راجل والست بصوت ست (من تحديد جمناي للصوت وقت التفريغ، وتقدر تعدّله في تبويب الترجمة). الباقة المجانية محدودة جدًا لكل مفتاح، فاستخدم «من سطر / لسطر».</p>
+    <div class="grid2">
+      <label>صوت الراجل<select id="vMale"></select></label>
+      <label>صوت الست<select id="vFemale"></select></label>
+      <label>الصوت الأصلي في الخلفية<input type="range" id="bgVol" min="0" max="60" value="12"></label>
+      <label>أقصى تسريع للصوت<select id="maxRate"><option value="1.2">١٫٢×</option><option value="1.35" selected>١٫٣٥×</option><option value="1.6">١٫٦×</option></select></label>
+      <label>من سطر<input type="number" id="dubFrom" min="1" value="1"></label>
+      <label>لسطر<input type="number" id="dubTo" min="1" value="50"></label>
+    </div>
+    <div class="row wrap"><button class="btn" id="btnDub" disabled>🎬 ولّد الدبلجة</button><button class="btn ghost" id="btnDubStop" hidden>⏹ إيقاف</button>
+      <button class="btn ghost" id="btnMix" disabled>🔊 ركّب الصوت النهائي</button><button class="btn ghost" id="btnDubDl" disabled>⬇ نزّل WAV</button></div>
+    <div class="prog"><i id="dubProg"></i></div>
+    <div id="dubLanes" class="lanes"></div>
+    <pre id="dubLog" class="log"></pre>
+    <audio id="dubAudio" controls hidden></audio>
+    <label class="switch"><input type="checkbox" id="playWithDub"> شغّل الفيديو بالدبلجة (بدل الصوت الأصلي)</label>
+  </div>
+</section>
+
+<section id="tab-keys" class="tab">
+  <div class="card">
+    <h3>مفاتيح جمناي</h3>
+    <p class="dim">مفتاح في كل سطر. بتتحفظ في متصفحك بس وما بتتبعتش غير لجوجل. اعمل مفاتيح من مشاريع AI Studio مختلفة عشان كل مشروع له حصته.</p>
+    <textarea id="keys" rows="5" dir="ltr" placeholder="AIza..."></textarea>
+    <div class="row wrap"><button class="btn" id="saveKeys">حفظ</button><button class="btn ghost" id="checkKeys">🩺 افحص المفاتيح والموديلات</button><button class="btn ghost" id="unpark">فك الإيقاف المؤقت</button></div>
+    <pre id="keyLog" class="log"></pre>
+  </div>
+  <div class="card">
+    <h3>الموديلات (بالترتيب، الأفضل أولًا)</h3>
+    <label>تفريغ وترجمة<textarea id="mText" rows="5" dir="ltr"></textarea></label>
+    <label>صوت (TTS)<textarea id="mTts" rows="4" dir="ltr"></textarea></label>
+    <div class="row wrap"><button class="btn" id="saveModels">حفظ</button><button class="btn ghost" id="resetModels">الافتراضي</button></div>
+    <p class="dim">الراوتر بيجرّب كل مفتاح مع كل موديل في مسارات متوازية، بيستنى لو في حد المعدّل بالدقيقة، وبيوقف المسار اللي خلصت حصته اليومية لحد تاني يوم، ويوريك الحالة لايف.</p>
+  </div>
+</section>
+
+<section id="tab-about" class="tab">
+  <div class="card copy">
+    <h3>نسخة الويب</h3>
+    <p>نفس فكرة تطبيق الأندرويد: تفريغ → ترجمة → دبلجة، بس بتشتغل في أي متصفح من غير تنصيب (وتقدر تضيفها للشاشة الرئيسية كتطبيق).</p>
+    <ul><li>التفريغ بجمناي مع تدوير المفاتيح والموديلات ومتابعة لايف لكل مسار.</li><li>الترجمة لأي لغة مع تحرير يدوي وتصدير SRT / VTT / ثنائي اللغة.</li><li>الدبلجة بأصوات جمناي وتركيب الصوت على الخلفية وتنزيله WAV.</li><li>٩ ثيمات وخلفية متحركة مثل التطبيق.</li></ul>
+    <p class="dim">الحدود: المتصفح بيفك الصوت كله في الذاكرة، فالملفات الطويلة جدًا (فوق ساعة) ممكن تقفل التبويب. تحميل يوتيوب مش ممكن من المتصفح.</p>
+  </div>
+</section>
+</main>
+
+<nav class="pill" id="nav">
+  <button data-tab="start" class="on"><i>🏠</i><span>ابدأ</span></button>
+  <button data-tab="edit"><i>📝</i><span>الترجمة</span></button>
+  <button data-tab="dub"><i>🎙️</i><span>الدبلجة</span></button>
+  <button data-tab="keys"><i>🔑</i><span>المفاتيح</span></button>
+  <button data-tab="about"><i>ℹ️</i><span>عن</span></button>
+</nav>
+<div id="themeSheet" class="sheet" hidden><div class="card"><h3>الثيم</h3><div id="themeGrid" class="themes"></div><button class="btn ghost" id="themeClose">تمام</button></div></div>
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>
