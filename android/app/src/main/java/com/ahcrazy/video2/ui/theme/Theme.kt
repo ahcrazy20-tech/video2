@@ -1,5 +1,11 @@
 package com.ahcrazy.video2.ui.theme
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.material3.LocalContentColor
@@ -18,6 +24,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -66,10 +73,12 @@ private val stars = java.util.Random(7).let { random ->
     List(90) { floatArrayOf(random.nextFloat(), random.nextFloat(), random.nextFloat()) }
 }
 
-/** Static gradients, two soft glows and stars. Nothing animates or blurs, so it costs no battery. */
+/** Gradients, two soft glows that drift slowly, and stars. No blur; the drift is only redrawn, never re-laid-out. */
 @Composable
 fun Modifier.galaxyBackground(): Modifier {
     val p = LocalPalette.current
+    val drift = rememberInfiniteTransition(label = "bg-drift").animateFloat(0f, 1f,
+        infiniteRepeatable(tween(16_000, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "drift")
     val brush = remember(p) { Brush.verticalGradient(0f to p.top, 0.56f to p.bg, 1f to p.bg) }
     return if (!p.glass) background(p.bg) else background(brush).drawWithCache {
         fun glow(color: Color, x: Float, y: Float, radius: Float) = Triple(
@@ -79,7 +88,13 @@ fun Modifier.galaxyBackground(): Modifier {
         val glows = listOf(glow(p.accent.copy(alpha = .13f), .92f, .06f, reach * .38f),
             glow(p.button.copy(alpha = .16f), .05f, .62f, reach * .45f))
         onDrawBehind {
-            glows.forEach { (shade, centre, radius) -> drawCircle(shade, radius, centre) }
+            val d = drift.value
+            glows.forEachIndexed { i, (shade, centre, radius) ->
+                val sign = if (i == 0) -1f else 1f
+                translate(left = sign * size.width * .10f * d, top = size.height * .05f * (1f - 2f * d) * sign) {
+                    drawCircle(shade, radius, centre)
+                }
+            }
             stars.forEach { (x, y, size01) ->
                 drawCircle(Color.White.copy(alpha = .10f + size01 * .30f), (.5f + size01).dp.toPx() * .8f,
                     Offset(x * size.width, y * size.height))

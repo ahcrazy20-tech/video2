@@ -1,6 +1,10 @@
 package com.ahcrazy.video2.ui.theme
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -11,6 +15,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -22,7 +27,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -48,10 +55,40 @@ fun Modifier.pressScale(pressedScale: Float = .97f): Modifier = composed {
 }
 
 /** Fades and lifts content into place once, when it first appears. */
-fun Modifier.appear(): Modifier = composed {
+fun Modifier.appear(delayMillis: Int = 0): Modifier = composed {
     val progress = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { progress.animateTo(1f, tween(320, easing = FastOutSlowInEasing)) }
+    LaunchedEffect(Unit) { progress.animateTo(1f, tween(320, delayMillis = delayMillis, easing = FastOutSlowInEasing)) }
     graphicsLayer { alpha = progress.value; translationY = (1f - progress.value) * 18.dp.toPx() }
+}
+
+/** Slides a whole screen up into place with a soft spring (like a full player sheet opening). Runs once per appearance. */
+fun Modifier.screenEnter(fade: Boolean = true): Modifier = composed {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { progress.animateTo(1f, spring(dampingRatio = .86f, stiffness = Spring.StiffnessMediumLow)) }
+    graphicsLayer {
+        val p = progress.value
+        if (fade) alpha = p.coerceIn(0f, 1f)
+        translationY = (1f - p) * size.height * .07f
+    }
+}
+
+/** Bouncing level bars (the "now playing" look). Static and low when [active] is false, so an idle screen draws nothing new. */
+@Composable
+fun EqualizerBars(active: Boolean, modifier: Modifier = Modifier, color: Color = V2.Accent, bars: Int = 4) {
+    val transition = rememberInfiniteTransition(label = "eq")
+    val levels = List(bars) { i ->
+        transition.animateFloat(.25f, 1f,
+            infiniteRepeatable(tween(420 + i * 137, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "bar$i")
+    }
+    Canvas(modifier.height(16.dp).widthIn(min = (bars * 5).dp)) {
+        val gap = 2.dp.toPx()
+        val w = ((size.width - gap * (bars - 1)) / bars).coerceAtLeast(1f)
+        levels.forEachIndexed { i, level ->
+            val h = size.height * (if (active) level.value else .22f)
+            val x = i * (w + gap)
+            drawRoundRect(color, Offset(x, size.height - h), Size(w, h), CornerRadius(w / 2f))
+        }
+    }
 }
 
 /** A rounded progress line that glides between values; it fills from the reading side. */

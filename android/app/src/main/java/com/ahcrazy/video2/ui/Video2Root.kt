@@ -57,6 +57,7 @@ import com.ahcrazy.video2.ui.theme.V2
 import com.ahcrazy.video2.ui.theme.Video2Theme
 import com.ahcrazy.video2.ui.theme.Video2Appearance
 import com.ahcrazy.video2.ui.theme.galaxyBackground
+import com.ahcrazy.video2.ui.theme.screenEnter
 import com.ahcrazy.video2.ui.translate.ConversionScreen
 import com.ahcrazy.video2.ui.dubbing.DubbingControlScreen
 import com.ahcrazy.video2.ui.dubbing.DubbingSheet
@@ -112,15 +113,15 @@ fun Video2Root() {
             if (!locked) UpdatePrompt(ar)
             when {
                 locked -> LockScreen(ar, onUnlock = { locked = false })
-                playingVideo != null || playingStream != null -> PlayerScreen(
+                playingVideo != null || playingStream != null -> Box(Modifier.fillMaxSize().screenEnter(fade = false)) { PlayerScreen(
                     video = playingVideo, streamUrl = playingStream?.media?.url, streamTitle = playingStream?.media?.title, ar = ar,
                     streamKind = playingStream?.media?.kind, streamAuth = playingStream?.auth,
-                    startAtSec = startAtSec, onBack = { playingVideo = null; playingStream = null; startAtSec = null })
-                reviewJob != null -> SubtitleReviewScreen(reviewJob!!, ar) { reviewJob = null }
-                showConvert -> ConversionScreen(ar) { showConvert = false }
-                showDubControl -> DubbingControlScreen(ar, sheetOpen = dubTarget != null, onBack = { showDubControl = false },
+                    startAtSec = startAtSec, onBack = { playingVideo = null; playingStream = null; startAtSec = null }) }
+                reviewJob != null -> Box(Modifier.fillMaxSize().screenEnter()) { SubtitleReviewScreen(reviewJob!!, ar) { reviewJob = null } }
+                showConvert -> Box(Modifier.fillMaxSize().screenEnter()) { ConversionScreen(ar) { showConvert = false } }
+                showDubControl -> Box(Modifier.fillMaxSize().screenEnter()) { DubbingControlScreen(ar, sheetOpen = dubTarget != null, onBack = { showDubControl = false },
                     onContinue = { video, gemini -> dubPreferGemini = gemini; dubTarget = video },
-                    onPlay = { playingVideo = it })
+                    onPlay = { playingVideo = it }) }
                 else -> AppTabs(tab, lang, tabState, onSelect = ::selectTab,
                     immersive = tab == AppTab.BROWSER && session?.current?.fullscreen != null) { active ->
                     when (active) {

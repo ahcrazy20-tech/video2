@@ -56,6 +56,8 @@ import com.ahcrazy.video2.ui.components.GlassCard
 import com.ahcrazy.video2.ui.components.cooldownSeconds
 import com.ahcrazy.video2.ui.components.formatCooldown
 import com.ahcrazy.video2.ui.theme.V2
+import com.ahcrazy.video2.ui.theme.GlowProgress
+import com.ahcrazy.video2.ui.theme.EqualizerBars
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -191,10 +193,13 @@ internal fun DubCard(row: DubRow, ar: Boolean, onContinue: () -> Unit, onPlay: (
     GlassCard(Modifier.fillMaxWidth().testTag("dubcontrol.card.$id")) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(row.video.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(row.status.label(ar) + if (row.percent > 0 || row.totalLines > 0) " · ${row.percent}%" else "",
-                fontSize = 12.sp, color = row.status.color(), modifier = Modifier.testTag("dubcontrol.status.$id"))
-            if (row.status != DubStatus.NOT_STARTED) LinearProgressIndicator(progress = { row.fraction },
-                modifier = Modifier.fillMaxWidth().testTag("dubcontrol.progress.$id"), color = V2.Accent)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (row.status == DubStatus.RUNNING) EqualizerBars(active = true, color = V2.Mint)
+                Text(row.status.label(ar) + if (row.percent > 0 || row.totalLines > 0) " · ${row.percent}%" else "",
+                    fontSize = 12.sp, color = row.status.color(), modifier = Modifier.testTag("dubcontrol.status.$id"))
+            }
+            if (row.status != DubStatus.NOT_STARTED) GlowProgress(row.fraction,
+                modifier = Modifier.fillMaxWidth().testTag("dubcontrol.progress.$id"))
             if (row.totalLines > 0) Text(if (ar) "${row.doneLines} من ${row.totalLines} سطر اتدبلج · ${formatDubTime(row.doneSec)} من ${formatDubTime(row.totalSec)}"
                 else "${row.doneLines} of ${row.totalLines} lines dubbed · ${formatDubTime(row.doneSec)} of ${formatDubTime(row.totalSec)}",
                 fontSize = 12.sp, color = V2.TextDim, modifier = Modifier.testTag("dubcontrol.counts.$id"))

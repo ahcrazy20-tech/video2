@@ -336,8 +336,8 @@ private fun SpeedControls(ar: Boolean, state: GeminiPanelState, options: GeminiO
             Modifier.weight(1f).testTag("dubbing.gemini.lanes"), style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = { onOptions(options.copy(parallelLanes = (options.parallelLanes - 1).coerceAtLeast(1))) },
             enabled = enabled && options.parallelLanes > 1) { Text("−") }
-        OutlinedButton(onClick = { onOptions(options.copy(parallelLanes = (options.parallelLanes + 1).coerceAtMost(20))) },
-            enabled = enabled && options.parallelLanes < 20) { Text("+") }
+        OutlinedButton(onClick = { onOptions(options.copy(parallelLanes = (options.parallelLanes + 1).coerceAtMost(40))) },
+            enabled = enabled && options.parallelLanes < 40) { Text("+") }
     }
     GeminiToggle("mixModels", if (ar) "اخلط الموديلات للسرعة (أسرع، بس نبرة المتحدث ممكن تتغيّر شوية بين السطور)"
         else "Mix models for speed (faster, a speaker's tone may shift slightly between lines)", options.mixModels, enabled) {
