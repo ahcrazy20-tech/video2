@@ -148,9 +148,7 @@ class DubbingLayoutTest {
         node("gemini.text").assertIsOff()
         node("gemini.accent").assertIsOn()
         node("gemini.reactions").assertIsOn()
-        node("gemini.modelFallback").assertIsOff()
-        tap("gemini.modelFallback")
-        node("gemini.modelFallback").assertIsOn()
+        node("gemini.modelFallback").assertDoesNotExist()
         node("preview").assertIsNotEnabled()
         tap("gemini.audio")
         node("preview").assertIsNotEnabled()
@@ -162,7 +160,6 @@ class DubbingLayoutTest {
         provider("gemini-scene")
         node("gemini.audio").assertIsOff()
         node("gemini.text").assertIsOff()
-        node("gemini.modelFallback").assertIsOff()
         node("save").assertIsNotEnabled()
         compose.runOnIdle {
             assertEquals(listOf(GeminiOptions(true, true, egyptianArabic = true, reactions = true, allowModelFallback = true)), previews)
@@ -189,7 +186,6 @@ class DubbingLayoutTest {
         }
         node("gemini.stage").assertTextContains("جزء 4 من 5", substring = true)
         node("gemini.waiting").assertTextContains(model.id, substring = true)
-        node("gemini.modelFallback").assertIsNotEnabled()
         node("stopPreview").performScrollTo().assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(1, stopped) }
     }

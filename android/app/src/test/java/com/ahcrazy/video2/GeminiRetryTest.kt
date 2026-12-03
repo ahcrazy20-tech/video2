@@ -33,14 +33,14 @@ class GeminiRetryTest {
     private val ok = """{"choices":[{"message":{"content":"1. hi"}}]}"""
 
     @Test fun geminiChainTriesEveryGeminiModel() {
-        assertEquals(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"), ModelChain.modelsFor("gemini", "x"))
+        assertEquals(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"), ModelChain.modelsFor("gemini", "x"))
     }
 
     @Test fun temporaryErrorsWalkTheChainInsteadOfFailingTheBatch() {
         val used = mutableListOf<String>()
         val c = client(used) { n -> if (n < 2) 503 to "overloaded" else 200 to ok }
         assertEquals("1. hi", c.chat("gemini", "k", "s", "u", cooldowns = ModelCooldowns(), sleep = {}))
-        assertEquals(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"), used)
+        assertEquals(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"), used)
     }
 
     @Test fun anExtraPassAfterTheWholeChainWasBusyStillSucceeds() {

@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
  */
 internal object GeminiTranscriber {
     /** Best first. Every model that takes audio on the free tier; the router skips one that is out of quota. */
-    val MODELS = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-transcribe")
+    val MODELS = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-transcribe")
 
     /** Free-tier limits are a few requests a minute per key and model, so lanes are spaced out a bit more than text. */
     const val PACE_MS = 8_000L
