@@ -42,6 +42,8 @@ private const val MARGIN_MS = 500L
 internal const val GEMINI_TRANSLATE_PACE_MS = 6_500L
 private const val MAX_TRANSIENT = 14
 private const val OTHER_REFUSAL_REST_MS = 10 * 60_000L
+private const val BARE_LIMIT_STREAK = 3
+private const val BARE_LIMIT_REST_MS = 30 * 60_000L
 
 /**
  * Blocking router for subtitle translation, shared by the parallel batch workers. It reuses the dubbing [GeminiKeyPool]:
@@ -195,6 +197,10 @@ class GeminiTranslateRouter internal constructor(
                         parkKey(nextGeminiDailyReset(now)); Outcome.PARKED
                     } else if (q.kind == GeminiQuotaKind.DAILY || q.kind == GeminiQuotaKind.ZERO || textDaily) {
                         parkQuota(pick.key, pick.model, nextGeminiDailyReset(now)); Outcome.PARKED
+                    } else if (q.kind == GeminiQuotaKind.UNKNOWN && n >= BARE_LIMIT_STREAK) {
+                        // Google's bare "Resource has been exhausted (e.g. check quota)" three times in a row on this key and
+                        // model with no success between is a spent quota, not a busy minute: rest it so the others work.
+                        parkQuota(pick.key, pick.model, now + BARE_LIMIT_REST_MS); Outcome.PARKED
                     } else {
                         // A per-minute limit, or a bare 429 that may be one: wait about a minute, a bit longer if it repeats.
                         val base = (q.waitMs ?: r.retryAfterMs ?: 60_000L).coerceAtLeast(1_000L) + MARGIN_MS
