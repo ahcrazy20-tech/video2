@@ -281,6 +281,17 @@ private fun GeminiCastDialog(ar: Boolean, plan: DubPlan, direction: GeminiDirect
                             ReviewRow("merge", if (ar) "نفس متحدث تاني؟ ادمج المجموعتين" else "Same person as another group? Merge",
                                 examples[page.speaker].orEmpty()) { edit = GeminiEdit.Merge(page.speaker) }
                         }
+                        item {
+                            // One tap re-casts this speaker as the other gender; only this speaker's lines are spoken again.
+                            val other = if (character.preset.register == GeminiRegister.FEMININE) GeminiRegister.MASCULINE else GeminiRegister.FEMININE
+                            val used = direction.cast.map { it.preset.name }.toSet()
+                            val pool = geminiPresets.filter { it.register == other }
+                            ReviewRow("flip", if (ar) (if (other == GeminiRegister.MASCULINE) "اقلب لصوت راجل" else "اقلب لصوت ست")
+                                else (if (other == GeminiRegister.MASCULINE) "Switch to a male voice" else "Switch to a female voice"),
+                                if (ar) "بيتغير صوت المتحدث ده بس" else "Only this speaker changes") {
+                                onChange(direction.withVoice(page.speaker, pool.firstOrNull { it.name !in used } ?: pool.first())); edit = GeminiEdit.Cast
+                            }
+                        }
                         val ordered = geminiPresets.sortedWith(compareBy({ it != character.preset }, { it.register != character.register }))
                         items(ordered, key = { it.name }) { preset ->
                             ReviewRow("voice.${preset.name}", preset.name, registerLabel(preset.register, ar)) {
