@@ -89,6 +89,8 @@
             </intent-filter>
         </service>
 
+        <receiver android:name=".data.dubbing.DubReminderReceiver" android:exported="false" />
+
         <service
             android:name=".data.DownloadService"
             android:exported="false"

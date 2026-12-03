@@ -3,6 +3,7 @@ package com.ahcrazy.video2.ui.settings
 import com.ahcrazy.video2.BuildConfig
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -101,6 +102,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
     var upInfo by remember { mutableStateOf<com.ahcrazy.video2.data.UpdateInfo?>(null) }
     var upProgress by remember { mutableStateOf<Float?>(null) }
     val settingsScroll = rememberScrollState()
+    var query by rememberSaveable { mutableStateOf("") }
     val focus = LocalFocusManager.current
     var keysOpen by rememberSaveable { mutableStateOf(false) }
     var initialKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -137,236 +139,273 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
     Column(Modifier.fillMaxSize().verticalScroll(settingsScroll).padding(horizontal = 14.dp)) {
         Text(if (ar) "الإعدادات" else "Settings", fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 14.dp))
 
-        AppearancePicker(ar, Video2Appearance.fromStored(appearance)) { theme -> scope.launch { app.settings.setAppearance(theme.id) } }
+        androidx.compose.material3.OutlinedTextField(query, { query = it }, singleLine = true,
+            placeholder = { Text(if (ar) "ابحث في الإعدادات…" else "Search settings…", fontSize = 13.sp) },
+            modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp))
 
-        SectionTitle("🔒 " + if (ar) "حماية التطبيق" else "App protection")
-        GlassCard(Modifier.fillMaxWidth()) {
-            Column {
-                OutlinedTextField(newPassword, { newPassword = it },
-                    placeholder = { Text(if (ar) "كلمة سر جديدة (4 أحرف على الأقل)" else "New password (4+ chars)", fontSize = 12.sp) },
-                    visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                Button(onClick = {
-                    val ok = app.settings.setAppPassword(newPassword)
-                    pwMsg = if (ok) { hasPw = true; newPassword = ""; if (ar) "تم حفظ كلمة السر ✓ (هاش SHA-256 في Keystore)" else "Saved ✓" }
-                            else if (ar) "كلمة السر قصيرة جدًا" else "Password too short"
-                }, enabled = newPassword.length >= 4, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                    Text(if (hasPw) (if (ar) "تغيير كلمة السر" else "Change password") else (if (ar) "تفعيل كلمة السر" else "Enable password"))
-                }
-                if (hasPw) Row {
-                    TextButton(onClick = onLockNow) { Text(if (ar) "قفل التطبيق الآن" else "Lock now") }
-                    TextButton(onClick = { app.settings.removeAppPassword(); hasPw = false }) { Text(if (ar) "إلغاء كلمة السر" else "Remove password", color = V2.Accent) }
-                }
-                pwMsg?.let { Text(it, fontSize = 11.sp, color = V2.TextDim, modifier = Modifier.padding(top = 6.dp)) }
-            }
-        }
+        SettingsGroup("keys", "🔑", if (ar) "مفاتيح ومزوّدين" else "Keys & providers", "مفاتيح api gemini groq azure deepgram مزود keys provider", query, startOpen = true) {
+            ApiKeysEntry(ar) { focus.clearFocus(); keysOpen = true }
 
-        SectionTitle("🌐 " + if (ar) "لغة التطبيق" else "App language")
-        GlassCard(Modifier.fillMaxWidth()) {
-            Row {
-                listOf("ar" to "العربية", "en" to "English").forEach { (code, label) ->
-                    val active = (if (ar) "ar" else "en") == code
-                    Button(onClick = { onLangChange(code) }, enabled = !active, modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) { Text(label) }
-                }
-            }
-        }
-
-        SectionTitle("⬇️ " + if (ar) "التحميل والتشغيل" else "Downloads & playback")
-        GlassCard(Modifier.fillMaxWidth()) {
-            Column {
-                PickerRow(if (ar) "أقصى جودة افتراضية" else "Default max quality", maxHeight,
-                    qualityOptions(ar).map { it.first }, { h -> qualityOptions(ar).first { it.first == h }.second }) {
-                    scope.launch { app.settings.setDownloadMaxHeight(it) }
-                }
-                Text(if (ar) "بتتطبق على التحميل الذكي وجودات HLS." else "Applies to smart downloads and HLS quality.", fontSize = 11.sp, color = V2.TextDim)
-                ToggleRow(if (ar) "السماح بخوادم التحميل الذكي" else "Allow smart download servers", smartServers) {
-                    if (it) confirmSmart = true else setSmartServers(false)
-                }
-                Text(if (ar) "الخادم بيستقبل معرّف YouTube فقط لما تطلب التحميل. التحميل المباشر شغّال حتى لو الخوادم مقفولة."
-                    else "The server receives the YouTube ID only after you request a download. Direct downloads work with servers off.",
-                    fontSize = 11.sp, color = V2.TextDim)
-                if (smartSettingError) Text(if (ar) "ما قدرناش نحفظ الإعداد. حاول تاني." else "Couldn't save the setting. Try again.", color = V2.Gold)
-                ToggleRow(if (ar) "التشغيل في الخلفية" else "Background playback", backgroundPlayback) { scope.launch { app.settings.setBackgroundPlayback(it) } }
-                Text(if (ar) "الصوت يكمل لما تخرج من التطبيق أو تقفل الشاشة، مع إشعار فيه أزرار التحكم (وعلى شاشة القفل)."
-                    else "Sound keeps playing when you leave the app or lock the screen, with a notification and lock-screen controls.",
-                    fontSize = 11.sp, color = V2.TextDim)
-                ToggleRow(if (ar) "صورة داخل صورة تلقائيًا" else "Automatic picture-in-picture", autoPip) { scope.launch { app.settings.setAutoPip(it) } }
-                Text(if (ar) "لما تخرج من التطبيق والفيديو شغّال، الفيديو يصغر في نافذة عايمة ويكمل."
-                    else "When you leave the app while a video plays, it shrinks into a floating window and keeps playing.",
-                    fontSize = 11.sp, color = V2.TextDim)
-            }
-        }
-
-        SectionTitle("🛡️ " + if (ar) "مانع الإعلانات" else "AdBlock")
-        GlassCard(Modifier.fillMaxWidth()) {
-            Column {
-                ToggleRow(if (ar) "تفعيل مانع الإعلانات" else "Enable AdBlock", adOn) { scope.launch { app.settings.setAdBlockEnabled(it) } }
-                PickerRow(if (ar) "الوضع" else "Mode", adMode, listOf("balanced", "strict"),
-                    { if (it == "balanced") (if (ar) "متوازن" else "Balanced") else (if (ar) "صارم" else "Strict") }) {
-                    scope.launch { app.settings.setAdBlockMode(it) }
-                }
-                ToggleRow(if (ar) "تصفية إعلانات الفيديو من الكشف" else "Filter video ads from detection", filterAds) {
-                    scope.launch { app.settings.setAdBlockFilterVideoAds(it) }
-                }
-                Text(if (ar) "المتوازن بيحجب نطاقات إعلان معروفة وتحويلاتها. الصارم بيضيف نطاقات وقواعد أكتر وبيقفل النوافذ الجديدة. لو موقع اتعطّل، تقدر توقف الحجب من الدرع في التبويب ده بس." else
-                    "Balanced blocks known ad hosts and navigations to them. Strict adds more rules and stops new windows. If a site breaks, pause blocking from the shield in that tab.",
-                    fontSize = 11.sp, color = V2.TextDim)
-                Text(if (ar) "الحجب جوه المتصفح بس. الإعلانات المدمجة في نفس بث الفيديو ممكن تفضل ظاهرة." else
-                    "Blocking is limited to the browser. Ads stitched into the video stream may still appear.", fontSize = 11.sp, color = V2.TextDim)
-            }
-        }
-
-        ApiKeysEntry(ar) { focus.clearFocus(); keysOpen = true }
-        UsageEntry(ar) { focus.clearFocus(); usageOpen = true }
-
-        SectionTitle("🗂️ " + if (ar) "المكتبة الذكية" else "Smart library")
-        GlassCard(Modifier.fillMaxWidth()) {
-            val autoNotes by app.videoNotes.auto.collectAsState()
-            Column {
-                ToggleRow(if (ar) "ملخص وتاجات تلقائية بعد الترجمة" else "Automatic summary and tags after translation", autoNotes) {
-                    app.videoNotes.setAuto(it)
-                }
-                Text(if (ar) "بعد ما الترجمة تخلص، التطبيق بيبعت عينة من نص الترجمة لمزود الذكاء الاصطناعي اللي حافظ مفتاحه ويكتب ٣ سطور وتاجات. مرة واحدة لكل فيديو."
-                    else "When subtitles finish, a sample of the subtitle text is sent once per video to the AI provider whose key you saved, to write three lines and tags.",
-                    fontSize = 11.sp, color = V2.TextDim)
-            }
-        }
-
-        SectionTitle("🎛️ " + if (ar) "تفضيلات التفريغ والترجمة" else "Speech & translation preferences")
-        GlassCard(Modifier.fillMaxWidth()) {
-            Column {
-                PickerRow(if (ar) "مزود التفريغ الصوتي" else "Transcription", STTProvider.of(sttPref), STTProvider.entries.filter { it.supportedOnAndroid }, { if (ar) it.titleAr else it.titleEn }) { sttPref = it.id }
-                PickerRow(if (ar) "مراجعة وتدقيق النصوص" else "Proofreading", RefinerProvider.of(refPref), RefinerProvider.entries, { if (ar) it.titleAr else it.titleEn }) { refPref = it.id }
-                PickerRow(if (ar) "مزود الترجمة النصية" else "Translation", TranslatorProvider.of(trPref), TranslatorProvider.entries.filter { it.supportedOnAndroid }, { if (ar) it.titleAr else it.titleEn }) { trPref = it.id }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (ar) "توازي التفريغ: $concurrency" else "Transcription concurrency: $concurrency", modifier = Modifier.weight(1f), fontSize = 13.sp)
-                    TextButton(onClick = { scope.launch { app.settings.setSttConcurrency((concurrency - 1).coerceAtLeast(1)) } }) { Text("−") }
-                    TextButton(onClick = { scope.launch { app.settings.setSttConcurrency((concurrency + 1).coerceAtMost(4)) } }) { Text("+") }
-                }
-                Text(if (ar) "عدد أجزاء الصوت اللي تتفرغ مع بعض — قلله لو ظهرت أخطاء 429." else "Parallel audio chunks — lower it if you see HTTP 429.", fontSize = 11.sp, color = V2.TextDim)
-            }
-        }
-
-        SectionTitle("☁️ " + if (ar) "إعداد مزودي الكلام (Azure / Deepgram)" else "Speech providers setup")
-        GlassCard(Modifier.fillMaxWidth()) {
-            Column {
-                OutlinedTextField(region, { region = it }, label = { Text(if (ar) "منطقة Speech (مثال: eastus)" else "Speech region (e.g. eastus)", fontSize = 12.sp) },
-                    singleLine = true, modifier = Modifier.fillMaxWidth())
-                TextButton(onClick = { scope.launch { app.settings.setAzureRegion(region) } }) { Text(if (ar) "حفظ المنطقة" else "Save region") }
-                listOf(
-                    "إنشاء مورد Speech ومفتاح Azure" to "https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices",
-                    "إنشاء حساب ومفتاح Deepgram" to "https://console.deepgram.com/signup",
-                    "أسعار وحدود Azure Speech الرسمية" to "https://azure.microsoft.com/en-us/pricing/details/speech/"
-                ).forEach { (label, u) ->
-                    TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) }) { Text("↗ $label", fontSize = 12.sp) }
-                }
-                Text(if (ar) "طبقة Azure F0 الموثقة: 5 ساعات تفريغ + 500 ألف حرف نطق شهريًا." else "Azure F0 (documented): 5h STT + 500K TTS chars/month.", fontSize = 11.sp, color = V2.TextDim)
-            }
-        }
-
-        SectionTitle("💾 " + if (ar) "التخزين" else "Storage")
-        GlassCard(Modifier.fillMaxWidth()) {
-            Column {
-                // Walking every video folder is slow (HLS has thousands of parts): do it off the main thread,
-                // once on open and after each clean-up, instead of on every recomposition.
-                var storageTick by remember { mutableIntStateOf(0) }
-                var usage by remember { mutableStateOf<List<Long>?>(null) }
-                var cleaning by remember { mutableStateOf(false) }
-                LaunchedEffect(storageTick) {
-                    usage = withContext(Dispatchers.IO) {
-                        listOf(app.library.videosDir, app.library.thumbsDir, app.library.subtitlesDir, app.library.dubsDir).map(::folderSize)
+            SectionTitle("☁️ " + if (ar) "إعداد مزودي الكلام (Azure / Deepgram)" else "Speech providers setup")
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column {
+                    OutlinedTextField(region, { region = it }, label = { Text(if (ar) "منطقة Speech (مثال: eastus)" else "Speech region (e.g. eastus)", fontSize = 12.sp) },
+                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                    TextButton(onClick = { scope.launch { app.settings.setAzureRegion(region) } }) { Text(if (ar) "حفظ المنطقة" else "Save region") }
+                    listOf(
+                        "إنشاء مورد Speech ومفتاح Azure" to "https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices",
+                        "إنشاء حساب ومفتاح Deepgram" to "https://console.deepgram.com/signup",
+                        "أسعار وحدود Azure Speech الرسمية" to "https://azure.microsoft.com/en-us/pricing/details/speech/"
+                    ).forEach { (label, u) ->
+                        TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) }) { Text("↗ $label", fontSize = 12.sp) }
                     }
+                    Text(if (ar) "طبقة Azure F0 الموثقة: 5 ساعات تفريغ + 500 ألف حرف نطق شهريًا." else "Azure F0 (documented): 5h STT + 500K TTS chars/month.", fontSize = 11.sp, color = V2.TextDim)
                 }
-                val u = usage
-                if (u == null) Text(if (ar) "بنحسب المساحة…" else "Calculating…", fontSize = 12.sp, color = V2.TextDim)
-                else {
-                    StorageLine(if (ar) "الفيديوهات" else "Videos", u[0]); StorageLine(if (ar) "المصغرات" else "Thumbnails", u[1])
-                    StorageLine(if (ar) "الترجمات" else "Subtitles", u[2]); StorageLine(if (ar) "الدبلجات" else "Dubbing", u[3])
-                    StorageLine(if (ar) "الإجمالي" else "Total", u.sum())
-                }
-                fun clean(work: () -> Long) {
-                    if (cleaning) return
-                    cleaning = true
-                    scope.launch {
-                        try {
-                            val freed = withContext(Dispatchers.IO) { work() }
-                            storageMsg = (if (ar) "اتحرر " else "Freed ") + L10n.fmtBytes(freed)
-                        } catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { storageMsg = if (ar) "ما قدرناش ننضّف" else "Couldn't clean up" }
-                        finally { cleaning = false; storageTick++ }
+            }
+        }
+
+        SettingsGroup("usage", "📊", if (ar) "الموديلات والاستهلاك" else "Models & usage", "استهلاك موديل كوتا usage quota model", query, startOpen = true) {
+            UsageEntry(ar) { focus.clearFocus(); usageOpen = true }
+        }
+
+        SettingsGroup("dub", "🎙️", if (ar) "الدبلجة والترجمة" else "Dubbing & translation", "دبلجة ترجمة تفريغ مراجعة صوت translation transcription dubbing stt ملخص تاجات", query) {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column {
+                    PickerRow(if (ar) "مزود التفريغ الصوتي" else "Transcription", STTProvider.of(sttPref), STTProvider.entries.filter { it.supportedOnAndroid }, { if (ar) it.titleAr else it.titleEn }) { sttPref = it.id }
+                    PickerRow(if (ar) "مراجعة وتدقيق النصوص" else "Proofreading", RefinerProvider.of(refPref), RefinerProvider.entries, { if (ar) it.titleAr else it.titleEn }) { refPref = it.id }
+                    PickerRow(if (ar) "مزود الترجمة النصية" else "Translation", TranslatorProvider.of(trPref), TranslatorProvider.entries.filter { it.supportedOnAndroid }, { if (ar) it.titleAr else it.titleEn }) { trPref = it.id }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (ar) "توازي التفريغ: $concurrency" else "Transcription concurrency: $concurrency", modifier = Modifier.weight(1f), fontSize = 13.sp)
+                        TextButton(onClick = { scope.launch { app.settings.setSttConcurrency((concurrency - 1).coerceAtLeast(1)) } }) { Text("−") }
+                        TextButton(onClick = { scope.launch { app.settings.setSttConcurrency((concurrency + 1).coerceAtMost(4)) } }) { Text("+") }
                     }
+                    Text(if (ar) "عدد أجزاء الصوت اللي تتفرغ مع بعض — قلله لو ظهرت أخطاء 429." else "Parallel audio chunks — lower it if you see HTTP 429.", fontSize = 11.sp, color = V2.TextDim)
                 }
+            }
+
+            SectionTitle("🗂️ " + if (ar) "المكتبة الذكية" else "Smart library")
+            GlassCard(Modifier.fillMaxWidth()) {
+                val autoNotes by app.videoNotes.auto.collectAsState()
+                Column {
+                    ToggleRow(if (ar) "ملخص وتاجات تلقائية بعد الترجمة" else "Automatic summary and tags after translation", autoNotes) {
+                        app.videoNotes.setAuto(it)
+                    }
+                    Text(if (ar) "بعد ما الترجمة تخلص، التطبيق بيبعت عينة من نص الترجمة لمزود الذكاء الاصطناعي اللي حافظ مفتاحه ويكتب ٣ سطور وتاجات. مرة واحدة لكل فيديو."
+                        else "When subtitles finish, a sample of the subtitle text is sent once per video to the AI provider whose key you saved, to write three lines and tags.",
+                        fontSize = 11.sp, color = V2.TextDim)
+                }
+            }
+        }
+
+        SettingsGroup("look", "🎨", if (ar) "المظهر واللغة" else "Appearance & language", "مظهر ثيم لغة عربي english theme language", query) {
+            AppearancePicker(ar, Video2Appearance.fromStored(appearance)) { theme -> scope.launch { app.settings.setAppearance(theme.id) } }
+
+            SectionTitle("🌐 " + if (ar) "لغة التطبيق" else "App language")
+            GlassCard(Modifier.fillMaxWidth()) {
                 Row {
-                    OutlinedButton(enabled = !cleaning, onClick = {
-                        clean { var freed = 0L; ctx.cacheDir.listFiles()?.forEach { freed += folderSize(it); it.deleteRecursively() }; freed }
-                    }) { Text(if (ar) "تنظيف المؤقت" else "Purge temp", fontSize = 12.sp) }
-                    TextButton(enabled = !cleaning, onClick = {
-                        val videos = app.library.videos.value
-                        clean {
-                            val known = videos.map { File(it.localPath).absolutePath }.toSet() +
-                                videos.mapNotNull { File(it.localPath).parentFile?.absolutePath }
-                            var freed = 0L
-                            app.library.videosDir.listFiles()?.forEach { f ->
-                                if (f.absolutePath !in known) { freed += folderSize(f); f.deleteRecursively() }
-                            }
-                            freed
-                        }
-                    }) { Text(if (ar) "حذف اليتيم" else "Purge orphans", fontSize = 12.sp, color = V2.Accent) }
-                }
-                storageMsg?.let { Text(it, fontSize = 11.sp, color = V2.Mint, modifier = Modifier.padding(top = 6.dp)) }
-            }
-        }
-
-        SectionTitle("🔄 " + if (ar) "تحديث التطبيق" else "App update")
-        GlassCard(Modifier.fillMaxWidth()) {
-            Column {
-                Text((if (ar) "الإصدار الحالي: " else "Current version: ") + "${updater.currentVersionName()} · build ${updater.currentVersionCode()}", fontSize = 13.sp)
-                upMsg?.let { Text(it, fontSize = 12.sp, color = V2.Mint, modifier = Modifier.padding(top = 6.dp)) }
-                upProgress?.let { androidx.compose.material3.LinearProgressIndicator(progress = { it }, Modifier.fillMaxWidth().padding(top = 8.dp), color = V2.Accent) }
-                Row(Modifier.padding(top = 8.dp)) {
-                    OutlinedButton(enabled = !upBusy, onClick = {
-                        upBusy = true; upMsg = if (ar) "بدور على تحديث…" else "Checking…"; upInfo = null
-                        scope.launch {
-                            val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { updater.check() } }
-                            upBusy = false
-                            r.onSuccess { info ->
-                                upInfo = info
-                                upMsg = if (info == null) (if (ar) "أنت على آخر إصدار ✓" else "You're up to date ✓")
-                                        else (if (ar) "فيه تحديث جديد: ${info.versionName}" else "New version: ${info.versionName}")
-                            }.onFailure { upMsg = (if (ar) "تعذر الفحص: " else "Check failed: ") + (it.message ?: "") }
-                        }
-                    }) { Text(if (ar) "افحص التحديثات" else "Check for updates", fontSize = 12.sp) }
-                    upInfo?.let { info ->
-                        Spacer(Modifier.padding(horizontal = 4.dp))
-                        Button(enabled = !upBusy, onClick = {
-                            upBusy = true; upProgress = 0f
-                            scope.launch {
-                                val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    runCatching { updater.download(info) { p -> upProgress = p } }
-                                }
-                                upBusy = false; upProgress = null
-                                r.onSuccess { f ->
-                                    upMsg = if (updater.install(f)) (if (ar) "افتح شاشة التثبيت ووافق" else "Confirm in the installer")
-                                            else (if (ar) "اسمح بالتثبيت من التطبيق ده من الشاشة اللي فتحت، وبعدين دوس تحديث تاني" else "Allow installs from this app, then tap Update again")
-                                }.onFailure { upMsg = it.message }
-                            }
-                        }) { Text(if (ar) "حدّث الآن" else "Update now", fontSize = 12.sp) }
+                    listOf("ar" to "العربية", "en" to "English").forEach { (code, label) ->
+                        val active = (if (ar) "ar" else "en") == code
+                        Button(onClick = { onLangChange(code) }, enabled = !active, modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) { Text(label) }
                     }
                 }
             }
         }
 
-        SectionTitle("ℹ️ " + if (ar) "عن التطبيق" else "About")
-        GlassCard(Modifier.fillMaxWidth()) {
-            Column {
-                StorageLine(if (ar) "التطبيق" else "App", -1, if (ar) "كادر" else "Kadr")
-                StorageLine(if (ar) "الإصدار" else "Version", -1, appVersion)
-                StorageLine("Bundle / Package", -1, "com.ahcrazy.video2")
-                StorageLine(if (ar) "الهدف" else "Target", -1, "Android 8+ · Media3 ExoPlayer · Kotlin/Compose")
-                Text(if (ar) "الاستخراج: HTML5 video/source · fetch/XHR · Performance log · HLS m3u8 · MP4/WebM/DASH" else "Extraction: HTML5 · fetch/XHR · Performance · HLS · DASH", fontSize = 11.sp, color = V2.TextDim, modifier = Modifier.padding(top = 8.dp))
-                Text(if (ar) "سياسة DRM: التطبيق لا يكسر FairPlay/Widevine/PlayReady أبدًا — كشف وتحذير ومنع تحميل بس." else "DRM policy: never bypass FairPlay/Widevine/PlayReady — detect, warn, refuse.", fontSize = 11.sp, color = V2.Gold, modifier = Modifier.padding(top = 6.dp))
+        SettingsGroup("play", "⬇️", if (ar) "التحميل والتشغيل" else "Downloads & playback", "تحميل جودة تشغيل خلفية pip إعلانات adblock download playback", query) {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column {
+                    PickerRow(if (ar) "أقصى جودة افتراضية" else "Default max quality", maxHeight,
+                        qualityOptions(ar).map { it.first }, { h -> qualityOptions(ar).first { it.first == h }.second }) {
+                        scope.launch { app.settings.setDownloadMaxHeight(it) }
+                    }
+                    Text(if (ar) "بتتطبق على التحميل الذكي وجودات HLS." else "Applies to smart downloads and HLS quality.", fontSize = 11.sp, color = V2.TextDim)
+                    ToggleRow(if (ar) "السماح بخوادم التحميل الذكي" else "Allow smart download servers", smartServers) {
+                        if (it) confirmSmart = true else setSmartServers(false)
+                    }
+                    Text(if (ar) "الخادم بيستقبل معرّف YouTube فقط لما تطلب التحميل. التحميل المباشر شغّال حتى لو الخوادم مقفولة."
+                        else "The server receives the YouTube ID only after you request a download. Direct downloads work with servers off.",
+                        fontSize = 11.sp, color = V2.TextDim)
+                    if (smartSettingError) Text(if (ar) "ما قدرناش نحفظ الإعداد. حاول تاني." else "Couldn't save the setting. Try again.", color = V2.Gold)
+                    ToggleRow(if (ar) "التشغيل في الخلفية" else "Background playback", backgroundPlayback) { scope.launch { app.settings.setBackgroundPlayback(it) } }
+                    Text(if (ar) "الصوت يكمل لما تخرج من التطبيق أو تقفل الشاشة، مع إشعار فيه أزرار التحكم (وعلى شاشة القفل)."
+                        else "Sound keeps playing when you leave the app or lock the screen, with a notification and lock-screen controls.",
+                        fontSize = 11.sp, color = V2.TextDim)
+                    ToggleRow(if (ar) "صورة داخل صورة تلقائيًا" else "Automatic picture-in-picture", autoPip) { scope.launch { app.settings.setAutoPip(it) } }
+                    Text(if (ar) "لما تخرج من التطبيق والفيديو شغّال، الفيديو يصغر في نافذة عايمة ويكمل."
+                        else "When you leave the app while a video plays, it shrinks into a floating window and keeps playing.",
+                        fontSize = 11.sp, color = V2.TextDim)
+                }
+            }
+
+            SectionTitle("🛡️ " + if (ar) "مانع الإعلانات" else "AdBlock")
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column {
+                    ToggleRow(if (ar) "تفعيل مانع الإعلانات" else "Enable AdBlock", adOn) { scope.launch { app.settings.setAdBlockEnabled(it) } }
+                    PickerRow(if (ar) "الوضع" else "Mode", adMode, listOf("balanced", "strict"),
+                        { if (it == "balanced") (if (ar) "متوازن" else "Balanced") else (if (ar) "صارم" else "Strict") }) {
+                        scope.launch { app.settings.setAdBlockMode(it) }
+                    }
+                    ToggleRow(if (ar) "تصفية إعلانات الفيديو من الكشف" else "Filter video ads from detection", filterAds) {
+                        scope.launch { app.settings.setAdBlockFilterVideoAds(it) }
+                    }
+                    Text(if (ar) "المتوازن بيحجب نطاقات إعلان معروفة وتحويلاتها. الصارم بيضيف نطاقات وقواعد أكتر وبيقفل النوافذ الجديدة. لو موقع اتعطّل، تقدر توقف الحجب من الدرع في التبويب ده بس." else
+                        "Balanced blocks known ad hosts and navigations to them. Strict adds more rules and stops new windows. If a site breaks, pause blocking from the shield in that tab.",
+                        fontSize = 11.sp, color = V2.TextDim)
+                    Text(if (ar) "الحجب جوه المتصفح بس. الإعلانات المدمجة في نفس بث الفيديو ممكن تفضل ظاهرة." else
+                        "Blocking is limited to the browser. Ads stitched into the video stream may still appear.", fontSize = 11.sp, color = V2.TextDim)
+                }
+            }
+        }
+
+        SettingsGroup("sec", "🔒", if (ar) "الأمان" else "Security", "كلمة سر قفل حماية password lock", query) {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column {
+                    OutlinedTextField(newPassword, { newPassword = it },
+                        placeholder = { Text(if (ar) "كلمة سر جديدة (4 أحرف على الأقل)" else "New password (4+ chars)", fontSize = 12.sp) },
+                        visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Button(onClick = {
+                        val ok = app.settings.setAppPassword(newPassword)
+                        pwMsg = if (ok) { hasPw = true; newPassword = ""; if (ar) "تم حفظ كلمة السر ✓ (هاش SHA-256 في Keystore)" else "Saved ✓" }
+                                else if (ar) "كلمة السر قصيرة جدًا" else "Password too short"
+                    }, enabled = newPassword.length >= 4, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                        Text(if (hasPw) (if (ar) "تغيير كلمة السر" else "Change password") else (if (ar) "تفعيل كلمة السر" else "Enable password"))
+                    }
+                    if (hasPw) Row {
+                        TextButton(onClick = onLockNow) { Text(if (ar) "قفل التطبيق الآن" else "Lock now") }
+                        TextButton(onClick = { app.settings.removeAppPassword(); hasPw = false }) { Text(if (ar) "إلغاء كلمة السر" else "Remove password", color = V2.Accent) }
+                    }
+                    pwMsg?.let { Text(it, fontSize = 11.sp, color = V2.TextDim, modifier = Modifier.padding(top = 6.dp)) }
+                }
+            }
+        }
+
+        SettingsGroup("store", "💾", if (ar) "التخزين" else "Storage", "تخزين مساحة تنظيف storage cache", query) {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column {
+                    // Walking every video folder is slow (HLS has thousands of parts): do it off the main thread,
+                    // once on open and after each clean-up, instead of on every recomposition.
+                    var storageTick by remember { mutableIntStateOf(0) }
+                    var usage by remember { mutableStateOf<List<Long>?>(null) }
+                    var cleaning by remember { mutableStateOf(false) }
+                    LaunchedEffect(storageTick) {
+                        usage = withContext(Dispatchers.IO) {
+                            listOf(app.library.videosDir, app.library.thumbsDir, app.library.subtitlesDir, app.library.dubsDir).map(::folderSize)
+                        }
+                    }
+                    val u = usage
+                    if (u == null) Text(if (ar) "بنحسب المساحة…" else "Calculating…", fontSize = 12.sp, color = V2.TextDim)
+                    else {
+                        StorageLine(if (ar) "الفيديوهات" else "Videos", u[0]); StorageLine(if (ar) "المصغرات" else "Thumbnails", u[1])
+                        StorageLine(if (ar) "الترجمات" else "Subtitles", u[2]); StorageLine(if (ar) "الدبلجات" else "Dubbing", u[3])
+                        StorageLine(if (ar) "الإجمالي" else "Total", u.sum())
+                    }
+                    fun clean(work: () -> Long) {
+                        if (cleaning) return
+                        cleaning = true
+                        scope.launch {
+                            try {
+                                val freed = withContext(Dispatchers.IO) { work() }
+                                storageMsg = (if (ar) "اتحرر " else "Freed ") + L10n.fmtBytes(freed)
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { storageMsg = if (ar) "ما قدرناش ننضّف" else "Couldn't clean up" }
+                            finally { cleaning = false; storageTick++ }
+                        }
+                    }
+                    Row {
+                        OutlinedButton(enabled = !cleaning, onClick = {
+                            clean { var freed = 0L; ctx.cacheDir.listFiles()?.forEach { freed += folderSize(it); it.deleteRecursively() }; freed }
+                        }) { Text(if (ar) "تنظيف المؤقت" else "Purge temp", fontSize = 12.sp) }
+                        TextButton(enabled = !cleaning, onClick = {
+                            val videos = app.library.videos.value
+                            clean {
+                                val known = videos.map { File(it.localPath).absolutePath }.toSet() +
+                                    videos.mapNotNull { File(it.localPath).parentFile?.absolutePath }
+                                var freed = 0L
+                                app.library.videosDir.listFiles()?.forEach { f ->
+                                    if (f.absolutePath !in known) { freed += folderSize(f); f.deleteRecursively() }
+                                }
+                                freed
+                            }
+                        }) { Text(if (ar) "حذف اليتيم" else "Purge orphans", fontSize = 12.sp, color = V2.Accent) }
+                    }
+                    storageMsg?.let { Text(it, fontSize = 11.sp, color = V2.Mint, modifier = Modifier.padding(top = 6.dp)) }
+                }
+            }
+        }
+
+        SettingsGroup("about", "ℹ️", if (ar) "التحديث وعن التطبيق" else "Update & about", "تحديث إصدار عن التطبيق update version about", query) {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column {
+                    Text((if (ar) "الإصدار الحالي: " else "Current version: ") + "${updater.currentVersionName()} · build ${updater.currentVersionCode()}", fontSize = 13.sp)
+                    upMsg?.let { Text(it, fontSize = 12.sp, color = V2.Mint, modifier = Modifier.padding(top = 6.dp)) }
+                    upProgress?.let { androidx.compose.material3.LinearProgressIndicator(progress = { it }, Modifier.fillMaxWidth().padding(top = 8.dp), color = V2.Accent) }
+                    Row(Modifier.padding(top = 8.dp)) {
+                        OutlinedButton(enabled = !upBusy, onClick = {
+                            upBusy = true; upMsg = if (ar) "بدور على تحديث…" else "Checking…"; upInfo = null
+                            scope.launch {
+                                val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { updater.check() } }
+                                upBusy = false
+                                r.onSuccess { info ->
+                                    upInfo = info
+                                    upMsg = if (info == null) (if (ar) "أنت على آخر إصدار ✓" else "You're up to date ✓")
+                                            else (if (ar) "فيه تحديث جديد: ${info.versionName}" else "New version: ${info.versionName}")
+                                }.onFailure { upMsg = (if (ar) "تعذر الفحص: " else "Check failed: ") + (it.message ?: "") }
+                            }
+                        }) { Text(if (ar) "افحص التحديثات" else "Check for updates", fontSize = 12.sp) }
+                        upInfo?.let { info ->
+                            Spacer(Modifier.padding(horizontal = 4.dp))
+                            Button(enabled = !upBusy, onClick = {
+                                upBusy = true; upProgress = 0f
+                                scope.launch {
+                                    val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        runCatching { updater.download(info) { p -> upProgress = p } }
+                                    }
+                                    upBusy = false; upProgress = null
+                                    r.onSuccess { f ->
+                                        upMsg = if (updater.install(f)) (if (ar) "افتح شاشة التثبيت ووافق" else "Confirm in the installer")
+                                                else (if (ar) "اسمح بالتثبيت من التطبيق ده من الشاشة اللي فتحت، وبعدين دوس تحديث تاني" else "Allow installs from this app, then tap Update again")
+                                    }.onFailure { upMsg = it.message }
+                                }
+                            }) { Text(if (ar) "حدّث الآن" else "Update now", fontSize = 12.sp) }
+                        }
+                    }
+                }
+            }
+
+            SectionTitle("ℹ️ " + if (ar) "عن التطبيق" else "About")
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column {
+                    StorageLine(if (ar) "التطبيق" else "App", -1, if (ar) "كادر" else "Kadr")
+                    StorageLine(if (ar) "الإصدار" else "Version", -1, appVersion)
+                    StorageLine("Bundle / Package", -1, "com.ahcrazy.video2")
+                    StorageLine(if (ar) "الهدف" else "Target", -1, "Android 8+ · Media3 ExoPlayer · Kotlin/Compose")
+                    Text(if (ar) "الاستخراج: HTML5 video/source · fetch/XHR · Performance log · HLS m3u8 · MP4/WebM/DASH" else "Extraction: HTML5 · fetch/XHR · Performance · HLS · DASH", fontSize = 11.sp, color = V2.TextDim, modifier = Modifier.padding(top = 8.dp))
+                    Text(if (ar) "سياسة DRM: التطبيق لا يكسر FairPlay/Widevine/PlayReady أبدًا — كشف وتحذير ومنع تحميل بس." else "DRM policy: never bypass FairPlay/Widevine/PlayReady — detect, warn, refuse.", fontSize = 11.sp, color = V2.Gold, modifier = Modifier.padding(top = 6.dp))
+                }
             }
         }
         Spacer(Modifier.padding(bottom = 90.dp))
+    }
+}
+
+/**
+ * One collapsible settings section. Collapsed by default; typing in the search box hides groups that don't match
+ * and opens the ones that do. [keywords] holds the Arabic and English words people may search for.
+ */
+@Composable private fun SettingsGroup(id: String, icon: String, title: String, keywords: String, query: String,
+                                      startOpen: Boolean = false, content: @Composable () -> Unit) {
+    val q = query.trim().lowercase()
+    if (q.isNotEmpty() && !("$title $keywords").lowercase().contains(q)) return
+    var open by rememberSaveable(id) { mutableStateOf(startOpen) }
+    val shown = open || q.isNotEmpty()
+    GlassCard(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+        Column {
+            Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("$icon  $title", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(if (shown) "▾" else "◂", fontSize = 16.sp, color = V2.TextDim)
+            }
+            if (shown) content()
+        }
     }
 }
 

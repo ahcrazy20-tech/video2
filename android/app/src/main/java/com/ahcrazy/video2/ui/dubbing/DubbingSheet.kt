@@ -254,6 +254,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                         // Remembered for the dubbing control screen's "waiting for quota" countdown.
                         DubResume.forVideo(ctx.cacheDir, video.id).recordState(DubRunState.WAITING,
                             retryAtMs = wait.untilMs.takeIf { it > 0 } ?: (System.currentTimeMillis() + wait.seconds * 1000L))
+                        com.ahcrazy.video2.data.dubbing.DubReminder.schedule(ctx, video.id, video.title,
+                            wait.untilMs.takeIf { it > 0 } ?: (System.currentTimeMillis() + wait.seconds * 1000L))
                     }
                     if (event is GeminiRoutingEvent.Overloaded) overloaded = event else if (event is GeminiRoutingEvent.Switched || event is GeminiRoutingEvent.KeySwitched) overloaded = null
                     if (event is GeminiRoutingEvent.Switched) alternates = alternates + (event.task to event.alternate)
@@ -461,6 +463,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                     }
                 }
                 withContext(Dispatchers.IO) { log?.recordState(DubRunState.DONE, skipped = report.skipped + report.unspoken) }
+                com.ahcrazy.video2.data.dubbing.DubReminder.cancel(ctx, video.id)
                 notice = DubNotice(report.savedMessage(ar))
             } catch (e: CancellationException) {
                 withContext(NonCancellable + Dispatchers.IO) { log?.recordState(DubRunState.PAUSED) }
