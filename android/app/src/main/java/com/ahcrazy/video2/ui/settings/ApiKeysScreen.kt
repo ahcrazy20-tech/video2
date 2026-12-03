@@ -122,7 +122,7 @@ internal fun ApiKeysScreen(
     val results = remember { mutableStateMapOf<String, KeyTestResult>() }
     val perKey = remember { mutableStateMapOf<String, List<KeyStatus>>() }
     val hints = remember { mutableStateMapOf<String, List<String>>() }
-    var sectionClosed by rememberSaveable { mutableStateOf(setOf("gemini-backup")) }
+    var sectionClosed by remember { mutableStateOf(setOf("gemini-backup")) }
     fun reloadHints(id: String) { hints[id] = keyHints(id) }
     var testingAll by remember { mutableStateOf(false) }
     var confirmClean by remember { mutableStateOf(false) }
