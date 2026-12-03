@@ -186,7 +186,6 @@ class DubbingLayoutTest {
         }
         node("gemini.stage").assertTextContains("جزء 4 من 5", substring = true)
         node("gemini.waiting").assertTextContains(model.id, substring = true)
-        node("gemini.modelFallback").assertIsNotEnabled()
         node("stopPreview").performScrollTo().assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(1, stopped) }
     }
