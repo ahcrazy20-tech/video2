@@ -28,6 +28,7 @@ import com.ahcrazy.video2.ui.theme.V2
 import com.ahcrazy.video2.ui.theme.glassSurface
 import com.ahcrazy.video2.ui.theme.pressScale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private fun keyName(slot: String, ar: Boolean): String {
     val n = if (slot == "gemini") 1 else slot.removePrefix("gemini").toIntOrNull() ?: 0
@@ -51,7 +52,7 @@ internal fun UsageEntry(ar: Boolean, onOpen: () -> Unit) {
 
 /** Today's Gemini requests by stage, key and model, the user's limits, and the key+model pairs that are out of quota. */
 @Composable
-internal fun UsageScreen(ar: Boolean, ledger: UsageLedger?, onBack: () -> Unit) {
+internal fun UsageScreen(ar: Boolean, ledger: UsageLedger?, probe: (suspend () -> List<String>)? = null, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
@@ -67,6 +68,24 @@ internal fun UsageScreen(ar: Boolean, ledger: UsageLedger?, onBack: () -> Unit) 
             else "Counters reset with Google's quota (midnight Pacific). 0 means no limit. When a stage reaches its limit, Gemini stops for it and another provider is used if available.",
             fontSize = 12.sp, color = V2.TextDim, modifier = Modifier.padding(vertical = 8.dp))
         if (ledger == null) { Text(if (ar) "العدّاد مش متاح." else "Counters unavailable."); return@Column }
+        if (probe != null) {
+            var report by remember { mutableStateOf<List<String>?>(null) }
+            var running by remember { mutableStateOf(false) }
+            val scope = rememberCoroutineScope()
+            GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(if (ar) "فحص المفاتيح والموديلات" else "Check keys and models", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(if (ar) "بيسأل جوجل هل كل موديل موجود وهل كل مفتاح شغال، من غير ما يولّد حاجة ولا يستهلك من الحصة."
+                        else "Asks Google whether each model exists and each key works, without generating anything or spending quota.",
+                        fontSize = 12.sp, color = V2.TextDim)
+                    OutlinedButton(onClick = {
+                        running = true
+                        scope.launch { report = runCatching { probe() }.getOrElse { listOf("فشل الفحص: ${it.message}") }; running = false }
+                    }, enabled = !running) { Text(if (running) (if (ar) "بيفحص…" else "Checking…") else (if (ar) "افحص دلوقتي" else "Check now")) }
+                    report?.forEach { Text(it, fontSize = 12.sp) }
+                }
+            }
+        }
         UsageStage.entries.forEach { stage ->
             val mine = rows.filter { it.stage == stage }
             val total = mine.sumOf { it.requests }
