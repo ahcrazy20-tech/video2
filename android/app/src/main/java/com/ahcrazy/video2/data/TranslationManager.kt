@@ -400,6 +400,11 @@ class TranslationManager internal constructor(
                 ensureActive()
                 CueJson.write(checkpoint, snapshot())
                 cues = CueJson.read(checkpoint)
+                // The speech was not heard by Gemini (a text-only engine, or Gemini ran out): estimate the notes from the dialogue.
+                if (cues.none { it.speaker.isNotBlank() }) {
+                    patch(job.id, progressOnly = true) { it.copy(message = "بحلّل المتحدثين والنبرة من النص") }
+                    cues = analyseFromText(job, cues)
+                }
                 // 4) Three SRT outputs registered on the video.
                 ensureActive()
                 synchronized(this@TranslationManager) {
@@ -434,7 +439,25 @@ class TranslationManager internal constructor(
         val files = subtitleModes.mapValues { (key, mode) ->
             File(dir, "$key.srt").also { atomicText(it, SrtCodec.write(cues, mode)) }.absolutePath
         }
+        // Dubbing notes ride along so the dub does not have to upload the audio again; a failure here never fails the job.
+        runCatching { com.ahcrazy.video2.data.dubbing.StoredAnalysisFile.write(File(dir, com.ahcrazy.video2.data.dubbing.StoredAnalysisFile.NAME), cues) }
         if (!library.attachSubtitles(job.videoId, path, files, target.code)) throw OfflineFailure(OfflineIssue.VIDEO)
+    }
+
+    /**
+     * Speakers, male/female and tone for lines the transcription did not hear (a text-only engine did the speech), guessed
+     * from the dialogue by a language model. Any failure just leaves the lines without notes: the dub then listens to the audio.
+     */
+    private fun analyseFromText(job: TranslationJob, cues: List<SubCue>): List<SubCue> {
+        val (id, key) = chatProvider(job.translatorProvider) ?: return cues
+        val router = if (id == "gemini") translator.geminiRouter(geminiHealth, stage = UsageStage.DUB_ANALYSIS) else null
+        val known = LinkedHashMap<Int, String>()
+        val out = ArrayList<SubCue>(cues.size)
+        for (chunk in cues.chunked(TextAnalysis.CHUNK)) {
+            val reply = runCatching { chatVia(id, key, TextAnalysis.system(), TextAnalysis.user(chunk, known), router) }.getOrNull()
+            out += if (reply == null) chunk else TextAnalysis.apply(reply, chunk, known)
+        }
+        return out
     }
 
     private fun partDurationSec(file: File): Double = runCatching {
@@ -491,10 +514,12 @@ class TranslationManager internal constructor(
             cues
         }
         val all = mutableListOf<SubCue>()
-        parts.zip(results).forEach { (part, cues) ->
+        parts.zip(results).forEachIndexed { partIndex, (part, cues) ->
             cues.filter { it.original.isNotBlank() }.forEach { c ->
-                all += SubCue(all.size, c.startSec + part.offsetSec, c.endSec + part.offsetSec,
-                    original = SubtitleText.oneLine(c.original))
+                // A speaker label only means something inside the request that produced it, so it gets the part number.
+                all += c.copy(index = all.size, startSec = c.startSec + part.offsetSec, endSec = c.endSec + part.offsetSec,
+                    original = SubtitleText.oneLine(c.original),
+                    speaker = if (c.speaker.isBlank()) "" else "p$partIndex:${c.speaker}")
             }
         }
         if (all.isEmpty()) throw IllegalStateException("التفريغ رجع فاضي — راجع المفتاح أو جرّب فيديو تاني")

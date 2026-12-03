@@ -550,12 +550,19 @@ internal class OfflinePipeline(
 internal object CueJson {
     fun encode(cues: List<SubCue>) = JSONArray().also { array -> cues.forEach { cue ->
         array.put(JSONObject().put("i", cue.index).put("s", cue.startSec).put("e", cue.endSec)
-            .put("o", cue.original).put("t", cue.translated))
+            .put("o", cue.original).put("t", cue.translated)
+            .also { o ->
+                if (cue.speaker.isNotBlank()) o.put("sp", cue.speaker)
+                if (cue.voice.isNotBlank()) o.put("vo", cue.voice)
+                if (cue.tone.isNotBlank()) o.put("to", cue.tone)
+                if (cue.reaction.isNotBlank()) o.put("re", cue.reaction)
+            })
     } }
 
     fun decode(array: JSONArray): List<SubCue> = (0 until array.length()).map { i ->
         val cue = array.getJSONObject(i)
-        SubCue(cue.getInt("i"), cue.getDouble("s"), cue.getDouble("e"), cue.getString("o"), cue.optString("t"))
+        SubCue(cue.getInt("i"), cue.getDouble("s"), cue.getDouble("e"), cue.getString("o"), cue.optString("t"),
+            cue.optString("sp"), cue.optString("vo"), cue.optString("to"), cue.optString("re"))
     }
 
     fun read(file: File) = decode(JSONArray(readCheckpoint(file)))
