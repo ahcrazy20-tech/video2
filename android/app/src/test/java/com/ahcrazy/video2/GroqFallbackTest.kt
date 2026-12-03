@@ -388,7 +388,7 @@ class GroqFallbackTest {
         assertEquals(1_000, readSpeechWav(out).samples.first().toInt())
     }
 
-    @Test fun aSpeakerNeverEndsUpWithTwoVoicesWhenTheQuotaRunsOutMidway() = runBlocking<Unit> {
+    @Test(timeout = 60_000) fun aSpeakerNeverEndsUpWithTwoVoicesWhenTheQuotaRunsOutMidway() = runBlocking<Unit> {
         val dir = temp.newFolder("shared")
         val out = temp.newFile("shared.wav")
         var status = 200
@@ -416,7 +416,7 @@ class GroqFallbackTest {
         assertTrue(none.lines.isEmpty())
     }
 
-    @Test fun aNewRoundKeepsSpeakersOnTheBackupVoiceWhenMostOfTheirLinesAreAlreadyDoneThere() = runBlocking<Unit> {
+    @Test(timeout = 60_000) fun aNewRoundKeepsSpeakersOnTheBackupVoiceWhenMostOfTheirLinesAreAlreadyDoneThere() = runBlocking<Unit> {
         val dir = temp.newFolder("stay")
         val out = temp.newFile("stay.wav")
         val (first, api, lines) = session(DubResume(dir), mutableListOf(), speakers = sharedSpeakers()) { 429 }
@@ -434,7 +434,7 @@ class GroqFallbackTest {
         assertTrue(requests.isEmpty())
     }
 
-    @Test fun aNewRoundGoesBackToGeminiForASpeakerWhoseLinesAreMostlyNotDoneOnTheBackupVoice() = runBlocking<Unit> {
+    @Test(timeout = 60_000) fun aNewRoundGoesBackToGeminiForASpeakerWhoseLinesAreMostlyNotDoneOnTheBackupVoice() = runBlocking<Unit> {
         val dir = temp.newFolder("back")
         val out = temp.newFile("back.wav")
         val one = GeminiDirection(listOf(GeminiCharacter(1, GeminiRegister.MASCULINE, geminiPresets.first { it.register == GeminiRegister.MASCULINE })),
@@ -450,7 +450,7 @@ class GroqFallbackTest {
         assertEquals(1, requests.size)
     }
 
-    @Test fun waitingForGeminiRetriesTheSameLineWithoutSwitchingVoices() = runBlocking<Unit> {
+    @Test(timeout = 60_000) fun waitingForGeminiRetriesTheSameLineWithoutSwitchingVoices() = runBlocking<Unit> {
         var status = 429
         var clock = System.currentTimeMillis()
         val pool = GeminiKeyPool(listOf("only"), wallClock = { clock })
@@ -466,7 +466,7 @@ class GroqFallbackTest {
         assertTrue(fallback.lines.isEmpty())
     }
 
-    @Test fun waitingStopsWithTheLimitErrorAfterTheMaximumTotalWait() = runBlocking<Unit> {
+    @Test(timeout = 60_000) fun waitingStopsWithTheLimitErrorAfterTheMaximumTotalWait() = runBlocking<Unit> {
         val (session, api, lines) = session(DubResume(temp.newFolder("cap")), mutableListOf()) { 429 }
         val fallback = FakeFallback()
         var calls = 0
@@ -478,7 +478,7 @@ class GroqFallbackTest {
         assertFalse(fallback.active)
     }
 
-    @Test fun theChainKeepsASpeakerOnTheEngineThatSpokeBeforeAndRemembersTheName() = runBlocking<Unit> {
+    @Test(timeout = 60_000) fun theChainKeepsASpeakerOnTheEngineThatSpokeBeforeAndRemembersTheName() = runBlocking<Unit> {
         val out = temp.newFile("pref.wav")
         val groq = ScriptedVoice({ true }, 1_111)
         val edge = ScriptedVoice({ true }, 3_333)
