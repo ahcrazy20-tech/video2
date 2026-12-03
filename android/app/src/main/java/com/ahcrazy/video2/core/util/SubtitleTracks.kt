@@ -100,9 +100,47 @@ object SubtitleTracks {
         return cues
     }
 
-    /** SRT or WebVTT text (told apart by the header) → cues. */
-    fun parse(text: String): List<SubCue> =
-        if (text.trimStart('﻿', ' ', '\n', '\r').startsWith("WEBVTT")) parseVtt(text) else SrtCodec.parse(text)
+    private fun ttmlTime(raw: String): Double? {
+        val t = raw.trim()
+        Regex("^([0-9.]+)(ms|s|m|h)$").find(t)?.let {
+            val n = it.groupValues[1].toDoubleOrNull() ?: return null
+            return when (it.groupValues[2]) { "ms" -> n / 1000; "s" -> n; "m" -> n * 60; else -> n * 3600 }
+        }
+        val p = t.split(':')
+        if (p.size != 3) return null
+        val nums = p.map { it.toDoubleOrNull() ?: return null }
+        return nums[0] * 3600 + nums[1] * 60 + nums[2]
+    }
+
+    /** TTML / DFXP (clock or offset times, <br/> as a line break) to cues. Frame and tick times are not understood. */
+    fun parseTtml(text: String): List<SubCue> {
+        val cues = ArrayList<SubCue>()
+        Regex("<p\\b([^>]*)>(.*?)</p>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)).findAll(text).forEach { m ->
+            fun attr(name: String) = Regex("\\b$name\\s*=\\s*[\"']([^\"']*)[\"']").find(m.groupValues[1])?.groupValues?.get(1)
+            val start = attr("begin")?.let(::ttmlTime) ?: return@forEach
+            val end = attr("end")?.let(::ttmlTime) ?: attr("dur")?.let(::ttmlTime)?.let { start + it } ?: return@forEach
+            val body = clean(m.groupValues[2].replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n"))
+            if (body.isNotEmpty() && end > start) cues += SubCue(cues.size, start, end, original = body)
+        }
+        return cues
+    }
+
+    /** SRT, WebVTT or TTML text (told apart by the header) to cues. */
+    fun parse(text: String): List<SubCue> {
+        val head = text.trimStart('\uFEFF', ' ', '\n', '\r')
+        return when {
+            head.startsWith("WEBVTT") -> parseVtt(text)
+            head.startsWith("<") && Regex("<(?:[\\w-]+:)?tt[\\s>]", RegexOption.IGNORE_CASE).containsMatchIn(head.take(2000)) -> parseTtml(text)
+            else -> SrtCodec.parse(text)
+        }
+    }
+
+    /** A subtitle link the user pasted: a known file type, or else any http link taken as WebVTT. */
+    fun fromManual(url: String): SubtitleTrack? {
+        val u = url.trim()
+        if (!u.startsWith("http://") && !u.startsWith("https://")) return null
+        return fromReport(u, null, null) ?: SubtitleTrack(u, guessLang(u), "", "vtt")
+    }
 
     /** Joins the cues of several HLS pieces: sorted by start, exact repeats (a cue split across pieces) dropped. */
     fun mergePieces(pieces: List<List<SubCue>>): List<SubCue> =
