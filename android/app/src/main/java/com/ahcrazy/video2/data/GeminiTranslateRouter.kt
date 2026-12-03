@@ -76,6 +76,9 @@ class GeminiTranslateRouter internal constructor(
     private var lastUsed: Pair<Int, String>? = null
 
     val keyCount: Int get() = secrets.size
+
+    /** Distinct Google projects behind the keys: keys of one project share a quota, so they are one lane of real capacity. */
+    val projectCount: Int get() = secrets.indices.map { k -> peerKeys(k).min() }.distinct().size.coerceAtLeast(1)
     val hasKeys: Boolean get() = secrets.isNotEmpty() && models.isNotEmpty()
 
     private fun slotKey(k: Int): String = usageKey(pool.slots.getOrElse(k) { "gemini${k + 1}" })
