@@ -152,6 +152,9 @@ internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: D
                     Text(if (ar) "أعد محاولة المشاهد المتخطاة (${direction.skippedScenes})" else "Retry skipped scenes (${direction.skippedScenes})")
                 }
             }
+            if (direction.cast.size == 1 && direction.estimatedCount > 0) Text(if (ar) "تحذير: تحديد المتحدثين فشل (من الصوت ومن النص)، فالدبلجة بصوت واحد. جرّب تاني بعد شوية أو غيّر الصوت يدوي."
+                else "Warning: speaker detection failed (from audio and from text), so the dub uses a single voice. Try again later or change voices manually.",
+                style = MaterialTheme.typography.bodySmall, color = V2.Danger)
             if (direction.uncertainCount > 0) Text(if (ar) "${direction.uncertainCount} سطر تحديد متحدثه مش واضح. تقدر تراجعه."
                 else "${direction.uncertainCount} cues have uncertain speaker assignments. You can review them.",
                 style = MaterialTheme.typography.bodySmall, color = V2.Gold)
