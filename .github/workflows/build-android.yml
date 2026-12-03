@@ -48,9 +48,9 @@ jobs:
         run: |
           if [ -f gradlew ]; then
             chmod +x gradlew
-            ./gradlew :app:testDebugUnitTest --tests "*GroqFallbackTest" --stacktrace
+            ./gradlew :app:testDebugUnitTest --stacktrace
           else
-            gradle :app:testDebugUnitTest --tests "*GroqFallbackTest" --stacktrace
+            gradle :app:testDebugUnitTest --stacktrace
           fi
 
       - name: Build debug APK
