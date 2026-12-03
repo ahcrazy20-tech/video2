@@ -51,11 +51,15 @@ internal object PitchGender {
             val r0 = autocorrelation(half, start, frame, 0)
             if (r0 <= 0.0) continue
             val corr = DoubleArray(maxLag + 1) { if (it < minLag) 0.0 else autocorrelation(half, start, frame, it) / r0 }
-            var best = minLag
-            for (lag in minLag..maxLag) if (corr[lag] > corr[best]) best = lag
-            if (corr[best] < 0.5) continue
-            // A half-period peak that is nearly as strong means the true pitch is the higher one (octave error).
-            if (best / 2 >= minLag && corr[best / 2] >= corr[best] * 0.85) best /= 2
+            var top = minLag
+            for (lag in minLag..maxLag) if (corr[lag] > corr[top]) top = lag
+            if (corr[top] < 0.5) continue
+            // The first strong peak is the pitch period; later peaks at 2x, 3x... are the same period again (and a
+            // fractional period can make one of those slightly stronger), so a multiple must not win.
+            var best = top
+            for (lag in minLag + 1 until maxLag) {
+                if (corr[lag] >= corr[lag - 1] && corr[lag] >= corr[lag + 1] && corr[lag] >= corr[top] * 0.8) { best = lag; break }
+            }
             pitches += rate.toDouble() / best
         }
         if (pitches.size < MIN_VOICED_FRAMES) return null
