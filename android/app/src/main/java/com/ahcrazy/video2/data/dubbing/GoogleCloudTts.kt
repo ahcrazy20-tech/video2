@@ -127,14 +127,20 @@ internal class GoogleCloudSpeechFallback(private val config: GoogleTtsConfig, pr
 /** Tries each engine in order; the first that speaks the line wins. The names label the failures in the on-screen notes. */
 internal class OrderedSpeechFallback(private val engines: List<Pair<String, GeminiSpeechFallback>>) : GeminiSpeechFallback {
     override val active: Boolean get() = engines.any { it.second.active }
+    override var lastEngine: String? = null
+        private set
+    private var preferred: String? = null
     override suspend fun activate() { engines.firstOrNull()?.second?.activate() }
+    override fun prefer(engine: String?) { preferred = engine }
 
     override suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint {
         val failures = mutableListOf<String>()
-        for ((name, engine) in engines) {
+        // The engine that spoke this speaker's earlier lines goes first, so one speaker keeps one voice.
+        val order = engines.sortedBy { if (it.first == preferred) 0 else 1 }
+        for ((name, engine) in order) {
             try {
                 engine.activate()
-                return engine.synthesize(line, direction, output)
+                return engine.synthesize(line, direction, output).also { lastEngine = name }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { failures += "$name: ${describeEngineFailure(e)}" }
         }

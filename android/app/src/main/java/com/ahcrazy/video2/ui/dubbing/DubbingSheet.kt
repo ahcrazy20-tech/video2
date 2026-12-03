@@ -39,6 +39,8 @@ import com.ahcrazy.video2.core.dubbing.DubVoice
 import com.ahcrazy.video2.core.dubbing.DubVoices
 import com.ahcrazy.video2.core.dubbing.MAX_DUB_SECONDS
 import com.ahcrazy.video2.core.dubbing.GeminiOptions
+import com.ahcrazy.video2.core.dubbing.QuotaMode
+import com.ahcrazy.video2.data.dubbing.GeminiQuotaWait
 import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.data.dubbing.AndroidDubEngine
 import com.ahcrazy.video2.data.dubbing.DubRenderReport
@@ -99,6 +101,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -147,7 +150,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     var geminiPool by remember { mutableStateOf<GeminiKeyPool?>(null) }
     var lanePanel by remember { mutableStateOf<TtsProgress?>(null) }
     var keyInfos by remember { mutableStateOf<List<GeminiKeyInfo>>(emptyList()) }
-    fun refreshSaved() { savedSteps = DubResume.forVideo(ctx.cacheDir, video.id).analysisSteps() }
+    fun refreshSaved() { savedSteps = DubResume.forVideo(ctx, video.id).analysisSteps() }
     var geminiKeyError by remember { mutableStateOf<String?>(null) }
     var geminiMedia by remember { mutableStateOf<GeminiDubMedia?>(null) }
     var geminiInputError by remember { mutableStateOf<String?>(null) }
@@ -224,7 +227,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     }
     suspend fun geminiAnalysis(captions: DubSource, options: GeminiOptions, api: GeminiDubApi): GeminiDubSession {
         val media = geminiMedia ?: throw DubFailure(DubIssue.GEMINI_LOCAL)
-        val resume = DubResume.forVideo(ctx.cacheDir, video.id)
+        val resume = DubResume.forVideo(ctx, video.id)
         val restored = if (geminiSession == null && !forceReanalyze) restoreGeminiDub(resume, captions, media) else null
         forceReanalyze = false
         if (restored != null) { analysisRestored = true; geminiSession = restored }
@@ -255,7 +258,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                     waiting = event as? GeminiRoutingEvent.Waiting
                     (event as? GeminiRoutingEvent.Waiting)?.takeIf { geminiRendering }?.let { wait ->
                         // Remembered for the dubbing control screen's "waiting for quota" countdown.
-                        DubResume.forVideo(ctx.cacheDir, video.id).recordState(DubRunState.WAITING,
+                        DubResume.forVideo(ctx, video.id).recordState(DubRunState.WAITING,
                             retryAtMs = wait.untilMs.takeIf { it > 0 } ?: (System.currentTimeMillis() + wait.seconds * 1000L))
                         com.ahcrazy.video2.data.dubbing.DubReminder.schedule(ctx, video.id, video.title,
                             wait.untilMs.takeIf { it > 0 } ?: (System.currentTimeMillis() + wait.seconds * 1000L))
@@ -296,7 +299,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             park = { lane, until -> pool.parkLane(lane.key, lane.model.id, until) },
             parked = { lane -> !pool.isLaneAvailable(lane.key, lane.model.id) },
             projectOf = { projects.getOrNull(it) })
-        val resume = DubResume.forVideo(ctx.cacheDir, video.id)
+        val resume = DubResume.forVideo(ctx, video.id)
         try {
             // Lines that failed or never reached a lane (a split batch, a lane that died) are tried again on every key and
             // model that is still usable, in parallel, instead of being left to the one-by-one pass that follows.
@@ -318,9 +321,9 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         val media = geminiMedia ?: throw DubFailure(DubIssue.GEMINI_LOCAL)
         keyNote = null; usingGroq = false; groqWait = 0
         val api = geminiApiFor(options)
-        val resume = DubResume.forVideo(ctx.cacheDir, video.id)
+        val resume = DubResume.forVideo(ctx, video.id)
         val session = geminiAnalysis(captions, options, api)
-        session.startRender()
+        session.startRender(options)
         resumed = 0
         withContext(Dispatchers.IO) {
             session.recordPlan(options)
@@ -337,10 +340,12 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         val azureFallback = loadAzureSpeechFallbackConfig(app.settings)?.let { azure ->
             AzureSpeechFallback(AzureDubEngine(azure)) { withContext(Dispatchers.Main.immediate) { usingGroq = true } }
         }
-        // Azure first (official Egyptian Arabic male/female voices, 0.5M free characters a month), then Groq and Google.
+        // Backup order when Gemini's quota is spent: Azure (official Egyptian Arabic male/female voices, 0.5M free characters a
+        // month) first, then Groq, then Google Cloud TTS, then Edge (no key) and last the phone's own voice. A speaker keeps
+        // the engine that spoke their first line.
         val paid = listOfNotNull(azureFallback?.let { "Azure" to it }, groqFallback?.let { "Groq" to it }, googleFallback?.let { "Google" to it })
         val firstFallback: GeminiSpeechFallback? = when (paid.size) { 0 -> null; 1 -> paid.first().second; else -> OrderedSpeechFallback(paid) }
-        // Groq Orpheus and Google Cloud TTS first (if set up), then Edge neural voices (no key, unofficial) so a dub never stops for lack of a voice.
+        // The keyed engines above (if set up) come first, then Edge neural voices (no key, unofficial), so a dub never stops for lack of a voice.
         val fallback = ChainedSpeechFallback(firstFallback, EdgeSpeechFallback(EdgeTtsEngine(ctx.cacheDir)) {
             withContext(Dispatchers.Main.immediate) { usingGroq = true }
         })
@@ -349,7 +354,22 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             val tag = c.dialects(lang).let { tags -> if ("ar-EG" in tags) "ar-EG" else tags.firstOrNull() }
             tag?.let { c.forDialect(it).firstOrNull { v -> !v.needsDownload && !v.network } }
         }
-        return DubSelection.Gemini(session, api, options, fallback, deviceVoice, catalog?.preferredEngine)
+        // "Wait and retry Gemini" instead of switching voices: sleeps (with a countdown and a reminder alarm) and then the same line is asked again.
+        val quotaWait = if (options.quotaMode != QuotaMode.WAIT) null else GeminiQuotaWait { minutes ->
+            val soonest = geminiPool?.soonestRetryMs(GeminiTask.SPEECH)
+            val limit = minutes * 60_000L
+            val ms = if (soonest != null && soonest < limit) soonest + 1_000L else limit
+            val until = System.currentTimeMillis() + ms
+            withContext(Dispatchers.Main.immediate) {
+                waiting = GeminiRoutingEvent.Waiting(GeminiTask.SPEECH, GeminiDubModel.SPEAK, ((ms + 999) / 1000).toInt(), 0, geminiKeyCount.coerceAtLeast(1), until)
+            }
+            withContext(Dispatchers.IO) { resume.recordState(DubRunState.WAITING, retryAtMs = until) }
+            com.ahcrazy.video2.data.dubbing.DubReminder.schedule(ctx, video.id, video.title, until)
+            try { delay(ms) } finally { withContext(NonCancellable + Dispatchers.Main.immediate) { waiting = null } }
+            withContext(Dispatchers.IO) { resume.recordState(DubRunState.RUNNING) }
+            ms
+        }
+        return DubSelection.Gemini(session, api, options, fallback, deviceVoice, catalog?.preferredEngine, quotaWait)
     }
     DisposableEffect(activity) {
         val lifecycle = LifecycleEventObserver { _, event ->
@@ -446,7 +466,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         notice = null
         progress = DubProgress(0, captions.plan.lines.size)
         geminiRendering = gemini
-        val log = if (gemini) DubResume.forVideo(ctx.cacheDir, video.id) else null
+        val log = if (gemini) DubResume.forVideo(ctx, video.id) else null
         val keepKey = "dub:${video.id}"
         KeepAlive.acquire(ctx, keepKey, if (ar) "جارٍ توليد الدبلجة في الخلفية" else "Generating the dub in the background")
         renderJob = scope.launch {

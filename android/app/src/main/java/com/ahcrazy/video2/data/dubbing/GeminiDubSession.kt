@@ -13,6 +13,8 @@ import com.ahcrazy.video2.core.dubbing.GeminiDirection
 import com.ahcrazy.video2.core.dubbing.GeminiMatch
 import com.ahcrazy.video2.core.dubbing.GeminiOptions
 import com.ahcrazy.video2.core.dubbing.GeminiPerformance
+import com.ahcrazy.video2.core.dubbing.MAX_QUOTA_WAIT_TOTAL_MS
+import com.ahcrazy.video2.core.dubbing.QuotaMode
 import com.ahcrazy.video2.core.dubbing.GeminiRegister
 import com.ahcrazy.video2.core.dubbing.GeminiSpeakerTracker
 import com.ahcrazy.video2.core.dubbing.GeminiTake
@@ -128,6 +130,39 @@ internal interface GeminiSpeechFallback {
     val active: Boolean
     suspend fun activate()
     suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint
+    /** Name of the engine that spoke the latest line, so the dub can keep a speaker on one engine. Null when unknown. */
+    val lastEngine: String? get() = null
+    /** Asks for this engine to be tried first for the next lines (the one that spoke this speaker before). */
+    fun prefer(engine: String?) {}
+}
+
+/**
+ * The user chose "wait and retry Gemini" for when its quota runs out: [await] sleeps for about [minutes] (or until the
+ * next key is due, if that is sooner), shows the countdown, and returns how many milliseconds it really waited.
+ */
+internal fun interface GeminiQuotaWait {
+    suspend fun await(minutes: Int): Long
+}
+
+/**
+ * Thrown when switching to the backup voice moves speakers who already have lines in the render in progress, so that
+ * render has to start over. Every finished line is reused (Gemini lines of the other speakers stay as they are).
+ */
+internal class SpeakerReassigned : Exception("speakers moved to the backup voice")
+
+/** Marks a saved line as spoken by a backup voice: the same speaker and gender, but never mixed up with the Gemini take. */
+private const val BACKUP_VOICE_PREFIX = "backup:"
+internal fun GeminiTake.asBackupTake() = copy(voice = BACKUP_VOICE_PREFIX + voice.removePrefix(BACKUP_VOICE_PREFIX))
+
+private const val MAX_REASSIGN_RESTARTS = 3
+
+/** Runs a render and, when a quota switch moved speakers mid-way, runs it again (finished lines cost nothing). */
+internal suspend fun <T> retryOnReassign(block: suspend () -> T): T {
+    var restarts = 0
+    while (true) {
+        try { return block() }
+        catch (e: SpeakerReassigned) { if (++restarts > MAX_REASSIGN_RESTARTS) throw DubFailure(DubIssue.SYNTHESIS) }
+    }
 }
 
 internal class GeminiDubSession private constructor(private val source: DubSource, private val media: GeminiDubMedia,
@@ -140,6 +175,29 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
     @Volatile var resumedLines = 0
         private set
 
+    /** Speakers whose lines all use a backup voice this round, and the backup engine that speaks each of them. */
+    private val moved: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val engines = java.util.concurrent.ConcurrentHashMap<Int, String>()
+    /** Lines already spoken in the render in progress, to know when a switch would change a voice that was already used. */
+    private val rendered = mutableSetOf<Int>()
+    private var waitedMs = 0L
+
+    init {
+        resume?.loadSpeakerEngines()?.let { (savedMoved, savedEngines) -> moved += savedMoved; engines.putAll(savedEngines) }
+    }
+
+    private fun speakerOf(line: DubLine): Int = direction.matches[line.number]?.speaker ?: -1
+
+    private fun storedAny(take: GeminiTake): Boolean = cache[take] != null || resume?.has(take) == true
+
+    private fun saveEngines() { resume?.saveSpeakerEngines(moved.toSet(), engines.toMap()) }
+
+    /** The take under which this line is saved: the Gemini take, or the backup take once its speaker has been moved. */
+    private fun takeFor(line: DubLine, options: GeminiOptions, backupAllowed: Boolean = true): GeminiTake? {
+        val base = direction.take(line, options) ?: return null
+        return if (backupAllowed && speakerOf(line) in moved) base.asBackupTake() else base
+    }
+
     val signature: String get() = DubResume.signature(source.file.absolutePath, source.length, source.modified, media.signature)
 
     fun withDirection(direction: GeminiDirection) = GeminiDubSession(source, media, direction, cache, resume)
@@ -148,8 +206,42 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
     /** Saves which lines this render covers so the dubbing control screen can show progress between runs. */
     fun recordPlan(options: GeminiOptions) { resume?.recordPlan(source.plan, direction, options) }
 
-    /** Call at the start of a render so the counter only reflects that run. */
-    fun startRender() { resumedLines = 0 }
+    /**
+     * Call at the start of a render so the counter only reflects that run. With [options] it also starts a new round: speakers
+     * go back to Gemini, except those whose lines were mostly spoken by the backup voice already (redoing those on Gemini
+     * would spend quota to change voices that are finished). Without [options] the speakers stay as they were.
+     */
+    fun startRender(options: GeminiOptions? = null) {
+        resumedLines = 0
+        waitedMs = 0L
+        synchronized(rendered) { rendered.clear() }
+        if (options == null) return
+        val lines = runCatching { plan(options, preview = false).lines }.getOrNull() ?: return
+        val keep = lines.groupBy { speakerOf(it) }.filter { (speaker, own) ->
+            val takes = own.mapNotNull { direction.take(it, options) }
+            val backup = takes.count { storedAny(it.asBackupTake()) }
+            val gemini = takes.count { storedAny(it) }
+            speaker in moved && backup > 0 && gemini < takes.size && backup * 2 >= takes.size
+        }.keys
+        if (moved.retainAll(keep)) saveEngines()
+    }
+
+    /**
+     * Gemini's quota is spent: every speaker who still has lines to speak moves to the backup voice, from their first line
+     * (same gender, one engine each), so no speaker is split between two voices. Throws [SpeakerReassigned] when a moved
+     * speaker already has lines in the render in progress; that render then starts over and reuses the finished lines.
+     */
+    private fun moveSpeakersToBackup(options: GeminiOptions, current: DubLine) {
+        val lines = plan(options, preview = false).lines
+        val pending = lines.filter { l -> direction.take(l, options)?.let { !storedAny(it) } == true }.map { speakerOf(it) }.toSet() + speakerOf(current)
+        val added = pending - moved
+        if (added.isEmpty()) return
+        moved += added
+        saveEngines()
+        val numbers = lines.filter { speakerOf(it) in added }.map { it.number }.toSet()
+        val clash = synchronized(rendered) { rendered.any { it in numbers }.also { if (it) rendered.clear() } }
+        if (clash) throw SpeakerReassigned()
+    }
 
     fun checkSource(other: DubSource) {
         if (other != source || !source.stillExists()) throw DubFailure(DubIssue.SOURCE_CHANGED)
@@ -175,6 +267,7 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         val store = resume ?: return null
         val seen = mutableSetOf<GeminiTake>()
         val jobs = plan(options, preview = false).lines.mapNotNull { line ->
+            if (speakerOf(line) in moved) return@mapNotNull null
             val take = direction.take(line, options) ?: return@mapNotNull null
             if (!seen.add(take) || cache[take] != null || store.takeOrNull(take) != null) null else TtsJob(line.number, take)
         }
@@ -200,13 +293,13 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
 
     /** Whether this line's speech is already saved (from any engine) in the checkpoint. */
     fun hasStoredSpeech(options: GeminiOptions, line: DubLine): Boolean {
-        val take = direction.take(line, options) ?: return false
-        return resume?.takeOrNull(take) != null
+        val take = takeFor(line, options) ?: return false
+        return resume?.has(take) == true
     }
 
     /** Writes the saved speech of a line to [output], or null when it isn't finished yet. Reads only the on-disk checkpoint. */
     fun storedSpeech(options: GeminiOptions, line: DubLine, output: File): SpeechPcmHint? {
-        val take = direction.take(line, options) ?: return null
+        val take = takeFor(line, options) ?: return null
         output.writeBytes(resume?.takeOrNull(take) ?: return null)
         return SpeechPcmHint.GEMINI_PCM16
     }
@@ -214,9 +307,12 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
     /**
      * Speaks a line with the backup voices (Groq, then Edge) and saves the result like a Gemini line, so a restart or a
      * retry reuses it. A line no backup voice can speak is skipped ([SkipDubLine]) instead of stopping the whole dub.
+     * The speaker keeps the engine that spoke their earlier lines, so one speaker is one voice.
      */
     private suspend fun speakWithFallback(fallback: GeminiSpeechFallback, line: DubLine, take: GeminiTake, output: File): SpeechPcmHint {
         val ctx = currentCoroutineContext()
+        val speaker = speakerOf(line)
+        fallback.prefer(engines[speaker])
         val wav = try {
             val hint = fallback.synthesize(line, direction, output)
             ctx.ensureActive()
@@ -225,28 +321,60 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { throw SkipDubLine(line.number, if (e is EngineChainFailure) e.message.orEmpty() else describeEngineFailure(e)) }
         output.writeBytes(wav)
+        fallback.lastEngine?.let { if (engines.putIfAbsent(speaker, it) == null) saveEngines() }
         synchronized(storeLock) { resume?.save(take, wav); cache.put(take, wav) }
         return SpeechPcmHint.GEMINI_PCM16
     }
 
+    /** One Gemini request that waits (as the user chose) when the quota is spent, instead of handing over to the backup voice. */
+    private suspend fun waitForGemini(api: GeminiDubApi, take: GeminiTake, line: DubLine, first: GeminiHttpFailure,
+                                      options: GeminiOptions, wait: GeminiQuotaWait): ByteArray {
+        var failure = first
+        while (true) {
+            if (waitedMs >= MAX_QUOTA_WAIT_TOTAL_MS) throw failure
+            waitedMs += wait.await(options.quotaWaitMinutes).coerceAtLeast(1L)
+            try { return api.synthesize(take, line.number) { checkSource(source) } }
+            catch (e: GeminiHttpFailure) {
+                if (e.issue != DubIssue.GEMINI_LIMIT && !e.isTransient()) throw e
+                failure = e
+            }
+        }
+    }
+
     suspend fun synthesize(api: GeminiDubApi, options: GeminiOptions, line: DubLine, output: File,
-                           fallback: GeminiSpeechFallback? = null): SpeechPcmHint {
+                           fallback: GeminiSpeechFallback? = null, quotaWait: GeminiQuotaWait? = null): SpeechPcmHint {
+        val hint = speak(api, options, line, output, fallback, quotaWait)
+        synchronized(rendered) { rendered += line.number }
+        return hint
+    }
+
+    private suspend fun speak(api: GeminiDubApi, options: GeminiOptions, line: DubLine, output: File,
+                              fallback: GeminiSpeechFallback?, quotaWait: GeminiQuotaWait?): SpeechPcmHint {
         val ctx = currentCoroutineContext()
         ctx.ensureActive()
-        val take = direction.take(line, options) ?: throw DubFailure(DubIssue.SYNTHESIS, line.number)
+        val base = direction.take(line, options) ?: throw DubFailure(DubIssue.SYNTHESIS, line.number)
+        // A moved speaker's lines are saved apart from the Gemini ones, so the two voices are never mixed up.
+        val onBackup = fallback != null && speakerOf(line) in moved
+        var take = if (onBackup) base.asBackupTake() else base
         // Finished lines (this session, or a saved checkpoint from before a restart) never cost a request again.
         var wav = cache[take]
         var restored = false
         if (wav == null) wav = resume?.takeOrNull(take)?.also { restored = true }
         if (wav == null) {
-            if (fallback?.active == true) return speakWithFallback(fallback, line, take, output)
+            if (onBackup) return speakWithFallback(fallback!!, line, take, output)
             wav = try { api.synthesize(take, line.number) { checkSource(source) } }
             catch (e: GeminiHttpFailure) {
                 // The router only lets a limit through after waiting out per-minute limits and trying every key.
-                // A server that stays overloaded after retries on every key also hands over to Groq instead of failing the dub.
-                if ((e.issue != DubIssue.GEMINI_LIMIT && !e.isTransient()) || fallback == null) throw e
-                fallback.activate()
-                return speakWithFallback(fallback, line, take, output)
+                val busy = e.issue == DubIssue.GEMINI_LIMIT || e.isTransient()
+                if (busy && options.quotaMode == QuotaMode.WAIT && quotaWait != null) waitForGemini(api, take, line, e, options, quotaWait)
+                else {
+                    // A server that stays overloaded after retries on every key also hands over to the backup voice instead of failing the dub.
+                    if (!busy || fallback == null) throw e
+                    fallback.activate()
+                    moveSpeakersToBackup(options, line)
+                    take = base.asBackupTake()
+                    return speakWithFallback(fallback, line, take, output)
+                }
             }
         }
         ctx.ensureActive()

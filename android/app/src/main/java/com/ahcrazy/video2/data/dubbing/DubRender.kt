@@ -201,7 +201,9 @@ internal sealed interface DubSelection {
     class Gemini(val session: GeminiDubSession, val api: GeminiDubApi, val options: GeminiOptions,
                  val fallback: GeminiSpeechFallback? = null,
                  /** The phone's own offline voice: the last engine tried for a line when Groq and Edge both fail. */
-                 val deviceVoice: DubVoice? = null, val deviceEngine: String? = null) : DubSelection
+                 val deviceVoice: DubVoice? = null, val deviceEngine: String? = null,
+                 /** Set when the user chose to wait and retry Gemini (instead of switching voices) when its quota runs out. */
+                 val quotaWait: GeminiQuotaWait? = null) : DubSelection
 }
 
 private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection: DubSelection, output: File,
@@ -225,7 +227,7 @@ private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection:
             val chain = selection.fallback as? ChainedSpeechFallback
             val voice = selection.deviceVoice
             suspend fun gemini() = render { line, scratch ->
-                selection.session.synthesize(selection.api, selection.options, line, scratch, selection.fallback)
+                selection.session.synthesize(selection.api, selection.options, line, scratch, selection.fallback, selection.quotaWait)
             }
             if (chain == null || voice == null) gemini() else {
                 var started = false
@@ -242,7 +244,10 @@ private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection:
     }
 }
 
-internal suspend fun auditionDub(context: Context, source: DubSource, selection: DubSelection, output: File) {
+internal suspend fun auditionDub(context: Context, source: DubSource, selection: DubSelection, output: File) =
+    retryOnReassign { auditionDubOnce(context, source, selection, output) }
+
+private suspend fun auditionDubOnce(context: Context, source: DubSource, selection: DubSelection, output: File) {
     withContext<Unit>(Dispatchers.IO) {
         if (!source.stillExists()) throw DubFailure(DubIssue.SOURCE_CHANGED)
         val plan = if (selection is DubSelection.Gemini) {
@@ -255,7 +260,11 @@ internal suspend fun auditionDub(context: Context, source: DubSource, selection:
 }
 
 internal suspend fun saveDub(context: Context, library: LibraryStore, video: SavedVideo, source: DubSource, selection: DubSelection,
-                             onUnfittable: suspend (Int) -> Boolean, progress: suspend (Int, Int) -> Unit): DubRenderReport {
+                             onUnfittable: suspend (Int) -> Boolean, progress: suspend (Int, Int) -> Unit): DubRenderReport =
+    retryOnReassign { saveDubOnce(context, library, video, source, selection, onUnfittable, progress) }
+
+private suspend fun saveDubOnce(context: Context, library: LibraryStore, video: SavedVideo, source: DubSource, selection: DubSelection,
+                                onUnfittable: suspend (Int) -> Boolean, progress: suspend (Int, Int) -> Unit): DubRenderReport {
     val duration = source.plan.frames.toDouble() / DUB_SAMPLE_RATE
     fun info(voice: DubVoice) = DubbedInfo(voice.provider.id, voice.id, voice.tag, System.currentTimeMillis(), duration)
     val metadata = when (selection) {
