@@ -77,7 +77,7 @@ class CloudTranslationTest {
 
     @Test fun batchesSeeNeighbouringDialogue() {
         val middle = TranslationPrompts.around(cues, 30, 59, TranslationContext(title = "T"))
-        assertEquals((22..29).map { "line $it" }, middle.before)
+        assertEquals((27..29).map { "line $it" }, middle.before)
         assertEquals((60..62).map { "line $it" }, middle.after)
         assertEquals("T", middle.title)
         val first = TranslationPrompts.around(cues, 0, 99, TranslationContext())

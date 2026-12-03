@@ -36,3 +36,36 @@ object TranscriptGaps {
         return (existing + kept).sortedBy { it.startSec }.mapIndexed { i, c -> c.copy(index = i) }
     }
 }
+
+/**
+ * Part boundaries of a long recording: the audio is cut every ~15 minutes, so a sentence spoken across a cut is heard
+ * half in each part and often lost or misspelled. Each boundary is transcribed again from a window that overlaps both
+ * parts, and the lines near the cut are replaced by the window's lines when that does not lose text.
+ */
+object ChunkSeams {
+    /** Half the width of the re-listened window around a cut. */
+    const val WINDOW_SEC = 20.0
+    /** Lines touching this much of the cut (each side) are the ones replaced. */
+    const val REPLACE_SEC = 6.0
+
+    /** The cut times (seconds from the start) of every part after the first. */
+    fun boundaries(partOffsets: List<Double>): List<Double> = partOffsets.drop(1).filter { it > 0 }
+
+    /**
+     * Swaps the lines of [existing] that touch [boundary]±[REPLACE_SEC] for the lines of [window] (absolute seconds) that
+     * touch it, but only when the window gives at least 80% as much text; otherwise [existing] is returned unchanged.
+     */
+    fun apply(existing: List<SubCue>, window: List<SubCue>, boundary: Double): List<SubCue> {
+        val lo = boundary - REPLACE_SEC
+        val hi = boundary + REPLACE_SEC
+        fun touches(c: SubCue) = c.endSec > lo && c.startSec < hi
+        val old = existing.filter(::touches)
+        val fresh = window.filter { it.original.isNotBlank() && touches(it) }
+        if (fresh.isEmpty()) return existing
+        val oldLen = old.sumOf { it.original.length }
+        if (fresh.sumOf { it.original.length } < oldLen * 0.8) return existing
+        val remaining = existing.filterNot(::touches)
+        // A fresh line may reach past the region into a neighbour the cut did not touch: that neighbour wins, as in a gap merge.
+        return TranscriptGaps.merge(remaining, fresh)
+    }
+}
