@@ -13,7 +13,13 @@ enum class SubLang(val code: String, val nameAr: String, val englishName: String
     companion object { fun of(code: String?) = entries.firstOrNull { it.code == code } ?: AUTO }
 }
 
-data class SubCue(val index: Int, val startSec: Double, val endSec: Double, var original: String = "", var translated: String = "")
+/**
+ * [speaker], [voice] ("male"/"female"), [tone] and [reaction] are optional dubbing notes that travel with the line when the
+ * transcription step also heard them ("p0:Speaker_1" is a label that is only unique across the whole video, "t:" marks notes
+ * guessed from the text alone). Blank means unknown.
+ */
+data class SubCue(val index: Int, val startSec: Double, val endSec: Double, var original: String = "", var translated: String = "",
+                  val speaker: String = "", val voice: String = "", val tone: String = "", val reaction: String = "")
 
 enum class STTProvider(val id: String, val titleAr: String, val titleEn: String) {
     AUTO("auto", "تلقائي (الأفضل المتاح)", "Auto (best available)"),

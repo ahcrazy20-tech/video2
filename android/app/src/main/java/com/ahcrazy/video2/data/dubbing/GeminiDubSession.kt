@@ -16,6 +16,7 @@ import com.ahcrazy.video2.core.dubbing.GeminiSpeakerTracker
 import com.ahcrazy.video2.core.dubbing.GeminiTake
 import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
 import com.ahcrazy.video2.core.dubbing.directGeminiCast
+import com.ahcrazy.video2.core.dubbing.storedDirection
 import com.ahcrazy.video2.core.dubbing.geminiScenes
 import com.ahcrazy.video2.core.dubbing.geminiSpeakerParts
 import com.ahcrazy.video2.core.dubbing.canonicalWav
@@ -273,6 +274,11 @@ internal suspend fun analyzeGeminiDub(cacheDir: File, source: DubSource, media: 
             media.check()
         }
         checkSource()
+        // Notes saved with the subtitles (speaker, male/female, tone) replace listening to the audio again: nothing is uploaded.
+        storedDirection(source.plan, StoredAnalysisFile.read(StoredAnalysisFile.forSubtitle(source.file)))?.let { direction ->
+            return@withContext GeminiDubSession(source, media, direction, resume)
+                .also { it.checkSource(source); resume?.saveDirection(it.signature, it.direction) }
+        }
         val ctx = currentCoroutineContext()
         val pcm = File.createTempFile("kadr-gemini-", ".pcm", cacheDir)
         try {

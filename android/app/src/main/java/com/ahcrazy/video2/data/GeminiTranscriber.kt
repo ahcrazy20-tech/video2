@@ -52,12 +52,21 @@ internal object GeminiTranscriber {
             [clears throat], [applause], [music], [singing]. For sung lyrics write the words and begin the line with ♪.
             Mark intense delivery with the exact sound a person makes (for example "Ahh!"), not with a description.
             If a speaker changes inside one line, start the new line with "- ". Keep original spelling, dialect and names.
+            For every line also fill the dubbing notes, from how the voice sounds and the conversation (never guess a person's
+            identity or age): "speaker" is a label such as Speaker_1, Speaker_2 that stays the same for the same voice for the
+            whole clip, and a line that mixes two voices takes the one that speaks first; "voice" is male or female (the sound
+            of the voice, unknown if unsure); "tone" is the delivery of the line; "reaction" is a human vocal reaction clearly
+            heard from that speaker in that line (laugh, chuckle, sigh, gasp, cough, sob, yawn) or none.
             Return only JSON.
         """.trimIndent()
     }
 
     private val schema = JSONObject("""{"type":"ARRAY","items":{"type":"OBJECT","properties":{
-        "start":{"type":"STRING"},"end":{"type":"STRING"},"text":{"type":"STRING"}},
+        "start":{"type":"STRING"},"end":{"type":"STRING"},"text":{"type":"STRING"},
+        "speaker":{"type":"STRING"},
+        "voice":{"type":"STRING","enum":["male","female","unknown"]},
+        "tone":{"type":"STRING","enum":["natural","questioning","warm","happy","excited","surprised","sad","angry","afraid","whispered","urgent","sarcastic"]},
+        "reaction":{"type":"STRING","enum":["none","laugh","chuckle","sigh","gasp","cough","sob","yawn"]}},
         "required":["start","end","text"]}}""")
 
     /**
@@ -198,6 +207,10 @@ internal object GeminiTranscriber {
         }
     }
 
+    private class Row(val start: Double, val end: Double?, val text: String, val json: JSONObject)
+    private val TONES = setOf("questioning", "warm", "happy", "excited", "surprised", "sad", "angry", "afraid", "whispered", "urgent", "sarcastic")
+    private val REACTIONS = setOf("laugh", "chuckle", "sigh", "gasp", "cough", "sob", "yawn")
+
     /** "01:23", "1:02:03", "83.5" or 83 → seconds. */
     fun parseTime(v: Any?): Double? = when (v) {
         is Number -> v.toDouble()
@@ -218,16 +231,20 @@ internal object GeminiTranscriber {
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             val text = o.optString("text").trim()
             val s = parseTime(o.opt("start"))
-            if (text.isEmpty() || s == null) null else Triple(s, parseTime(o.opt("end")), text)
-        }.sortedBy { it.first }
+            if (text.isEmpty() || s == null) null else Row(s, parseTime(o.opt("end")), text, o)
+        }.sortedBy { it.start }
         val limit = if (durationSec > 0) durationSec else Double.MAX_VALUE
-        return rows.mapIndexedNotNull { i, (s, e, text) ->
-            val start = s.coerceIn(0.0, limit)
-            val next = rows.getOrNull(i + 1)?.first
-            var end = (e ?: (start + 2.0)).coerceAtMost(limit)
-            if (end <= start) end = (start + maxOf(1.0, text.length * 0.06)).coerceAtMost(next ?: limit)
+        return rows.mapIndexedNotNull { i, row ->
+            val start = row.start.coerceIn(0.0, limit)
+            val next = rows.getOrNull(i + 1)?.start
+            var end = (row.end ?: (start + 2.0)).coerceAtMost(limit)
+            if (end <= start) end = (start + maxOf(1.0, row.text.length * 0.06)).coerceAtMost(next ?: limit)
             if (next != null && end > next && next > start) end = next
-            if (end <= start) null else SubCue(i, start, end, original = text)
+            if (end <= start) null else SubCue(i, start, end, original = row.text,
+                speaker = row.json.optString("speaker").trim().take(32),
+                voice = row.json.optString("voice").trim().lowercase().takeIf { it == "male" || it == "female" }.orEmpty(),
+                tone = row.json.optString("tone").trim().lowercase().takeIf { it in TONES }.orEmpty(),
+                reaction = row.json.optString("reaction").trim().lowercase().takeIf { it in REACTIONS }.orEmpty())
         }
     }
 }

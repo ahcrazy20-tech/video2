@@ -88,12 +88,12 @@ object SrtCodec {
         val out = mutableListOf<SubCue>()
         for (c in cues) {
             val parts = pieces(c.original, maxChars)
-            if (parts.size == 1 || c.endSec <= c.startSec) { out += SubCue(out.size, c.startSec, c.endSec, c.original, c.translated); continue }
+            if (parts.size == 1 || c.endSec <= c.startSec) { out += c.copy(index = out.size); continue }
             val total = parts.sumOf { it.length }.toDouble()
             var t = c.startSec
             parts.forEachIndexed { i, part ->
                 val end = if (i == parts.lastIndex) c.endSec else t + (c.endSec - c.startSec) * part.length / total
-                out += SubCue(out.size, t, end, part)
+                out += c.copy(index = out.size, startSec = t, endSec = end, original = part, translated = "")
                 t = end
             }
         }
