@@ -1,0 +1,78 @@
+package com.ahcrazy.video2
+
+import com.ahcrazy.video2.core.util.SubtitleTrack
+import com.ahcrazy.video2.core.util.SubtitleTracks
+import com.ahcrazy.video2.data.SubtitleFetcher
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class SubtitleTracksTest {
+    @Test fun readsWebVttWithHeaderNotesIdsSettingsAndTags() {
+        val vtt = """
+            WEBVTT - title
+
+            NOTE a comment
+
+            1
+            00:00:01.000 --> 00:00:03.500 align:start position:0%
+            <v Ann>Hello &amp; <i>welcome</i>
+
+            01:02.000 --> 01:04.250
+            Second
+            line
+        """.trimIndent()
+        val cues = SubtitleTracks.parse(vtt)
+        assertEquals(2, cues.size)
+        assertEquals(1.0, cues[0].startSec, 0.001); assertEquals(3.5, cues[0].endSec, 0.001)
+        assertEquals("Hello & welcome", cues[0].original)
+        assertEquals(62.0, cues[1].startSec, 0.001); assertEquals("Second\nline", cues[1].original)
+    }
+
+    @Test fun srtTextStillGoesThroughTheSrtReader() {
+        assertEquals("Hi", SubtitleTracks.parse("1\n00:00:01,000 --> 00:00:02,000\nHi\n").single().original)
+    }
+
+    @Test fun languageFromReportOrFromTheFileName() {
+        assertEquals("en", SubtitleTracks.normalizeLang("en-US"))
+        assertEquals("pt", SubtitleTracks.normalizeLang("pt_BR"))
+        assertEquals("", SubtitleTracks.normalizeLang("English subtitles"))
+        assertEquals("ar", SubtitleTracks.guessLang("https://x.com/subs/movie.ar.vtt"))
+        assertEquals("fr", SubtitleTracks.guessLang("https://x.com/captions_fr.srt?token=1"))
+        assertEquals("es", SubtitleTracks.guessLang("https://x.com/c.vtt?lang=es"))
+        assertEquals("", SubtitleTracks.guessLang("https://x.com/a1b2.vtt"))
+        assertEquals("ar", SubtitleTracks.fromReport("https://x.com/t.vtt", "ar-EG", "Arabic")!!.lang)
+        assertNull(SubtitleTracks.fromReport("https://x.com/video.mp4", "en", null))
+    }
+
+    @Test fun hlsMasterAndPlaylistUrlsAreMadeAbsolute() {
+        val master = "#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"English\",LANGUAGE=\"en\",URI=\"subs/en.m3u8\"\n" +
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"a.m3u8\"\n"
+        val tracks = SubtitleTracks.hlsMasterSubtitles(master, "https://cdn.test/v/master.m3u8")
+        assertEquals(listOf(SubtitleTrack("https://cdn.test/v/subs/en.m3u8", "en", "English", "hls")), tracks)
+        assertEquals(listOf("https://cdn.test/v/subs/s0.vtt", "https://cdn.test/v/subs/s1.vtt"),
+            SubtitleTracks.hlsSegmentUrls("#EXTM3U\n#EXTINF:6,\ns0.vtt\n#EXTINF:6,\ns1.vtt\n#EXT-X-ENDLIST", "https://cdn.test/v/subs/en.m3u8"))
+    }
+
+    @Test fun piecesAreJoinedWithoutRepeatedCues() {
+        val a = SubtitleTracks.parseVtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nOne\n\n00:00:05.000 --> 00:00:06.000\nTwo")
+        val b = SubtitleTracks.parseVtt("WEBVTT\n\n00:00:05.000 --> 00:00:06.000\nTwo\n\n00:00:09.000 --> 00:00:10.000\nThree")
+        assertEquals(listOf("One", "Two", "Three"), SubtitleTracks.mergePieces(listOf(a, b)).map { it.original })
+    }
+
+    @Test fun defaultsPreferArabicAndEnglishAndKeysNeverClash() {
+        val tracks = listOf(SubtitleTrack("u1", "fr", "", "vtt"), SubtitleTrack("u2", "en", "", "vtt"),
+            SubtitleTrack("u3", "ar", "", "vtt"), SubtitleTrack("u4", "en", "", "vtt"))
+        assertEquals(setOf("u2", "u3"), SubtitleTracks.defaultSelection(tracks))
+        assertEquals(setOf("u1"), SubtitleTracks.defaultSelection(tracks.take(1)))
+        assertEquals(listOf("fr", "en", "ar", "en-2"), SubtitleTracks.keysFor(tracks))
+    }
+
+    @Test fun arabicTrackBecomesTheTranslationAndAnotherLanguageTheOriginal() {
+        val bound = SubtitleFetcher.bind(emptyMap(), mapOf("en" to "/e.srt", "ar" to "/a.srt"))
+        assertEquals("/a.srt", bound["target"]); assertEquals("/e.srt", bound["orig"])
+        assertEquals("ar", SubtitleFetcher.bindTarget(null, mapOf("ar" to "/a.srt")))
+        assertEquals(mapOf("target" to "/a.srt", "orig" to "/a.srt"), SubtitleFetcher.bind(emptyMap(), mapOf("ar" to "/a.srt")))
+        assertEquals(mapOf("orig" to "/e.srt"), SubtitleFetcher.bind(emptyMap(), mapOf("en" to "/e.srt")))
+    }
+}

@@ -60,6 +60,7 @@ internal fun SmartDownloadDialog(
     ar: Boolean, request: SmartDownloadRequest, preferredHeight: Int,
     onClose: () -> Unit, onQueued: () -> Unit, onManual: (() -> Unit)? = null,
     onDirectChecked: (DetectedMedia) -> Unit = {},
+    pageUrl: String? = null,
 ) {
     val app = (LocalContext.current as Activity).app()
     val queued by rememberUpdatedState(onQueued)
@@ -195,6 +196,7 @@ internal fun SmartDownloadDialog(
                     action == null -> {
                         if (request.peerTube != null) Text(if (ar) "النسخ المنشورة للتنزيل من موقع الفيديو نفسه." else "Uses downloads published by the site hosting the video.",
                             color = V2.TextDim, style = MaterialTheme.typography.bodySmall)
+                        pageUrl?.let { SubtitlePicker(ar, it) }
                         DownloadIntentCards(ar, preferredHeight,
                             onAutomatic = { start(DownloadAction.Automatic) }, onQualities = { start(DownloadAction.ListQualities) })
                     }

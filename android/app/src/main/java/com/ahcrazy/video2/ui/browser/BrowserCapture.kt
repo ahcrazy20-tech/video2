@@ -34,6 +34,8 @@ import com.ahcrazy.video2.core.media.safeHeader
 import com.ahcrazy.video2.core.media.YouTubeVideo
 import com.ahcrazy.video2.core.media.isMediaFragment
 import com.ahcrazy.video2.core.media.isPlayerTrackDelivery
+import com.ahcrazy.video2.core.util.SubtitleTracks
+import com.ahcrazy.video2.data.SubtitleCatalog
 import com.ahcrazy.video2.core.media.isVideoAd
 import com.ahcrazy.video2.core.media.origin
 import com.ahcrazy.video2.core.model.DRMKind
@@ -411,6 +413,11 @@ internal class BrowserTab(val id: String = UUID.randomUUID().toString(), restore
                 val adSource = rules.isAdSource(target)
                 if (request.method != "GET") return null
                 val epoch = pageEpoch
+                // A WebVTT/SRT file requested by the page is a subtitle track: remember it, never treat it as media.
+                SubtitleTracks.fromReport(target.toString(), null, null)?.takeIf { it.format != "hls" }?.let { sub ->
+                    main.post { if (view === webView && epoch == pageEpoch) SubtitleCatalog.add(url, sub) }
+                    return null
+                }
                 val track = target.isPlayerTrackDelivery()
                 if (target.isMediaFragment()) {
                     if (track && !adSource && lastTrackSignalEpoch != epoch) {
@@ -491,6 +498,13 @@ internal class BrowserTab(val id: String = UUID.randomUUID().toString(), restore
                 else -> return
             }
             notePlayback(hint)
+            return
+        }
+        if (body.optString("type") == "subtitle") {
+            val item = body.optJSONObject("item") ?: return
+            val link = httpMediaUrl(item.optString("url")) ?: return
+            SubtitleTracks.fromReport(link.toString(), item.optString("lang"), item.optString("label"))
+                ?.let { SubtitleCatalog.add(current.toString(), it) }
             return
         }
         if (body.optString("type") == "drm") {

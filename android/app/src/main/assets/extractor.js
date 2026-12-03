@@ -4,7 +4,7 @@
   'use strict';
   if (!/^https?:$/.test(location.protocol)) return;
   if (window.__v2Scan) { window.__v2Scan(); return; }
-  var items = new Map(), hints = new Map(), roots = new Set(), outbox = [];
+  var items = new Map(), hints = new Map(), subs = new Map(), roots = new Set(), outbox = [];
   var route = '', routeStart = 0, queued = false, activeReads = 0, lastManual = -Infinity;
   var jsonLimit = 256 * 1024, playerLimit = 768 * 1024;
   var ext = /\.(m3u8|mpd|mp4|m4v|mov|webm|mkv|avi|3gp|3gpp|m4a|mp3|aac|wav|ogg|opus|flac)$/i;
@@ -17,7 +17,7 @@
     if (page !== route) {
       if (route) routeStart = performance.now();
       route = page;
-      items.clear(); hints.clear(); outbox.length = 0;
+      items.clear(); hints.clear(); subs.clear(); outbox.length = 0;
     }
     return page;
   }
@@ -71,11 +71,26 @@
     send(doc, body);
   }
 
+  // Subtitle tracks (WebVTT/SRT files, <track> elements, HLS subtitle renditions): reported next to the media, never as media.
+  function emitSub(raw, lang, label, doc) {
+    syncRoute();
+    doc = doc || document;
+    var u = asUrl(raw, doc);
+    if (!u) return;
+    var old = subs.get(u.href);
+    if (!old && subs.size >= 80) return;
+    var item = { url: u.href, lang: String(lang || (old && old.item.lang) || '').slice(0, 20), label: String(label || (old && old.item.label) || '').slice(0, 60) };
+    if (old && old.item.lang === item.lang && old.item.label === item.label) return;
+    subs.set(u.href, { doc: doc, item: item });
+    send(doc, { type: 'subtitle', item: item });
+  }
+
   function emit(raw, method, type, info, doc, force) {
     syncRoute();
     doc = doc || document;
     var u = asUrl(raw, doc);
     if (!u) return;
+    if (/\.(?:vtt|srt)$/i.test(u.pathname)) { emitSub(u.href, '', '', doc); return; }
     info = info || {};
     if (isFragment(u) || (isTrackDelivery(u) && !info.completeTrack)) {
       if (!info.ad && (isTrackDelivery(u) || /\.(?:m4s|cmfa|cmfv)$/i.test(u.pathname))) hint('segmented', doc);
@@ -199,6 +214,10 @@
       var k = t.match(/^#EXT-X-(?:SESSION-)?KEY:.*$/gm) || [];
       var drm = k.some(function (line) { return /SAMPLE-AES|skd:|KEYFORMAT="(?!identity")/i.test(line); }) ? 'ENCRYPTED_HLS' : '';
       emit(url, method, 'application/vnd.apple.mpegurl', { drm: drm }, document, true);
+      (t.match(/^#EXT-X-MEDIA:.*TYPE=SUBTITLES.*$/gm) || []).slice(0, 60).forEach(function (line) {
+        var uri = line.match(/URI="([^"]+)"/), lang = line.match(/LANGUAGE="([^"]*)"/), name = line.match(/NAME="([^"]*)"/);
+        if (uri) { try { emitSub(new URL(uri[1], url).href, lang && lang[1], name && name[1], document); } catch (_) {} }
+      });
     } else if (url && /<(?:[\w-]+:)?MPD(?:\s|>)/.test(t.slice(0, 2048))) {
       emit(url, method, 'application/dash+xml', { drm: /ContentProtection/i.test(t) ? 'UNKNOWN_PROTECTED' : '' }, document, true);
     } else if (t[0] === '{' || t[0] === '[') {
@@ -307,6 +326,10 @@
       if (root.host && !root.host.isConnected) { roots.delete(root); return; }
       var doc = root.ownerDocument || root;
       Array.from(root.querySelectorAll(mediaSelector)).slice(0, 120).forEach(inspect);
+      Array.from(root.querySelectorAll('video track[src],audio track[src]')).slice(0, 60).forEach(function (el) {
+        var kind = (el.getAttribute('kind') || 'subtitles').toLowerCase();
+        if (kind === 'subtitles' || kind === 'captions') emitSub(el.getAttribute('src'), el.getAttribute('srclang'), el.getAttribute('label'), doc);
+      });
       Array.from(root.querySelectorAll(metadataSelector)).slice(0, 12).forEach(function (el) { emit(el.getAttribute('content'), 'metadata', '', null, doc, false); });
       Array.from(root.querySelectorAll('a[download][href],a[href*=".m3u8"],a[href*=".mp4"],a[href*=".webm"]')).slice(0, 50).forEach(function (el) {
         emit(el.getAttribute('href'), 'media-link', '', null, doc, false);
@@ -355,6 +378,7 @@
     // Replay previously observed sources so a scan can recover events sent before a navigation committed.
     Array.from(items.values()).slice(-80).forEach(function (r) { send(r.doc, { type: 'media', item: r.item }); });
     hints.forEach(function (r) { send(r.doc, r.body); });
+    subs.forEach(function (r) { send(r.doc, { type: 'subtitle', item: r.item }); });
     try {
       Array.from(document.querySelectorAll('*')).slice(0, 1200).forEach(function (el) { if (el.shadowRoot) observe(el.shadowRoot); });
       Array.from(document.querySelectorAll('iframe')).slice(0, 20).forEach(function (frame) {

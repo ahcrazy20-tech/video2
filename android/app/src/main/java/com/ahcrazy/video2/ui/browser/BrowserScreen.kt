@@ -353,7 +353,7 @@ internal fun BrowserScreen(
     }
 
     smart?.let { request ->
-        SmartDownloadDialog(ar, request, preferredHeight,
+        SmartDownloadDialog(ar, request, preferredHeight, pageUrl = tab.url,
             onClose = { smart = null; if (smartFromCapture) shown = "capture" },
             onQueued = { smart = null; shown = ""; recovering = false; onOpenDownloads() },
             onManual = request.video?.let { video -> { smart = null; external = ExternalVideoChoice(video, request.title) } },
