@@ -448,8 +448,11 @@ class TranslationManager internal constructor(
      * Speakers, male/female and tone for lines the transcription did not hear (a text-only engine did the speech), guessed
      * from the dialogue by a language model. Any failure just leaves the lines without notes: the dub then listens to the audio.
      */
-    private fun analyseFromText(job: TranslationJob, cues: List<SubCue>): List<SubCue> {
-        val (id, key) = chatProvider(job.translatorProvider) ?: return cues
+    private fun analyseFromText(job: TranslationJob, cues: List<SubCue>): List<SubCue> = analyseText(cues, job.translatorProvider)
+
+    /** Same estimate for lines that have no job (a video whose subtitles were made before notes were saved). */
+    internal fun analyseText(cues: List<SubCue>, preferred: String? = null): List<SubCue> {
+        val (id, key) = chatProvider(preferred) ?: return cues
         val router = if (id == "gemini") translator.geminiRouter(geminiHealth, stage = UsageStage.DUB_ANALYSIS) else null
         val known = LinkedHashMap<Int, String>()
         val out = ArrayList<SubCue>(cues.size)

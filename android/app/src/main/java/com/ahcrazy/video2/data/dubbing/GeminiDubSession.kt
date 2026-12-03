@@ -16,6 +16,7 @@ import com.ahcrazy.video2.core.dubbing.GeminiSpeakerTracker
 import com.ahcrazy.video2.core.dubbing.GeminiTake
 import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
 import com.ahcrazy.video2.core.dubbing.directGeminiCast
+import com.ahcrazy.video2.core.dubbing.StoredCue
 import com.ahcrazy.video2.core.dubbing.storedDirection
 import com.ahcrazy.video2.core.dubbing.geminiScenes
 import com.ahcrazy.video2.core.dubbing.geminiSpeakerParts
@@ -266,6 +267,7 @@ internal fun restoreGeminiDub(resume: DubResume, source: DubSource, media: Gemin
 
 internal suspend fun analyzeGeminiDub(cacheDir: File, source: DubSource, media: GeminiDubMedia, api: GeminiDubApi,
                                       options: GeminiOptions, resume: DubResume? = null,
+                                      textFallback: (suspend (List<DubLine>) -> List<StoredCue>)? = null,
                                       stage: suspend (GeminiStage) -> Unit): GeminiDubSession =
     withContext(Dispatchers.IO) {
         if (!options.consented) throw DubFailure(DubIssue.GEMINI_CONSENT)
@@ -293,7 +295,7 @@ internal suspend fun analyzeGeminiDub(cacheDir: File, source: DubSource, media: 
             catch (_: Exception) { throw DubFailure(DubIssue.GEMINI_AUDIO) }
             GeminiDubSession(source, media, directGeminiAudio(pcm, source.plan, api, ::checkSource,
                 resume?.analysis(DubResume.signature(source.file.absolutePath, source.length, source.modified, media.signature)),
-                stage = stage), resume)
+                textFallback = textFallback, stage = stage), resume)
                 .also { it.checkSource(source); resume?.saveDirection(it.signature, it.direction) }
         } finally { pcm.delete() }
     }
@@ -307,6 +309,8 @@ private val skippableToneIssues = setOf(DubIssue.GEMINI_NETWORK, DubIssue.GEMINI
 internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubApi, checkSource: () -> Unit = {},
                                       checkpoint: AnalysisCheckpoint? = null,
                                       retryPause: suspend (Long) -> Unit = { delay(it) },
+                                      /** Estimates speakers from the dialogue text when listening gave no speaker evidence at all. */
+                                      textFallback: (suspend (List<DubLine>) -> List<StoredCue>)? = null,
                                       stage: suspend (GeminiStage) -> Unit): GeminiDirection {
     val bytes = pcm.length()
     if (bytes < 2 || bytes % 2 != 0L) throw DubFailure(DubIssue.GEMINI_AUDIO)
@@ -336,10 +340,13 @@ internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubA
             }
         tracker.add(part.copy(start = audio.startFrame, end = audio.endFrame), result.words, result.estimated, ctx::ensureActive)
     }
-    // No speaker evidence at all (every part failed or found no speech): one voice for everything, marked uncertain,
-    // so the dub goes on instead of stopping.
+    // No speaker evidence at all (every part failed or found no speech): estimate the speakers from the dialogue text first.
+    // Only when that fails too, one voice for everything, marked uncertain, so the dub goes on instead of stopping.
     val attribution = try { tracker.finish(plan) } catch (e: DubFailure) {
         if (e.issue != DubIssue.GEMINI_ANALYSIS) throw e
+        val guessed = textFallback?.let { try { it(plan.lines) } catch (c: CancellationException) { throw c } catch (_: Exception) { null } }
+            ?.let { storedDirection(plan, it) }
+        if (guessed != null) return guessed
         GeminiAttribution(plan.lines.associate { it.number to GeminiMatch(1, uncertain = true, estimated = true) }, listOf(1))
     }
     val scenes = geminiScenes(plan, audioEnd)

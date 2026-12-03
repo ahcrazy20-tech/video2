@@ -31,6 +31,14 @@ internal object StoredAnalysisFile {
         catch (e: Exception) { atomic.failWrite(out); throw e }
     }
 
+    fun fromCues(cues: List<SubCue>): List<StoredCue> = cues.filter { it.speaker.isNotBlank() }.map { c ->
+        StoredCue(c.startSec, c.endSec, c.speaker,
+            when (c.voice) { "male" -> GeminiRegister.MASCULINE; "female" -> GeminiRegister.FEMININE; else -> GeminiRegister.UNKNOWN },
+            GeminiTone.entries.firstOrNull { it.name.equals(c.tone, true) } ?: GeminiTone.NATURAL,
+            GeminiReaction.entries.firstOrNull { it.name.equals(c.reaction, true) },
+            fromText = c.speaker.startsWith("t:"))
+    }
+
     fun read(file: File): List<StoredCue> = runCatching {
         if (!file.isFile) return emptyList()
         val array = JSONArray(file.readText(Charsets.UTF_8))

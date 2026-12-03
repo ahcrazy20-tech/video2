@@ -225,7 +225,14 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         val restored = if (geminiSession == null && !forceReanalyze) restoreGeminiDub(resume, captions, media) else null
         forceReanalyze = false
         if (restored != null) { analysisRestored = true; geminiSession = restored }
-        val session = geminiSession ?: analyzeGeminiDub(ctx.cacheDir, captions, media, api, options, resume) { stage ->
+        val session = geminiSession ?: analyzeGeminiDub(ctx.cacheDir, captions, media, api, options, resume,
+            textFallback = { lines ->
+                withContext(Dispatchers.IO) {
+                    val cues = lines.map { l -> com.ahcrazy.video2.core.model.SubCue(l.number, l.start.toDouble() / com.ahcrazy.video2.core.dubbing.DUB_SAMPLE_RATE,
+                        l.end.toDouble() / com.ahcrazy.video2.core.dubbing.DUB_SAMPLE_RATE, l.text) }
+                    com.ahcrazy.video2.data.dubbing.StoredAnalysisFile.fromCues((ctx.applicationContext as com.ahcrazy.video2.Video2Application).translations.analyseText(cues))
+                }
+            }) { stage ->
             withContext(Dispatchers.Main.immediate) { geminiStage = stage }
         }.also { geminiSession = it }
         geminiStage = null
