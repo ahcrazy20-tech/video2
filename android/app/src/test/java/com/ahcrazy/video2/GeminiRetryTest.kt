@@ -40,7 +40,7 @@ class GeminiRetryTest {
         val used = mutableListOf<String>()
         val c = client(used) { n -> if (n < 2) 503 to "overloaded" else 200 to ok }
         assertEquals("1. hi", c.chat("gemini", "k", "s", "u", cooldowns = ModelCooldowns(), sleep = {}))
-        assertEquals(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"), used)
+        assertEquals(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"), used)
     }
 
     @Test fun anExtraPassAfterTheWholeChainWasBusyStillSucceeds() {
