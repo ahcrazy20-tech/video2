@@ -6,6 +6,8 @@ import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.dubbing.DubLine
 import com.ahcrazy.video2.core.dubbing.DubPlan
 import com.ahcrazy.video2.core.dubbing.MAX_DUB_SECONDS
+import com.ahcrazy.video2.core.dubbing.PitchGender
+import com.ahcrazy.video2.core.dubbing.readPcm16
 import com.ahcrazy.video2.core.dubbing.GeminiAttribution
 import com.ahcrazy.video2.core.dubbing.GeminiDirection
 import com.ahcrazy.video2.core.dubbing.GeminiMatch
@@ -277,7 +279,8 @@ internal suspend fun analyzeGeminiDub(cacheDir: File, source: DubSource, media: 
         }
         checkSource()
         // Notes saved with the subtitles (speaker, male/female, tone) replace listening to the audio again: nothing is uploaded.
-        storedDirection(source.plan, StoredAnalysisFile.read(StoredAnalysisFile.forSubtitle(source.file)))?.let { direction ->
+        storedDirection(source.plan, StoredAnalysisFile.read(StoredAnalysisFile.forSubtitle(source.file)))?.let { stored ->
+            val direction = checkGenderByPitch(cacheDir, source.plan, media, stored, null, ::checkSource)
             return@withContext GeminiDubSession(source, media, direction, resume)
                 .also { it.checkSource(source); resume?.saveDirection(it.signature, it.direction) }
         }
@@ -293,12 +296,30 @@ internal suspend fun analyzeGeminiDub(cacheDir: File, source: DubSource, media: 
                 else -> DubIssue.GEMINI_AUDIO
             }) }
             catch (_: Exception) { throw DubFailure(DubIssue.GEMINI_AUDIO) }
-            GeminiDubSession(source, media, directGeminiAudio(pcm, source.plan, api, ::checkSource,
+            val heard = directGeminiAudio(pcm, source.plan, api, ::checkSource,
                 resume?.analysis(DubResume.signature(source.file.absolutePath, source.length, source.modified, media.signature)),
-                textFallback = textFallback, stage = stage), resume)
+                textFallback = textFallback, stage = stage)
+            GeminiDubSession(source, media, checkGenderByPitch(cacheDir, source.plan, media, heard, pcm, ::checkSource), resume)
                 .also { it.checkSource(source); resume?.saveDirection(it.signature, it.direction) }
         } finally { pcm.delete() }
     }
+
+/**
+ * Confirms each speaker's male/female casting by measuring the pitch of their lines locally (nothing is uploaded). A clear
+ * disagreement with the model re-casts that speaker; any failure here leaves the direction as it was. [pcm] is the already
+ * decoded 16 kHz audio when the caller has it, otherwise the video's audio is decoded here.
+ */
+internal fun checkGenderByPitch(cacheDir: File, plan: DubPlan, media: GeminiDubMedia, direction: GeminiDirection,
+                                pcm: File?, check: () -> Unit): GeminiDirection {
+    val own = if (pcm == null) File.createTempFile("kadr-pitch-", ".pcm", cacheDir) else null
+    return try {
+        val source = pcm ?: own!!.also { decodeLocalPcmBounded(media.file, it, MAX_DUB_SECONDS, check) }
+        val pitches = PitchGender.speakerPitches(direction, plan) { from, count -> readPcm16(source, from, count) }
+        PitchGender.reconcile(direction, pitches).first
+    } catch (e: CancellationException) { throw e }
+    catch (_: Exception) { direction }
+    finally { own?.delete() }
+}
 
 private const val SKIPPED_RETRY_PASSES = 2
 private const val SKIPPED_RETRY_PAUSE_MS = 15_000L
