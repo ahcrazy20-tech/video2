@@ -50,6 +50,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +76,7 @@ class TranslationManager internal constructor(
 ) {
     private val appContext = ctx.applicationContext
     private companion object {
+        const val MAX_AUTO_RESUMES = 3
         val RESUMABLE = setOf(TranslationPhase.PAUSED, TranslationPhase.FAILED, TranslationPhase.CANCELLED)
         val ACTIVE = TranslationPhase.entries.toSet() - RESUMABLE - TranslationPhase.DONE
     }
@@ -99,7 +101,23 @@ class TranslationManager internal constructor(
 
     private val _jobs = MutableStateFlow<List<TranslationJob>>(emptyList())
     val jobs: StateFlow<List<TranslationJob>> = _jobs
-    init { loadJobs() }
+    /** Cloud jobs that were running when the process died (swipe-away, OS kill, crash). */
+    private val interruptedCloudIds = mutableListOf<String>()
+    init { loadJobs(); resumeInterruptedCloud() }
+
+    /**
+     * A long cloud job must not wait for the user to notice it stopped. Jobs whose process was killed mid-run
+     * start again by themselves from their checkpoints, at most three times in a row so a crash loop can't spin.
+     */
+    private fun resumeInterruptedCloud() {
+        val ids = interruptedCloudIds.toList().also { interruptedCloudIds.clear() }
+        for (id in ids) {
+            val tries = choices.getInt("autoresume-$id", 0)
+            if (tries >= MAX_AUTO_RESUMES) continue
+            choices.edit().putInt("autoresume-$id", tries + 1).apply()
+            scope.launch { delay(2_000); resume(id) }
+        }
+    }
 
     @Synchronized fun start(videoId: String, source: SubLang, target: SubLang,
               sttP: STTProvider, refiner: RefinerProvider, translatorP: TranslatorProvider,
@@ -414,6 +432,7 @@ class TranslationManager internal constructor(
                     patch(job.id) { it.copy(phase = TranslationPhase.SAVING, progress = 0.97) }
                     exportSubtitles(job, video.localPath, cues, target)
                     patch(job.id) { it.copy(phase = TranslationPhase.DONE, progress = 1.0, cueCount = cues.size, message = usage.summary()) }
+                    choices.edit().remove("autoresume-${job.id}").apply()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -721,7 +740,13 @@ class TranslationManager internal constructor(
                     o.optString("sourceLang", "auto"), o.optString("targetLang", "ar"),
                     o.optString("stt", "auto"), o.optString("refiner", "auto"), o.optString("translator", "auto"),
                     runCatching { TranslationPhase.valueOf(o.getString("phase")) }.getOrDefault(TranslationPhase.QUEUED)
-                        .let { if (it in ACTIVE) TranslationPhase.PAUSED else it },
+                        .let { phase ->
+                            if (phase in ACTIVE) {
+                                if (TranslationMode.fromStored(if (o.has("mode")) o.optString("mode", "unknown") else null) == TranslationMode.CLOUD)
+                                    interruptedCloudIds += o.getString("id")
+                                TranslationPhase.PAUSED
+                            } else phase
+                        },
                     o.optDouble("progress", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0, o.optInt("cueCount"),
                     if (o.isNull("message")) null else o.getString("message"), o.optLong("createdAt"),
                     mode = TranslationMode.fromStored(if (o.has("mode")) o.optString("mode", "unknown") else null),
