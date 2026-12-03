@@ -342,9 +342,10 @@ class GeminiDubbingTest {
         assertEquals(390L * DUB_SAMPLE_RATE, plan.lines.last().start)
         assertEquals("original three", plan.lines.last().text)
         diarizations = 0; directions = 0; failQuota = true
-        assertEquals(DubIssue.GEMINI_LIMIT, failure { directGeminiAudio(pcm, plan, api) {} }.issue)
-        assertEquals(2, diarizations)
-        assertEquals(0, directions)
+        // A speaker-detection quota failure no longer stops the dub: that part has no speaker labels and the rest goes on.
+        directGeminiAudio(pcm, plan, api) {}
+        assertEquals(3, diarizations)
+        assertEquals(2, directions)
     }
 
     @Test fun partFourFallsBackWithoutReplayingTheEarlierPartsAndMarksEstimatedSpeakers() = runBlocking<Unit> {
