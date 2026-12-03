@@ -10,7 +10,12 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Video2Application::class)
 class KeyRotationTest {
     private val ok = """{"choices":[{"message":{"content":"1. hi"}}]}"""
     private fun client(seen: MutableList<String>, answer: (String, Int) -> Pair<Int, String>): ChatClient {
