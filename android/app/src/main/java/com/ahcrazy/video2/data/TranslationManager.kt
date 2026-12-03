@@ -554,7 +554,8 @@ class TranslationManager internal constructor(
         if (all.isEmpty()) throw IllegalStateException("التفريغ رجع فاضي — راجع المفتاح أو جرّب فيديو تاني")
         patch(job.id) { it.copy(message = null) }
         // Long utterances become several short cues so each subtitle fits the screen and is translated on its own.
-        return SrtCodec.splitLong(all)
+        // The same person gets the same speaker label in every 15-minute part (and so the same dubbing voice).
+        return SrtCodec.splitLong(com.ahcrazy.video2.core.dubbing.unifySpeakerLabels(all))
     }
 
     /** Fills in translations; a reply that does not line up is retried in two smaller halves. */
