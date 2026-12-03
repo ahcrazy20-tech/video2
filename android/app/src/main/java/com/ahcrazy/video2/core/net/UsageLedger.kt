@@ -31,6 +31,8 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
     private val counts = HashMap<String, IntArray>() // "STAGE|key|model" -> ok, limited, error
     private val parked = HashMap<String, Long>()     // "key|model" -> until (ms)
     private val notes = HashMap<String, String>()   // "STAGE|key|model" -> last error reason (short, never a key)
+    private val log = ArrayDeque<String>()          // newest last: "epochMs|STAGE|key|model|note"
+    private val history = LinkedHashMap<String, Int>() // "yyyy-MM-dd" -> requests that day (finished days only)
     private var day = ""
 
     /** Slots that share a Google project (so one quota); set by the app from the key tests. */
@@ -47,6 +49,8 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
             JSONObject(p.getString("counts", "{}") ?: "{}").let { o -> o.keys().forEach { k -> o.getJSONArray(k).let { a ->
                 counts[k] = intArrayOf(a.optInt(0), a.optInt(1), a.optInt(2)) } } }
             JSONObject(p.getString("parked", "{}") ?: "{}").let { o -> o.keys().forEach { k -> parked[k] = o.optLong(k) } }
+            org.json.JSONArray(p.getString("log", "[]") ?: "[]").let { a -> for (i in 0 until a.length()) log.addLast(a.optString(i)) }
+            JSONObject(p.getString("history", "{}") ?: "{}").let { o -> o.keys().forEach { k -> history[k] = o.optInt(k) } }
             JSONObject(p.getString("notes", "{}") ?: "{}").let { o -> o.keys().forEach { k -> notes[k] = o.optString(k) } }
         }
         rollover()
@@ -54,7 +58,12 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
 
     private fun rollover() {
         val t = today()
-        if (day != t) { counts.clear(); notes.clear(); day = t }
+        if (day != t) {
+            val total = counts.values.sumOf { it[0] + it[1] + it[2] }
+            if (day.isNotEmpty() && total > 0) history[day] = total
+            while (history.size > 14) history.remove(history.keys.first())
+            counts.clear(); notes.clear(); day = t
+        }
         val n = now()
         parked.entries.removeAll { it.value <= n }
     }
@@ -64,6 +73,8 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
         val c = JSONObject().also { o -> counts.forEach { (k, v) -> o.put(k, org.json.JSONArray(v.toList())) } }
         val q = JSONObject().also { o -> parked.forEach { (k, v) -> o.put(k, v) } }
         p.edit().putString("day", day).putString("counts", c.toString()).putString("parked", q.toString())
+            .putString("log", org.json.JSONArray(log.toList()).toString())
+            .putString("history", JSONObject().also { o -> history.forEach { (k, v) -> o.put(k, v) } }.toString())
             .putString("notes", JSONObject().also { o -> notes.forEach { (k, v) -> o.put(k, v) } }.toString()).apply()
     }
 
@@ -76,7 +87,28 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
 
     /** Remembers why the last failed request on this lane failed, for the usage screen. */
     fun noteError(stage: UsageStage, key: String, model: String, note: String) = synchronized(lock) {
-        rollover(); notes["${stage.name}|$key|$model"] = note.replace(Regex("\\s+"), " ").take(140); save()
+        rollover()
+        val clean = note.replace(Regex("\\s+"), " ").take(140)
+        notes["${stage.name}|$key|$model"] = clean
+        log.addLast("${now()}|${stage.name}|$key|$model|$clean")
+        while (log.size > 60) log.removeFirst()
+        save()
+    }
+
+    /** Newest first: time, stage, key, model, reason. */
+    fun errorLog(): List<List<String>> = synchronized(lock) { log.reversed().map { it.split('|', limit = 5) }.filter { it.size == 5 } }
+
+    /** Finished days (oldest first) and today so far: requests per day. */
+    fun dailyTotals(): List<Pair<String, Int>> = synchronized(lock) {
+        rollover(); history.map { it.key to it.value } + (day to counts.values.sumOf { it[0] + it[1] + it[2] })
+    }
+
+    /** True when [model] keeps failing in [stage] today (at least 4 requests and under 30% succeeded). Used to try it last. */
+    fun modelFailing(stage: UsageStage, model: String): Boolean = synchronized(lock) {
+        rollover()
+        var ok = 0; var all = 0
+        counts.forEach { (k, v) -> val p = k.split('|'); if (p[0] == stage.name && p.getOrNull(2) == model) { ok += v[0]; all += v[0] + v[2] } }
+        all >= 4 && ok * 10 < all * 3
     }
     fun lastError(stage: UsageStage, key: String, model: String): String? = synchronized(lock) { notes["${stage.name}|$key|$model"] }
 
@@ -125,7 +157,7 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
         rollover(); parked.map { (k, v) -> Triple(k.substringBefore('|'), k.substringAfter('|'), v) }.sortedBy { it.first }
     }
 
-    fun clearToday() = synchronized(lock) { counts.clear(); parked.clear(); notes.clear(); save() }
+    fun clearToday() = synchronized(lock) { counts.clear(); parked.clear(); notes.clear(); log.clear(); save() }
 }
 
 /** The app-wide ledger; null in unit tests, where recording and limits are skipped. */

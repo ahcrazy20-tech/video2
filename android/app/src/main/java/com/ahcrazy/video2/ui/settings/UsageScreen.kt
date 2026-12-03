@@ -1,6 +1,7 @@
 package com.ahcrazy.video2.ui.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -75,6 +76,10 @@ internal fun UsageScreen(ar: Boolean, ledger: UsageLedger?, onBack: () -> Unit) 
                         Text(if (ar) stage.ar else stage.en, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
                         Text(if (ar) "$total طلب النهاردة" else "$total requests today", color = V2.Accent, fontSize = 13.sp)
                     }
+                    ledger.stageLimit(stage).takeIf { it > 0 }?.let { limit ->
+                        Text(if (ar) "باقي ${(limit - total).coerceAtLeast(0)} طلب النهاردة من $limit" else "${(limit - total).coerceAtLeast(0)} of $limit requests left today",
+                            fontSize = 12.sp, color = V2.Mint)
+                    }
                     LimitField(if (ar) "حد المرحلة اليومي (كل المفاتيح)" else "Stage daily limit (all keys)", ledger.stageLimit(stage)) { ledger.setStageLimit(stage, it) }
                     LimitField(if (ar) "حد كل مفتاح على كل موديل" else "Limit per key and model", ledger.laneLimit(stage)) { ledger.setLaneLimit(stage, it) }
                     if (mine.isEmpty()) Text(if (ar) "مفيش طلبات لسه." else "No requests yet.", fontSize = 12.sp, color = V2.TextDim)
@@ -111,6 +116,37 @@ internal fun UsageScreen(ar: Boolean, ledger: UsageLedger?, onBack: () -> Unit) 
                 }, modifier = Modifier.padding(top = 6.dp)) {
                     Text(if (ar) "تصفير العدّاد وفتح كل الموديلات" else "Reset counters and unpark all")
                 }
+            }
+        }
+        val days = remember(tick) { ledger.dailyTotals().takeLast(8) }
+        GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(if (ar) "الاستهلاك آخر الأيام (كل المراحل)" else "Requests per day", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                val peak = days.maxOfOrNull { it.second }?.coerceAtLeast(1) ?: 1
+                days.forEach { (d, n) ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(d.takeLast(5), fontSize = 12.sp, color = V2.TextDim, modifier = Modifier.width(44.dp))
+                        Box(Modifier.height(8.dp).fillMaxWidth(n.toFloat() / peak * 0.7f).background(V2.Accent, RoundedCornerShape(4.dp)))
+                        Text("$n", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        val errors = remember(tick) { ledger.errorLog().take(20) }
+        GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(if (ar) "سجل الأخطاء" else "Error log", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                if (errors.isEmpty()) Text(if (ar) "مفيش أخطاء النهاردة." else "No errors today.", fontSize = 12.sp, color = V2.TextDim)
+                val lines = errors.map { e ->
+                    val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(e[0].toLongOrNull() ?: 0L))
+                    val stage = UsageStage.entries.firstOrNull { it.name == e[1] }?.let { if (ar) it.ar else it.en } ?: e[1]
+                    "$time · $stage · ${keyName(e[2], ar)} · ${e[3]} · ${e[4]}"
+                }
+                lines.forEach { Text(it, fontSize = 11.sp, color = V2.TextDim) }
+                if (lines.isNotEmpty()) OutlinedButton(onClick = {
+                    val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("errors", lines.joinToString("\n")))
+                }, modifier = Modifier.padding(top = 6.dp)) { Text(if (ar) "انسخ السجل" else "Copy log") }
             }
         }
         Spacer(Modifier.height(24.dp))
