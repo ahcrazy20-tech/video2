@@ -386,6 +386,8 @@ private fun LibraryVideoRow(video: SavedVideo, ar: Boolean, folders: List<Librar
     val duration = video.durationSec?.takeIf { it.isFinite() && it > 0 } ?: art.duration
     val lang = if (ar) "ar" else "en"
     var menu by remember { mutableStateOf(false) }
+    var tracksOpen by remember { mutableStateOf(false) }
+    if (tracksOpen) SubtitleTracksSheet(video.id, ar) { tracksOpen = false }
     Column {
         Row(Modifier.fillMaxWidth().heightIn(min = 70.dp).testTag("library.video.${video.id}"),
             verticalAlignment = Alignment.CenterVertically) {
@@ -429,6 +431,9 @@ private fun LibraryVideoRow(video: SavedVideo, ar: Boolean, folders: List<Librar
                     DropdownMenuItem(text = { Text(if (ar) "ترجمة الفيديو" else "Translate video") },
                         leadingIcon = { Icon(Icons.Outlined.ClosedCaption, null) }, onClick = { menu = false; onTranslate() })
                     DropdownMenuItem(text = { Text(if (ar) "مراجعة وتعديل الترجمة" else "Review & edit subtitles") }, onClick = { menu = false; onReview() })
+                    if (video.subtitleTracks.isNotEmpty()) DropdownMenuItem(
+                        text = { Text(if (ar) "ترجمات الصفحة (${video.subtitleTracks.size})" else "Page subtitles (${video.subtitleTracks.size})") },
+                        leadingIcon = { Icon(Icons.Outlined.ClosedCaption, null) }, onClick = { menu = false; tracksOpen = true })
                     DropdownMenuItem(text = { Text(if (ar) { if (video.hasDubbedAudio) "إعادة الدبلجة" else "دبلجة" }
                         else if (video.hasDubbedAudio) "Dub again" else "Arabic dub") },
                         leadingIcon = { Icon(Icons.Outlined.Waves, null) }, onClick = { menu = false; onDub() })

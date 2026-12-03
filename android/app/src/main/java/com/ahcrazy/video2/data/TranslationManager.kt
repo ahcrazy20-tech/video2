@@ -5,6 +5,7 @@ import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.core.model.OfflinePreset
 import com.ahcrazy.video2.core.model.RefinerProvider
 import com.ahcrazy.video2.core.model.STTProvider
+import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.core.model.SubCue
 import com.ahcrazy.video2.core.model.SubLang
 import com.ahcrazy.video2.core.model.TranslationJob
@@ -51,6 +52,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -731,6 +733,35 @@ class TranslationManager internal constructor(
             translateCloud(pending, SubLang.of(job.sourceLang), target, preferred,
                 TranslationPrompts.around(cues, from, to, base), allowKeyless = false, gemini = translator.geminiRouter(geminiHealth))
             pending.map { it.translated }
+        }
+
+    /**
+     * Translates one saved subtitle track of a video into [target] with the usual contextual batches and returns the
+     * translated lines (same timing). Nothing is saved here; the caller stores them as a new track.
+     */
+    internal suspend fun translateTrack(video: SavedVideo, trackKey: String, target: SubLang): List<SubCue> =
+        withContext(Dispatchers.IO) {
+            val file = video.subtitleTracks[trackKey]?.let(::File)?.takeIf { it.isFile } ?: throw IllegalStateException("المسار مش موجود")
+            val cues = SrtCodec.parse(file).filter { it.original.isNotBlank() }.mapIndexed { i, c -> c.copy(index = i) }
+            if (cues.isEmpty()) throw IllegalStateException("المسار فاضي")
+            if (chatProvider() == null) throw IllegalStateException("محتاج مفتاح مزود ترجمة من الإعدادات")
+            val base = TranslationContext(title = video.title,
+                style = if (target == SubLang.AR) ArabicStyle.of(null).instruction else "",
+                glossary = Glossary.forPrompt(glossaryText, target.code))
+            val router = translator.geminiRouter(geminiHealth)
+            val source = SubLang.of(trackKey.substringBefore('-'))
+            val out = ArrayList<SubCue>(cues.size)
+            coroutineScope {
+                for (from in cues.indices step TranslationPrompts.BATCH_LINES) {
+                    ensureActive()
+                    val to = minOf(from + TranslationPrompts.BATCH_LINES, cues.size) - 1
+                    val batch = cues.subList(from, to + 1).map { it.copy() }
+                    translateCloud(batch, source, target, TranslatorProvider.AUTO, TranslationPrompts.around(cues, from, to, base),
+                        allowKeyless = false, gemini = router)
+                    out += batch.map { it.copy(original = it.translated.ifBlank { it.original }, translated = "") }
+                }
+            }
+            out
         }
 
     private fun translatedCuesFile(dir: File, job: TranslationJob?) = OfflinePipeline.translatedCuesFile(dir, job?.targetLang ?: "ar",

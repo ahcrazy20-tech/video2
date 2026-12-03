@@ -76,3 +76,24 @@ class SubtitleTracksTest {
         assertEquals(mapOf("orig" to "/e.srt"), SubtitleFetcher.bind(emptyMap(), mapOf("en" to "/e.srt")))
     }
 }
+
+class TrackEditTest {
+    @org.junit.Test fun timesRoundTripAndBadTextIsRejected() {
+        org.junit.Assert.assertEquals("1:23.500", com.ahcrazy.video2.core.util.TrackEdit.formatTime(83.5))
+        org.junit.Assert.assertEquals("1:02:03.000", com.ahcrazy.video2.core.util.TrackEdit.formatTime(3723.0))
+        val parse = com.ahcrazy.video2.core.util.TrackEdit::parseTime
+        org.junit.Assert.assertEquals(83.5, parse("1:23.5")!!, 0.001)
+        org.junit.Assert.assertEquals(83.5, parse("00:01:23,500")!!, 0.001)
+        org.junit.Assert.assertEquals(12.0, parse("12")!!, 0.001)
+        org.junit.Assert.assertNull(parse("abc")); org.junit.Assert.assertNull(parse("1:2:3:4")); org.junit.Assert.assertNull(parse("-5"))
+    }
+
+    @org.junit.Test fun editDeleteAndNormalize() {
+        val c = listOf(com.ahcrazy.video2.core.model.SubCue(0, 5.0, 6.0, original = "b"), com.ahcrazy.video2.core.model.SubCue(1, 1.0, 2.0, original = "a"),
+            com.ahcrazy.video2.core.model.SubCue(2, 3.0, 4.0, original = " "))
+        org.junit.Assert.assertNull(com.ahcrazy.video2.core.util.TrackEdit.edit(c, 0, "x", 6.0, 5.0))
+        org.junit.Assert.assertEquals("x", com.ahcrazy.video2.core.util.TrackEdit.edit(c, 0, " x ", 5.0, 7.0)!![0].original)
+        org.junit.Assert.assertEquals(2, com.ahcrazy.video2.core.util.TrackEdit.delete(c, 0).size)
+        org.junit.Assert.assertEquals(listOf("a", "b"), com.ahcrazy.video2.core.util.TrackEdit.normalized(c).map { it.original })
+    }
+}
