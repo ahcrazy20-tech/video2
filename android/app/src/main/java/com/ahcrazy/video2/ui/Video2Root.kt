@@ -18,7 +18,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,14 +66,15 @@ import com.ahcrazy.video2.ui.translate.TranslateScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 fun Video2Root() {
     val activity = LocalContext.current as android.app.Activity
     val app = activity.app()
-    val lang by app.settings.lang.collectAsState(initial = "ar")
+    val lang by app.settings.lang.collectAsStateWithLifecycle(initialValue = "ar")
     val ar = lang != "en"
-    val appearance by app.settings.appearance.collectAsState(initial = "galaxy")
+    val appearance by app.settings.appearance.collectAsStateWithLifecycle(initialValue = "galaxy")
     var tab by rememberSaveable { mutableStateOf(AppTab.BROWSER) }
     val tabState = rememberSaveableStateHolder()
     var locked by remember { mutableStateOf(app.settings.hasAppPassword()) }

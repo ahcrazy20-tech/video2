@@ -90,6 +90,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 private enum class Panel { TOOLS, SPEED, CAPTIONS, SEARCH, ASSISTANT, SLEEP }
 
@@ -164,7 +165,7 @@ fun PlayerScreen(
     val touchExploration = ctx.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true
 
     // «ترجمة لايف»: while a translation of this video is still running, show the lines it has finished so far.
-    val translationJobs by app.translations.jobs.collectAsState()
+    val translationJobs by app.translations.jobs.collectAsStateWithLifecycle()
     val liveJobId = video?.let { saved ->
         translationJobs.firstOrNull { it.videoId == saved.id && it.phase in liveTranslationPhases }?.id
     }
@@ -201,8 +202,8 @@ fun PlayerScreen(
     var segment by remember(player) { mutableStateOf(RepeatSegment()) }
     var screenOffAudio by remember(player) { mutableStateOf(false) }
     // The Settings switches decide the starting state; the player tools can still change it for this video.
-    val backgroundPref by app.settings.backgroundPlayback.collectAsState(null)
-    val autoPipPref by app.settings.autoPip.collectAsState(true)
+    val backgroundPref by app.settings.backgroundPlayback.collectAsStateWithLifecycle(null)
+    val autoPipPref by app.settings.autoPip.collectAsStateWithLifecycle(true)
     LaunchedEffect(player, backgroundPref) { backgroundPref?.let { screenOffAudio = it } }
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(screenOffAudio) {
@@ -222,11 +223,11 @@ fun PlayerScreen(
 
     // Optional instrumental track (music and effects without the voices), prepared on the device by the AI separator.
     val separator = app.musicSeparator
-    val separationStates by separator.states.collectAsState()
+    val separationStates by separator.states.collectAsStateWithLifecycle()
     val separation = video?.let { separationStates[it.id] } ?: SeparationState.Idle
     var musicReady by remember(video?.id) { mutableStateOf(video != null && separator.isReady(video.id)) }
     LaunchedEffect(separation, video?.id) { musicReady = video != null && separator.isReady(video.id) }
-    val musicEnabled by app.settings.useSeparatedMusic.collectAsState(true)
+    val musicEnabled by app.settings.useSeparatedMusic.collectAsStateWithLifecycle(true)
     val music = remember(player, musicReady, video?.id) {
         if (musicReady && video != null) ExoPlayer.Builder(ctx).build().apply {
             setMediaItem(MediaItem.fromUri(Uri.fromFile(separator.musicFile(video.id)))); prepare()
@@ -338,7 +339,7 @@ fun PlayerScreen(
     val spokenRanges = remember(video?.dubbedInfo, cues) { duckRanges(video?.dubbedInfo, cues) }
     val inSpoken = isDubSpeaking(spokenRanges, position)
     val audibleDub = dubActive && playback.playing && dubPlayback?.playing == true && inSpoken
-    val underDub by app.settings.originalUnderDub.collectAsState(12)
+    val underDub by app.settings.originalUnderDub.collectAsStateWithLifecycle(12)
     // With a separated music track under a finished dub, the original (voices included) is only needed where a caption is
     // on screen but no dubbed line covers it (a line the dub skipped). Otherwise smart ducking of the original is used.
     val musicMode = music != null && musicEnabled && musicPlayback?.error == null && dubActive && video?.dubbedInfo?.partial != true

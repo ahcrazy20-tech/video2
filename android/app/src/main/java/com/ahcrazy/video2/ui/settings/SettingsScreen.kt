@@ -21,7 +21,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +57,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () -> Unit,
@@ -68,9 +68,9 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
     var newPassword by remember { mutableStateOf("") }
     var pwMsg by remember { mutableStateOf<String?>(null) }
     var hasPw by remember { mutableStateOf(app.settings.hasAppPassword()) }
-    val maxHeight by app.settings.downloadMaxHeight.collectAsState(0)
-    val appearance by app.settings.appearance.collectAsState("galaxy")
-    val smartServers by app.settings.smartServersAllowed.collectAsState(false)
+    val maxHeight by app.settings.downloadMaxHeight.collectAsStateWithLifecycle(0)
+    val appearance by app.settings.appearance.collectAsStateWithLifecycle("galaxy")
+    val smartServers by app.settings.smartServersAllowed.collectAsStateWithLifecycle(false)
     var confirmSmart by remember { mutableStateOf(false) }
     var smartSettingError by remember { mutableStateOf(false) }
     fun setSmartServers(on: Boolean) {
@@ -84,13 +84,13 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
         text = { Column(Modifier.verticalScroll(rememberScrollState())) { SmartServerDisclosure(ar) } },
         confirmButton = { TextButton(onClick = { confirmSmart = false; setSmartServers(true) }) { Text(if (ar) "فعّل" else "Enable") } },
         dismissButton = { TextButton(onClick = { confirmSmart = false }) { Text(if (ar) "إلغاء" else "Cancel") } })
-    val backgroundPlayback by app.settings.backgroundPlayback.collectAsState(true)
-    val autoPip by app.settings.autoPip.collectAsState(true)
-    val adOn by app.settings.adBlockEnabled.collectAsState(true)
-    val adMode by app.settings.adBlockMode.collectAsState("balanced")
-    val filterAds by app.settings.adBlockFilterVideoAds.collectAsState(true)
-    val concurrency by app.settings.sttConcurrency.collectAsState(3)
-    val azureRegion by app.settings.azureRegion.collectAsState("eastus")
+    val backgroundPlayback by app.settings.backgroundPlayback.collectAsStateWithLifecycle(true)
+    val autoPip by app.settings.autoPip.collectAsStateWithLifecycle(true)
+    val adOn by app.settings.adBlockEnabled.collectAsStateWithLifecycle(true)
+    val adMode by app.settings.adBlockMode.collectAsStateWithLifecycle("balanced")
+    val filterAds by app.settings.adBlockFilterVideoAds.collectAsStateWithLifecycle(true)
+    val concurrency by app.settings.sttConcurrency.collectAsStateWithLifecycle(3)
+    val azureRegion by app.settings.azureRegion.collectAsStateWithLifecycle("eastus")
     var region by remember(azureRegion) { mutableStateOf(azureRegion) }
     var sttPref by remember { mutableStateOf("auto") }
     var refPref by remember { mutableStateOf("auto") }
@@ -186,7 +186,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
 
             SectionTitle("🗂️ " + if (ar) "المكتبة الذكية" else "Smart library")
             GlassCard(Modifier.fillMaxWidth()) {
-                val autoNotes by app.videoNotes.auto.collectAsState()
+                val autoNotes by app.videoNotes.auto.collectAsStateWithLifecycle()
                 Column {
                     ToggleRow(if (ar) "ملخص وتاجات تلقائية بعد الترجمة" else "Automatic summary and tags after translation", autoNotes) {
                         app.videoNotes.setAuto(it)
@@ -370,6 +370,33 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                             }) { Text(if (ar) "حدّث الآن" else "Update now", fontSize = 12.sp) }
                         }
                     }
+                }
+            }
+
+            SectionTitle("🩺 " + if (ar) "سجل التشخيص" else "Diagnostics")
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column {
+                    Text(if (ar) "سجل صغير على جهازك بس (مش بيتبعت لأي حد) بيحفظ سبب الأعطال والتوقفات من غير المفاتيح. لو حاجة فشلت، اضغط «شارك السجل» وابعته."
+                        else "A small log that stays on your phone (never uploaded) recording why things crashed or stopped, with keys removed. If something fails, tap Share log and send it.",
+                        fontSize = 11.sp, color = V2.TextDim)
+                    var diagMsg by remember { mutableStateOf<String?>(null) }
+                    Row(Modifier.padding(top = 8.dp)) {
+                        OutlinedButton(onClick = {
+                            val text = com.ahcrazy.video2.data.DiagLog.recent()
+                            if (text.isBlank()) diagMsg = if (ar) "السجل فاضي، مفيش أعطال متسجلة ✓" else "The log is empty ✓"
+                            else {
+                                val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                                    .putExtra(Intent.EXTRA_SUBJECT, "Kadr diagnostics").putExtra(Intent.EXTRA_TEXT, "$appVersion\n$text")
+                                runCatching { ctx.startActivity(Intent.createChooser(send, null)) }
+                            }
+                        }) { Text(if (ar) "شارك السجل" else "Share log", fontSize = 12.sp) }
+                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        OutlinedButton(onClick = {
+                            com.ahcrazy.video2.data.DiagLog.clear()
+                            diagMsg = if (ar) "اتمسح السجل" else "Log cleared"
+                        }) { Text(if (ar) "امسح السجل" else "Clear log", fontSize = 12.sp) }
+                    }
+                    diagMsg?.let { Text(it, fontSize = 12.sp, color = V2.Mint, modifier = Modifier.padding(top = 6.dp)) }
                 }
             }
 

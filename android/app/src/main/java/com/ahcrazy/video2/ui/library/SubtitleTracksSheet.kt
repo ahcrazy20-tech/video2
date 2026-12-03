@@ -31,7 +31,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +62,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 private val translateTargets = listOf(SubLang.AR, SubLang.EN, SubLang.FR, SubLang.ES, SubLang.DE, SubLang.TR, SubLang.RU, SubLang.IT)
 
@@ -77,7 +77,7 @@ private fun trackTitle(key: String, ar: Boolean): String {
 internal fun SubtitleTracksSheet(videoId: String, ar: Boolean, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val app = (ctx as Activity).app()
-    val videos by app.library.videos.collectAsState()
+    val videos by app.library.videos.collectAsStateWithLifecycle()
     val video = videos.firstOrNull { it.id == videoId }
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<String?>(null) }

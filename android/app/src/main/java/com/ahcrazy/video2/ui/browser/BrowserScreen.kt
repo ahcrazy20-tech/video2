@@ -59,6 +59,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,11 +74,11 @@ internal fun BrowserScreen(
     val scope = rememberCoroutineScope()
     val tab = session.current
     val snackbars = remember { SnackbarHostState() }
-    val filterAds by app.settings.adBlockFilterVideoAds.collectAsState(initial = true)
-    val adMode by app.settings.browserAdMode.collectAsState(initial = null)
+    val filterAds by app.settings.adBlockFilterVideoAds.collectAsStateWithLifecycle(initialValue = true)
+    val adMode by app.settings.browserAdMode.collectAsStateWithLifecycle(initialValue = null)
     val adPaused = tab.adBlockPaused
     val effectiveAdMode = adMode ?: tab.savedAdMode
-    val preferredHeight by app.settings.downloadMaxHeight.collectAsState(initial = 0)
+    val preferredHeight by app.settings.downloadMaxHeight.collectAsStateWithLifecycle(initialValue = 0)
     var shown by remember { mutableStateOf("") }
     var recovering by remember { mutableStateOf(false) }
     var external by remember { mutableStateOf<ExternalVideoChoice?>(null) }

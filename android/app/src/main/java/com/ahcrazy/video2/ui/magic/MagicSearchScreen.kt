@@ -40,7 +40,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +71,7 @@ import com.ahcrazy.video2.ui.components.GlassCard
 import com.ahcrazy.video2.ui.theme.V2
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 val sourceLabels = mapOf(
     "archive" to ("أرشيف الإنترنت" to "🏛"), "youtube" to ("يوتيوب" to "▶️"),
@@ -96,11 +96,11 @@ internal fun MagicSearchScreen(
     onPlayStream: (String, String) -> Unit, onOpenInBrowser: (String) -> Unit, onOpenDownloads: () -> Unit
 ) {
     val app = (LocalContext.current as android.app.Activity).app()
-    val jobs by app.downloads.jobs.collectAsState()
+    val jobs by app.downloads.jobs.collectAsStateWithLifecycle()
     var showSyntax by remember { mutableStateOf(false) }
     var smart by remember { mutableStateOf<SmartDownloadRequest?>(null) }
     var external by remember { mutableStateOf<ExternalVideoChoice?>(null) }
-    val preferredHeight by app.settings.downloadMaxHeight.collectAsState(initial = 0)
+    val preferredHeight by app.settings.downloadMaxHeight.collectAsStateWithLifecycle(initialValue = 0)
 
     fun runSearch() {
         val q = MagicQuery.parse(state.text)

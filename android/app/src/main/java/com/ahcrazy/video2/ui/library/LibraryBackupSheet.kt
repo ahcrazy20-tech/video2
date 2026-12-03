@@ -19,7 +19,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -31,14 +30,15 @@ import com.ahcrazy.video2.data.backup.LibraryTransfer
 import com.ahcrazy.video2.data.backup.LibraryTransferResult
 import com.ahcrazy.video2.ui.theme.V2
 import java.time.LocalDate
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LibraryBackupSheet(app: Video2Application, ar: Boolean, video: SavedVideo?, singleId: String?,
                                 canSave: Boolean, onDismiss: () -> Unit) {
     val backup = app.libraryBackup
-    val work by app.offlineWork.status.collectAsState()
-    val result by backup.result.collectAsState()
+    val work by app.offlineWork.status.collectAsStateWithLifecycle()
+    val result by backup.result.collectAsStateWithLifecycle()
     val active = work
     val transfer = LibraryTransfer.entries.firstOrNull { it.kind == active?.kind }
     val enabled = active == null

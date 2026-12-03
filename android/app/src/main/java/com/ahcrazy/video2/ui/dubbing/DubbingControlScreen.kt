@@ -21,7 +21,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +65,7 @@ import java.util.Locale
 import com.ahcrazy.video2.data.dubbing.DubExport
 import com.ahcrazy.video2.data.dubbing.DubExportKind
 import com.ahcrazy.video2.data.dubbing.exportStem
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 internal data class DubBoard(val rows: List<DubRow>, val keyCount: Int, val parkedKeys: Int, val groqReady: Boolean)
 
@@ -78,7 +78,7 @@ internal fun DubbingControlScreen(ar: Boolean, sheetOpen: Boolean, onBack: () ->
                                   onContinue: (SavedVideo, Boolean) -> Unit, onPlay: (SavedVideo) -> Unit) {
     val ctx = LocalContext.current
     val app = (ctx as android.app.Activity).app()
-    val videos by app.library.videos.collectAsState()
+    val videos by app.library.videos.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var refresh by remember { mutableIntStateOf(0) }
     var restart by remember { mutableStateOf<SavedVideo?>(null) }

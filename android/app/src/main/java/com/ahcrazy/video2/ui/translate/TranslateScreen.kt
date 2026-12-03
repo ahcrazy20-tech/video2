@@ -35,7 +35,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -79,16 +78,17 @@ import com.ahcrazy.video2.ui.theme.ScreenTitle
 import com.ahcrazy.video2.ui.theme.V2
 import com.ahcrazy.video2.ui.theme.appear
 import java.util.Locale
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected: () -> Unit,
                     onReviewJob: (TranslationJob) -> Unit) {
     val app = (LocalContext.current as android.app.Activity).app()
-    val jobs by app.translations.jobs.collectAsState()
-    val videos by app.library.videos.collectAsState()
-    val localWork by app.offlineWork.status.collectAsState()
-    val installed by app.offlineModels.models.collectAsState()
+    val jobs by app.translations.jobs.collectAsStateWithLifecycle()
+    val videos by app.library.videos.collectAsStateWithLifecycle()
+    val localWork by app.offlineWork.status.collectAsStateWithLifecycle()
+    val installed by app.offlineModels.models.collectAsStateWithLifecycle()
     var showNew by remember { mutableStateOf(false) }
     var showModels by remember { mutableStateOf(false) }
     var showGlossary by rememberSaveable { mutableStateOf(false) }
@@ -300,8 +300,8 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
     var stt by remember { mutableStateOf(STTProvider.AUTO) }
     var refiner by remember { mutableStateOf(RefinerProvider.AUTO) }
     var translator by remember { mutableStateOf(TranslatorProvider.AUTO) }
-    val models by app.offlineModels.models.collectAsState()
-    val work by app.offlineWork.status.collectAsState()
+    val models by app.offlineModels.models.collectAsStateWithLifecycle()
+    val work by app.offlineWork.status.collectAsStateWithLifecycle()
     val offline = mode == TranslationMode.ON_DEVICE
     val canGate = supportsSilenceGate(source.code, speech)
     val silenceGate = canGate && gateRequested
@@ -495,9 +495,9 @@ private fun OfflineModelPanel(
     app: Video2Application, ar: Boolean, speech: OfflineModel, onSelect: (OfflineModel) -> Unit,
     translator: OfflineModel, onTranslator: (OfflineModel) -> Unit, silenceGate: Boolean = false
 ) {
-    val models by app.offlineModels.models.collectAsState()
-    val issue by app.offlineModels.issue.collectAsState()
-    val work by app.offlineWork.status.collectAsState()
+    val models by app.offlineModels.models.collectAsStateWithLifecycle()
+    val issue by app.offlineModels.issue.collectAsStateWithLifecycle()
+    val work by app.offlineWork.status.collectAsStateWithLifecycle()
     val downloading = work?.takeIf { it.kind == OfflineWorkKind.DOWNLOAD }
     var remove by remember { mutableStateOf<OfflineModel?>(null) }
     val pack = OfflineModel.pack(speech, translator, silenceGate)
@@ -591,10 +591,10 @@ private fun OfflineModelPanel(
 
 @Composable
 private fun ModelFolderPanel(app: Video2Application, ar: Boolean) {
-    val folder by app.offlineModels.folder.collectAsState()
-    val count by app.offlineModels.transferCount.collectAsState()
-    val models by app.offlineModels.models.collectAsState()
-    val work by app.offlineWork.status.collectAsState()
+    val folder by app.offlineModels.folder.collectAsStateWithLifecycle()
+    val count by app.offlineModels.transferCount.collectAsStateWithLifecycle()
+    val models by app.offlineModels.models.collectAsStateWithLifecycle()
+    val work by app.offlineWork.status.collectAsStateWithLifecycle()
     val transfer = work?.takeIf { it.kind in setOf(OfflineWorkKind.MODEL_BACKUP, OfflineWorkKind.MODEL_RESTORE) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) result.data?.data?.let(app.offlineModels::chooseFolder)

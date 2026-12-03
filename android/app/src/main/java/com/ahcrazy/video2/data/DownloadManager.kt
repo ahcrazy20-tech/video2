@@ -234,6 +234,7 @@ class DownloadManager internal constructor(private val ctx: Context, private val
                 throw e
             } catch (e: Exception) {
                 if (isActive) {
+                    DiagLog.log("download", "failed", e)
                     if (e is ProtectedMedia) cleanUnfinished(id)
                     // Display only: what actually broke, so a generic "network" message can be diagnosed.
                     val trace = if (e is IOException && e !is MediaDownloadException) runCatching { "\n" + transferTrace(id, e) }

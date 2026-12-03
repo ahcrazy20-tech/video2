@@ -73,6 +73,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 fun LibraryScreen(
@@ -83,11 +84,11 @@ fun LibraryScreen(
     val ctx = LocalContext.current
     val app = (ctx as android.app.Activity).app()
     val library = app.library
-    val videos by library.videos.collectAsState()
-    val folders by library.folders.collectAsState()
-    val digests by app.videoNotes.notes.collectAsState()
-    val digestBusy by app.videoNotes.busy.collectAsState()
-    val digestError by app.videoNotes.error.collectAsState()
+    val videos by library.videos.collectAsStateWithLifecycle()
+    val folders by library.folders.collectAsStateWithLifecycle()
+    val digests by app.videoNotes.notes.collectAsStateWithLifecycle()
+    val digestBusy by app.videoNotes.busy.collectAsStateWithLifecycle()
+    val digestError by app.videoNotes.error.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val snackbars = remember { SnackbarHostState() }
@@ -103,7 +104,7 @@ fun LibraryScreen(
     var importing by remember { mutableStateOf(false) }
     var archiveSheet by rememberSaveable { mutableStateOf(false) }
     var archiveVideoId by rememberSaveable { mutableStateOf<String?>(null) }
-    val archiveResult by app.libraryBackup.result.collectAsState()
+    val archiveResult by app.libraryBackup.result.collectAsStateWithLifecycle()
     LaunchedEffect(archiveResult) {
         if (archiveResult?.let { it.action == LibraryTransfer.RESTORE && it.report != null } == true) {
             query = ""

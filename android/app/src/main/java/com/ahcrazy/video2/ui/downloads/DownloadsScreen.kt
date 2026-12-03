@@ -13,7 +13,6 @@ import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material3.*
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,14 +48,15 @@ import com.ahcrazy.video2.ui.components.formatCooldown
 import com.ahcrazy.video2.ui.theme.V2
 import com.ahcrazy.video2.ui.theme.GlowProgress
 import com.ahcrazy.video2.ui.theme.appear
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DownloadsScreen(ar: Boolean, onOpenSource: (DownloadJob) -> Unit, onOpenLibrary: () -> Unit) {
     val app = (LocalContext.current as android.app.Activity).app()
-    val jobs by app.downloads.jobs.collectAsState()
-    val rules by app.downloads.rules.rules.collectAsState()
-    val waiting by app.downloads.rules.waiting.collectAsState()
+    val jobs by app.downloads.jobs.collectAsStateWithLifecycle()
+    val rules by app.downloads.rules.rules.collectAsStateWithLifecycle()
+    val waiting by app.downloads.rules.waiting.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var addOpen by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
