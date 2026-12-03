@@ -525,7 +525,22 @@ class TranslationManager internal constructor(
      */
     private suspend fun CoroutineScope.transcribeCloud(job: TranslationJob, video: File, dir: File): List<SubCue> {
         patch(job.id) { it.copy(phase = TranslationPhase.EXTRACTING, progress = 0.05) }
-        val parts = AudioExtractor.extractLarge(video, File(dir, "audio")) { ensureActive() }
+        // Some containers (Matroska, WebM, TS...) are not opened by the platform extractor: convert the audio with Media3 and go on.
+        var audioFile = video
+        val parts = try {
+            AudioExtractor.extractLarge(video, File(dir, "audio")) { ensureActive() }
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
+        catch (first: Exception) {
+            patch(job.id, progressOnly = true) { it.copy(message = "صيغة الفيديو مش مدعومة مباشرة، بحوّل الصوت الأول…") }
+            try {
+                audioFile = AudioTranscode.toM4a(appContext, video, File(dir, "audio-converted.m4a"))
+                File(dir, "audio").deleteRecursively()
+                AudioExtractor.extractLarge(audioFile, File(dir, "audio")) { ensureActive() }
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
+            catch (second: Exception) {
+                throw IllegalStateException("ما قدرناش نقرا صوت الفيديو ده (الصيغة مش مدعومة أو الملف تالف). جرّب تنزّله تاني أو بصيغة MP4. التفاصيل: ${first.message?.take(80)}")
+            }
+        }
         val finished = AtomicInteger()
         val lastGemini = java.util.concurrent.atomic.AtomicReference<GeminiTranslateEvent?>(null)
         val wantsGemini = job.sttProvider == "auto" || job.sttProvider == "gemini"
@@ -565,6 +580,7 @@ class TranslationManager internal constructor(
             if (isActive) report()
             cues
         }
+        val audioSource = audioFile
         val first = mutableListOf<SubCue>()
         parts.zip(results).forEachIndexed { partIndex, (part, cues) ->
             cues.filter { it.original.isNotBlank() }.forEach { c ->
@@ -574,7 +590,7 @@ class TranslationManager internal constructor(
                     speaker = if (c.speaker.isBlank()) "" else "p$partIndex:${c.speaker}")
             }
         }
-        val all: List<SubCue> = if (first.isEmpty()) first else fillGaps(job, video, dir, first, parts, router, source)
+        val all: List<SubCue> = if (first.isEmpty()) first else fillGaps(job, audioSource, dir, first, parts, router, source)
         if (all.isEmpty()) throw IllegalStateException("التفريغ رجع فاضي — راجع المفتاح أو جرّب فيديو تاني")
         patch(job.id) { it.copy(message = null) }
         // Long utterances become several short cues so each subtitle fits the screen and is translated on its own.
