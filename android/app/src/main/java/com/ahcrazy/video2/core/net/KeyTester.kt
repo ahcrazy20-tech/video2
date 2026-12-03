@@ -73,7 +73,6 @@ class KeyTester(private val http: OkHttpClient = OkHttpClient.Builder()
             in AppSettings.geminiSlots -> chat("gemini", apiKey).let { r -> // backup Gemini keys are tested like the main one
                 if (r.status == KeyStatus.INVALID) r else r.copy(project = geminiProjectNumber(apiKey))
             }
-            "elevenlabs" -> simple("https://api.elevenlabs.io/v1/user", mapOf("xi-api-key" to apiKey))
             else -> KeyTestResult(KeyStatus.UNSUPPORTED)
         }
     } catch (e: java.io.IOException) {

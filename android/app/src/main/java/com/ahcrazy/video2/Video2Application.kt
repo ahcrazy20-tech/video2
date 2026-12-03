@@ -43,6 +43,7 @@ class Video2Application : Application() {
     override fun onCreate() {
         super.onCreate()
         settings = AppSettings(this)
+        runCatching { settings.purgeRetiredKeys() }
         com.ahcrazy.video2.core.net.UsageLedgers.shared = com.ahcrazy.video2.core.net.UsageLedger(
             getSharedPreferences("gemini-usage", MODE_PRIVATE)).also { ledger ->
             // Keys a key test found in the same Google project share one quota, so a spent model is spent for all of them.

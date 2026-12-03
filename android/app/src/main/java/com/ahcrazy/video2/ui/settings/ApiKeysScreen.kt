@@ -54,7 +54,8 @@ import kotlinx.coroutines.withContext
 private data class KeyProvider(val id: String, val name: String, val link: String)
 private val providers = AppSettings.apiKeyRows.map { (id, title, link) -> KeyProvider(id, title.removePrefix("مفتاح "), link) }
 /** Reads a saved key and tests it against its own provider. */
-internal class KeyTests(val readKey: (String) -> String?, val tester: KeyTester = KeyTester())
+internal class KeyTests(val readKey: (String) -> String?, val tester: KeyTester = KeyTester(),
+                        val readKeys: (String) -> List<String> = { listOfNotNull(readKey(it)) })
 
 /** Short Arabic/English label for one test result. */
 internal fun keyStatusLabel(ar: Boolean, s: KeyStatus) = when (s) {
@@ -102,7 +103,8 @@ internal fun ApiKeysEntry(ar: Boolean, onOpen: () -> Unit) {
 @Composable
 internal fun ApiKeysScreen(
     ar: Boolean, hasKey: (String) -> Boolean, saveKey: (String, String) -> Unit, deleteKey: (String) -> Unit,
-    initialProvider: String? = null, geminiChecks: GeminiKeyChecks? = null, keyTests: KeyTests? = null, onBack: () -> Unit,
+    initialProvider: String? = null, geminiChecks: GeminiKeyChecks? = null, keyTests: KeyTests? = null,
+    keyHints: (String) -> List<String> = { emptyList() }, removeKeyAt: (String, Int) -> Unit = { _, _ -> }, onBack: () -> Unit,
 ) {
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
@@ -118,6 +120,10 @@ internal fun ApiKeysScreen(
     val appCtx = LocalContext.current
     val store = remember { if (keyTests != null) KeyTestStore(appCtx) else null }
     val results = remember { mutableStateMapOf<String, KeyTestResult>() }
+    val perKey = remember { mutableStateMapOf<String, List<KeyStatus>>() }
+    val hints = remember { mutableStateMapOf<String, List<String>>() }
+    var sectionClosed by rememberSaveable { mutableStateOf(setOf("gemini-backup")) }
+    fun reloadHints(id: String) { hints[id] = keyHints(id) }
     var testingAll by remember { mutableStateOf(false) }
     var confirmClean by remember { mutableStateOf(false) }
     var cleanMsg by remember { mutableStateOf<String?>(null) }
@@ -125,8 +131,18 @@ internal fun ApiKeysScreen(
     suspend fun testOne(id: String): KeyTestResult? {
         val tests = keyTests ?: return null
         return withContext(Dispatchers.IO) {
-            val key = tests.readKey(id) ?: return@withContext null
-            tests.tester.test(id, key)
+            val keys = tests.readKeys(id)
+            if (keys.isEmpty()) return@withContext null
+            val each = keys.map { tests.tester.test(id, it) }
+            perKey[id] = each.map { it.status }
+            // Several keys: the provider counts as working when any key works; it is only "invalid" (removable) when every key is.
+            val ok = each.firstOrNull { it.status == KeyStatus.VALID }
+            val models = each.flatMap { it.models }.distinct()
+            when {
+                ok != null -> ok.copy(models = models)
+                each.all { it.status == KeyStatus.INVALID } -> each.first()
+                else -> each.firstOrNull { it.status == KeyStatus.RATE_LIMITED } ?: each.first()
+            }
         }?.also { results[id] = it; store?.save(id, it) }
     }
 
@@ -134,6 +150,7 @@ internal fun ApiKeysScreen(
         readFailed = false
         try {
             saved = withContext(Dispatchers.IO) { providers.mapNotNull { it.id.takeIf(hasKey) }.toSet() }
+            withContext(Dispatchers.IO) { AppSettings.multiKeyProviders.forEach { hints[it] = keyHints(it) } }
             store?.let { st -> saved?.forEach { id -> st.load(id)?.let { results.putIfAbsent(id, it) } } }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { readFailed = true }
@@ -187,6 +204,15 @@ internal fun ApiKeysScreen(
             stored == null -> CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).padding(16.dp).size(28.dp))
             active != null -> key(active.id) {
                 KeyEditor(ar, active, active.id in stored, busy, status, writeFailed,
+                    keyList = hints[active.id].orEmpty().takeIf { active.id in AppSettings.multiKeyProviders }, perKey = perKey[active.id],
+                    onRemoveAt = { i ->
+                        scope.launch {
+                            withContext(Dispatchers.IO) { removeKeyAt(active.id, i); hints[active.id] = keyHints(active.id) }
+                            results.remove(active.id); perKey.remove(active.id); store?.clear(active.id)
+                            if (hints[active.id].isNullOrEmpty()) saved = stored - active.id
+                            status = if (ar) "المفتاح اتمسح" else "Key removed"
+                        }
+                    },
                     checks = geminiChecks.takeIf { active.id == "gemini" }, result = results[active.id],
                     onTest = if (keyTests == null) null else ({ testOne(active.id); Unit }), onChange = { newKey ->
                     if (!busy) {
@@ -197,8 +223,9 @@ internal fun ApiKeysScreen(
                             try {
                                 withContext(Dispatchers.IO) {
                                     if (newKey == null) deleteKey(active.id) else saveKey(active.id, newKey)
+                                    if (active.id in AppSettings.multiKeyProviders) hints[active.id] = keyHints(active.id)
                                 }
-                                results.remove(active.id); store?.clear(active.id)
+                                results.remove(active.id); perKey.remove(active.id); store?.clear(active.id)
                                 saved = if (newKey == null) stored - active.id else stored + active.id
                                 status = if (newKey == null) {
                                     if (ar) "المفتاح اتمسح من الجهاز" else "Key removed from this device"
@@ -250,18 +277,44 @@ internal fun ApiKeysScreen(
                     if (matches.isEmpty()) item("no-match") {
                         Text(if (ar) "مفيش مزود بالاسم ده" else "No matching provider", Modifier.padding(vertical = 14.dp), color = V2.TextDim)
                     }
-                    items(matches, key = { it.id }) { selected ->
+                    val sections = listOf(
+                        Triple("main", if (ar) "الأساسي" else "Core", listOf("groq", "gemini")),
+                        Triple("gemini-backup", if (ar) "مفاتيح Gemini الاحتياطية (2–10)" else "Gemini backup keys (2–10)", AppSettings.geminiSlots.drop(1)),
+                        Triple("transcribe", if (ar) "التفريغ الصوتي" else "Transcription", listOf("deepgram", "assemblyai")),
+                        Triple("translate", if (ar) "الترجمة" else "Translation", listOf("cohere", "cerebras", "sambanova", "nvidia", "openrouter", "zai")),
+                        Triple("dub", if (ar) "الدبلجة" else "Dubbing", listOf("azure", "googletts")),
+                    )
+                    for ((sid, title, ids) in sections) {
+                        val inSection = ids.mapNotNull { id -> matches.firstOrNull { it.id == id } }
+                        if (inSection.isEmpty()) continue
+                        val closed = term.isEmpty() && sid in sectionClosed
+                        item("hdr-$sid") {
+                            val n = ids.count { it in stored }
+                            Row(Modifier.fillMaxWidth().padding(top = 12.dp).clickable(enabled = term.isEmpty() && sid != "main") {
+                                sectionClosed = if (sid in sectionClosed) sectionClosed - sid else sectionClosed + sid
+                            }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(title, Modifier.weight(1f), color = V2.Accent, style = MaterialTheme.typography.titleSmall)
+                                if (n > 0) Text(if (ar) "$n محفوظ" else "$n saved", color = V2.TextDim, style = MaterialTheme.typography.labelMedium)
+                                if (term.isEmpty() && sid != "main") Text(if (closed) "  ▸" else "  ▾", color = V2.TextDim)
+                            }
+                            HorizontalDivider(color = V2.Accent.copy(alpha = .4f))
+                        }
+                        if (!closed) items(inSection, key = { it.id }) { selected ->
                         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).pressScale(.985f).testTag("settings.apiKeys.provider.${selected.id}")
                             .clickable(role = Role.Button) { focus.clearFocus(); provider = selected; status = null }
                             .padding(horizontal = 6.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(selected.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                             val r = results[selected.id]
-                            if (selected.id in stored) Text(if (r != null) keyStatusLabel(ar, r.status) else if (ar) "محفوظ" else "Saved",
+                            if (selected.id in AppSettings.multiKeyProviders && (hints[selected.id]?.size ?: 0) > 0) Text(
+                                (if (ar) "${hints[selected.id]?.size} مفتاح" else "${hints[selected.id]?.size} keys") + (r?.let { " · " + keyStatusLabel(ar, it.status) } ?: ""),
+                                color = if (r?.status == KeyStatus.INVALID) V2.Danger else V2.Mint, style = MaterialTheme.typography.labelMedium)
+                            else if (selected.id in stored) Text(if (r != null) keyStatusLabel(ar, r.status) else if (ar) "محفوظ" else "Saved",
                                 color = if (r?.status == KeyStatus.INVALID) V2.Danger else V2.Mint, style = MaterialTheme.typography.labelMedium)
                             Icon(if (ar) Icons.Filled.ChevronLeft else Icons.Filled.ChevronRight, null, tint = V2.TextDim)
                         }
                         HorizontalDivider(color = V2.Divider)
+                        }
                     }
                 }
             }
@@ -273,6 +326,7 @@ private fun slotName(id: String) = if (id == "gemini") "Gemini 1" else "Gemini $
 
 @Composable
 private fun KeyEditor(ar: Boolean, provider: KeyProvider, saved: Boolean, busy: Boolean, status: String?, writeFailed: Boolean,
+                      keyList: List<String>?, perKey: List<KeyStatus>?, onRemoveAt: (Int) -> Unit,
                       checks: GeminiKeyChecks?, result: KeyTestResult?, onTest: (suspend () -> Unit)?, onChange: (String?) -> Unit) {
     val focus = LocalFocusManager.current
     val uri = LocalUriHandler.current
@@ -331,14 +385,31 @@ private fun KeyEditor(ar: Boolean, provider: KeyProvider, saved: Boolean, busy: 
 
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(if (saved) (if (ar) "فيه مفتاح محفوظ. لو عايز تستبدله، الصق المفتاح الجديد." else "A key is saved. Paste a new one to replace it.")
+        if (keyList != null) {
+            Text(if (ar) "المفاتيح بتتجرّب بالترتيب؛ لو مفتاح أو موديل وقف (حد استخدام أو رصيد خلص أو مفتاح غلط) بيكمّل على اللي بعده تلقائي، وبعدين المزود التاني."
+                else "Keys are tried in order; when a key or model stops (limit, no credit, bad key) the next key takes over, then the next provider.",
+                color = V2.TextDim, style = MaterialTheme.typography.bodyMedium)
+            if (keyList.isEmpty()) Text(if (ar) "لسه مفيش مفاتيح." else "No keys yet.", style = MaterialTheme.typography.bodyMedium)
+            keyList.forEachIndexed { i, hint ->
+                Row(Modifier.fillMaxWidth().testTag("settings.apiKeys.keyRow.$i"), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${i + 1}.  \u2066$hint\u2069", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    perKey?.getOrNull(i)?.let { st ->
+                        Text(keyStatusLabel(ar, st), Modifier.padding(horizontal = 6.dp), style = MaterialTheme.typography.labelSmall,
+                            color = if (st == KeyStatus.INVALID) V2.Danger else V2.Mint)
+                    }
+                    TextButton(onClick = { onRemoveAt(i) }, enabled = !locked) { Text(if (ar) "حذف" else "Delete", color = V2.Danger) }
+                }
+                HorizontalDivider(color = V2.Divider)
+            }
+        } else Text(if (saved) (if (ar) "فيه مفتاح محفوظ. لو عايز تستبدله، الصق المفتاح الجديد." else "A key is saved. Paste a new one to replace it.")
             else if (ar) "الصق المفتاح بتاعك من صفحة المزود." else "Paste your key from the provider's site.",
             color = V2.TextDim, style = MaterialTheme.typography.bodyMedium)
         OutlinedTextField(draft, { draft = it }, Modifier.fillMaxWidth().testTag("settings.apiKeys.input"),
-            enabled = !locked, label = { Text(if (ar) "المفتاح الجديد" else "New key") }, singleLine = true,
+            enabled = !locked, label = { Text(if (keyList != null) (if (ar) "ضيف مفتاح أو أكتر (سطر لكل مفتاح)" else "Add one or more keys (one per line)")
+                else if (ar) "المفتاح الجديد" else "New key") }, singleLine = keyList == null, minLines = if (keyList != null) 2 else 1,
             visualTransformation = PasswordVisualTransformation(),
             textStyle = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Ltr),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = if (keyList != null) ImeAction.Default else ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { save() }))
         TextButton(onClick = { linkFailed = runCatching { uri.openUri(provider.link) }.isFailure }) {
             Text(if (ar) "احصل على مفتاح مجاني ↗" else "Get a free key ↗")
@@ -348,7 +419,7 @@ private fun KeyEditor(ar: Boolean, provider: KeyProvider, saved: Boolean, busy: 
             Modifier.fillMaxWidth().testTag("settings.apiKeys.label"), singleLine = true,
             label = { Text(if (ar) "ملاحظة للمفتاح (مثلاً: حساب A)" else "Key note (e.g. Account A)") })
         Button(onClick = ::save, enabled = draft.isNotBlank() && !locked,
-            modifier = Modifier.fillMaxWidth().testTag("settings.apiKeys.save")) { Text(if (ar) "حفظ المفتاح" else "Save key") }
+            modifier = Modifier.fillMaxWidth().testTag("settings.apiKeys.save")) { Text(if (keyList != null) (if (ar) "إضافة" else "Add") else if (ar) "حفظ المفتاح" else "Save key") }
         if (saved && checks != null) {
             Text(if (ar) "اختبار المفتاح المحفوظ بيسأل Google عن الموديلات، من غير توليد أو إرسال فيديو أو ترجمة."
                 else "The saved-key test checks model access at Google without generating audio or sending media or subtitles.",
@@ -373,7 +444,8 @@ private fun KeyEditor(ar: Boolean, provider: KeyProvider, saved: Boolean, busy: 
         if (saved && onTest != null) {
             OutlinedButton(onClick = { testing = true; scope.launch { try { onTest() } finally { testing = false } } }, enabled = !locked && draft.isBlank(),
                 modifier = Modifier.fillMaxWidth().testTag("settings.apiKeys.test")) {
-                Text(if (ar) "اختبر المفتاح (طلب صغير حقيقي)" else "Test key (tiny real request)")
+                Text(if (keyList != null) (if (ar) "اختبر كل المفاتيح (طلب صغير لكل مفتاح)" else "Test every key (one tiny request each)")
+                else if (ar) "اختبر المفتاح (طلب صغير حقيقي)" else "Test key (tiny real request)")
             }
             if (testing) LinearProgressIndicator(Modifier.fillMaxWidth())
             result?.let { r ->
@@ -405,7 +477,7 @@ private fun KeyEditor(ar: Boolean, provider: KeyProvider, saved: Boolean, busy: 
             }
         }
         if (saved) OutlinedButton(onClick = { focus.clearFocus(); confirmRemove = true }, enabled = !locked,
-            modifier = Modifier.fillMaxWidth()) { Text(if (ar) "إزالة المفتاح المحفوظ" else "Remove saved key") }
+            modifier = Modifier.fillMaxWidth()) { Text(if (keyList != null) (if (ar) "إزالة كل المفاتيح" else "Remove all keys") else if (ar) "إزالة المفتاح المحفوظ" else "Remove saved key") }
         if (linkFailed) Text(if (ar) "ما قدرناش نفتح الصفحة" else "Couldn't open the provider's page", color = V2.Danger)
         status?.let { Text(it, color = if (writeFailed) V2.Danger else V2.Mint, style = MaterialTheme.typography.bodySmall) }
     }
