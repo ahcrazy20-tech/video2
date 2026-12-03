@@ -60,6 +60,9 @@ import com.ahcrazy.video2.data.dubbing.analyzeGeminiDub
 import com.ahcrazy.video2.data.dubbing.auditionDub
 import com.ahcrazy.video2.data.dubbing.checkDubSpace
 import com.ahcrazy.video2.data.dubbing.loadAzureDubConfig
+import com.ahcrazy.video2.data.dubbing.loadAzureSpeechFallbackConfig
+import com.ahcrazy.video2.data.dubbing.AzureSpeechFallback
+import com.ahcrazy.video2.data.dubbing.AzureDubEngine
 import com.ahcrazy.video2.data.dubbing.loadDubSource
 import com.ahcrazy.video2.data.dubbing.DubResume
 import com.ahcrazy.video2.data.dubbing.GeminiAttempt
@@ -331,7 +334,11 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         val googleFallback = loadGoogleTtsConfig(app.settings)?.let { google ->
             GoogleCloudSpeechFallback(google) { withContext(Dispatchers.Main.immediate) { usingGroq = true } }
         }
-        val paid = listOfNotNull(groqFallback?.let { "Groq" to it }, googleFallback?.let { "Google" to it })
+        val azureFallback = loadAzureSpeechFallbackConfig(app.settings)?.let { azure ->
+            AzureSpeechFallback(AzureDubEngine(azure)) { withContext(Dispatchers.Main.immediate) { usingGroq = true } }
+        }
+        // Azure first (official Egyptian Arabic male/female voices, 0.5M free characters a month), then Groq and Google.
+        val paid = listOfNotNull(azureFallback?.let { "Azure" to it }, groqFallback?.let { "Groq" to it }, googleFallback?.let { "Google" to it })
         val firstFallback: GeminiSpeechFallback? = when (paid.size) { 0 -> null; 1 -> paid.first().second; else -> OrderedSpeechFallback(paid) }
         // Groq Orpheus and Google Cloud TTS first (if set up), then Edge neural voices (no key, unofficial) so a dub never stops for lack of a voice.
         val fallback = ChainedSpeechFallback(firstFallback, EdgeSpeechFallback(EdgeTtsEngine(ctx.cacheDir)) {
