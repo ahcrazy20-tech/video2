@@ -31,7 +31,15 @@ object AudioExtractor {
     fun extractWhole(input: File, outDir: File, checkCancelled: () -> Unit): AudioPart =
         extractParts(input, outDir, Long.MAX_VALUE, Long.MAX_VALUE, checkCancelled).first()
 
-    private fun extractParts(input: File, outDir: File, maxPartUs: Long, maxPartBytes: Long, checkCancelled: () -> Unit): List<AudioPart> {
+    /** Just the audio between [fromSec] and [toSec] (one small file), for re-transcribing a stretch the first pass left empty. */
+    fun extractWindow(input: File, outDir: File, fromSec: Double, toSec: Double, checkCancelled: () -> Unit): AudioPart? =
+        runCatching {
+            extractParts(input, outDir, Long.MAX_VALUE, Long.MAX_VALUE, checkCancelled,
+                fromUs = (fromSec * 1_000_000).toLong(), toUs = (toSec * 1_000_000).toLong()).firstOrNull()
+        }.getOrNull()
+
+    private fun extractParts(input: File, outDir: File, maxPartUs: Long, maxPartBytes: Long, checkCancelled: () -> Unit,
+                             fromUs: Long = 0L, toUs: Long = Long.MAX_VALUE): List<AudioPart> {
         outDir.mkdirs()
         val isPlaylist = input.extension.equals("m3u8", ignoreCase = true)
         val sources = if (isPlaylist) {
@@ -77,6 +85,8 @@ object AudioExtractor {
                         val timeUs = sourceBaseUs + (extractor.sampleTime - firstUs).coerceAtLeast(0)
                         if (previousUs in 0 until timeUs) frameUs = timeUs - previousUs
                         previousUs = timeUs
+                        if (timeUs < fromUs) { extractor.advance(); continue }
+                        if (timeUs > toUs) break
                         endUs = maxOf(endUs, timeUs + frameUs)
 
                         if (muxer != null && (timeUs - partStartUs >= maxPartUs || partBytes + size > maxPartBytes)) {

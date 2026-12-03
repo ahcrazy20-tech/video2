@@ -45,6 +45,7 @@ import com.ahcrazy.video2.data.offline.readOfflinePerformance
 import com.ahcrazy.video2.data.offline.supportsLocalPair
 import com.ahcrazy.video2.data.offline.supportsSilenceGate
 import com.ahcrazy.video2.data.offline.toJson
+import com.ahcrazy.video2.core.util.TranscriptGaps
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -561,20 +562,54 @@ class TranslationManager internal constructor(
             if (isActive) report()
             cues
         }
-        val all = mutableListOf<SubCue>()
+        val first = mutableListOf<SubCue>()
         parts.zip(results).forEachIndexed { partIndex, (part, cues) ->
             cues.filter { it.original.isNotBlank() }.forEach { c ->
                 // A speaker label only means something inside the request that produced it, so it gets the part number.
-                all += c.copy(index = all.size, startSec = c.startSec + part.offsetSec, endSec = c.endSec + part.offsetSec,
+                first += c.copy(index = first.size, startSec = c.startSec + part.offsetSec, endSec = c.endSec + part.offsetSec,
                     original = SubtitleText.oneLine(c.original),
                     speaker = if (c.speaker.isBlank()) "" else "p$partIndex:${c.speaker}")
             }
         }
+        val all: List<SubCue> = if (first.isEmpty()) first else fillGaps(job, video, dir, first, parts, router, source)
         if (all.isEmpty()) throw IllegalStateException("التفريغ رجع فاضي — راجع المفتاح أو جرّب فيديو تاني")
         patch(job.id) { it.copy(message = null) }
         // Long utterances become several short cues so each subtitle fits the screen and is translated on its own.
         // The same person gets the same speaker label in every 15-minute part (and so the same dubbing voice).
         return SrtCodec.splitLong(com.ahcrazy.video2.core.dubbing.unifySpeakerLabels(all))
+    }
+
+    /**
+     * Second pass over the empty stretches: the first pass can skip a quiet or fast part of a long recording. Each
+     * stretch of 25 seconds or more with no lines is cut out (with a little padding) and transcribed again, at most
+     * six of them, and only lines that don't overlap existing ones are added. Failure here keeps the first pass.
+     */
+    private suspend fun CoroutineScope.fillGaps(job: TranslationJob, video: File, dir: File, cues: List<SubCue>,
+                                                parts: List<AudioPart>, router: GeminiTranslateRouter?, source: SubLang): List<SubCue> {
+        if (router == null) return cues
+        val last = parts.lastOrNull() ?: return cues
+        val total = last.offsetSec + partDurationSec(last.file)
+        var out = cues
+        for ((n, gap) in TranscriptGaps.find(cues, total).withIndex()) {
+            ensureActive()
+            runCatching {
+                val from = (gap.startSec - TranscriptGaps.PAD_SEC).coerceAtLeast(0.0)
+                val to = gap.endSec + TranscriptGaps.PAD_SEC
+                val saved = File(dir, "gap-${from.toInt()}-${to.toInt()}.json")
+                val found = if (saved.exists()) CueJson.read(saved) else {
+                    val window = AudioExtractor.extractWindow(video, File(dir, "gap-audio-$n"), from, to) { ensureActive() }
+                        ?: return@runCatching
+                    val got = GeminiTranscriber.transcribe(router, window.file, source, partDurationSec(window.file))
+                        .filter { it.original.isNotBlank() }
+                        .map { it.copy(startSec = it.startSec + window.offsetSec, endSec = it.endSec + window.offsetSec,
+                            speaker = if (it.speaker.isBlank()) "" else "g$n:${it.speaker}") }
+                    CueJson.write(saved, got)
+                    got
+                }
+                if (found.isNotEmpty()) out = TranscriptGaps.merge(out, found)
+            }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
+        }
+        return out
     }
 
     /** Fills in translations; a reply that does not line up is retried in two smaller halves. */
