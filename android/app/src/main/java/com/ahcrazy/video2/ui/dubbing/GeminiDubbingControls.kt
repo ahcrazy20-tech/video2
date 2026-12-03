@@ -115,10 +115,8 @@ internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: D
             else "Allow sending preview or subtitle text to Gemini to generate speech.", options.allowText, enabled) {
             onOptions(options.copy(allowText = it))
         }
-        GeminiToggle("modelFallback", if (ar) "جرّب بدائل Gemini عند بلوغ الحد" else "Try alternate Gemini models at the limit",
-            options.allowModelFallback, enabled) { onOptions(options.copy(allowModelFallback = it)) }
-        Text(if (ar) "لو سيرفر Gemini زحمة (خطأ 503) بنعيد المحاولة ونجرّب موديل ومفتاح تاني تلقائي في تحليل النبرة والصوت، حتى لو الخيار ده مقفول."
-            else "If Gemini is overloaded (error 503), tone analysis and speech automatically retry and try another model and key, even with this option off.",
+        Text(if (ar) "لما موديل يوصل لحده أو السيرفر يبقى زحمة، بنجرّب تلقائي موديل تاني على نفس المفتاح وبعدين المفتاح اللي بعده، ومفتاح مبيتوقفش غير لما كل موديلاته تخلص."
+            else "When a model reaches its limit or the server is busy, the next model on the same key is tried automatically, then the next key. A key is only stopped once all its models are spent.",
             style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
         SpeedControls(ar, state, options, enabled, onOptions)
         if (state.direction == null && state.savedSteps > 0 && !busy) {
@@ -138,7 +136,7 @@ internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: D
                 Text("• " + it.describe(ar), style = MaterialTheme.typography.bodySmall, color = V2.TextDim, modifier = Modifier.testTag("dubbing.gemini.attempt"))
             }
         }
-        if (options.allowModelFallback) Text(if (ar) "Flash-Lite للتحليل وFlash-Lite TTS للصوت. لو Transcribe وقف، تحديد المتحدثين يبقى تقديري. البدائل مدرجة في Free Tier، لكن الاستخدام على نفس مشروع مفتاحك وحصته وفوترته."
+        Text(if (ar) "Flash-Lite للتحليل وFlash-Lite TTS للصوت. لو Transcribe وقف، تحديد المتحدثين يبقى تقديري. البدائل مدرجة في Free Tier، لكن الاستخدام على نفس مشروع مفتاحك وحصته وفوترته."
             else "Flash-Lite for analysis and Flash-Lite TTS for speech. Speaker assignments are estimated if Transcribe stops. Alternatives are listed on the Free Tier but use the same project's quotas and billing.",
             style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
         state.direction?.let { direction ->

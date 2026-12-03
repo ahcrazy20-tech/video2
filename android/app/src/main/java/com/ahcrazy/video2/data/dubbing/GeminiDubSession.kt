@@ -318,7 +318,14 @@ internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubA
         // A part finished by an earlier attempt costs nothing now; only unfinished parts are sent.
         val result = checkpoint?.loadPart(i, part.start, part.end)
             // Timestamp offsets start at the first sample actually sent (after sample-rate rounding).
-            ?: api.speakers(audio, checkSource).also { checkpoint?.savePart(i, part.start, part.end, it.words, it.estimated) }
+            ?: try {
+                api.speakers(audio, checkSource).also { checkpoint?.savePart(i, part.start, part.end, it.words, it.estimated) }
+            } catch (e: DubFailure) {
+                // Speaker detection never stops the dub: with no usable answer this part simply has no speaker labels
+                // (nothing is saved, so a later resume asks again) and its lines are cast from the text.
+                if (e.issue !in skippableToneIssues) throw e
+                GeminiSpeakerResult(emptyList(), estimated = true)
+            }
         tracker.add(part.copy(start = audio.startFrame, end = audio.endFrame), result.words, result.estimated, ctx::ensureActive)
     }
     val attribution = tracker.finish(plan)

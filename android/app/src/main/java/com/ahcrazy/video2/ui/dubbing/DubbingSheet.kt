@@ -239,7 +239,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             val slots = keys.slots.zip(keys.configs) { slot, config -> "$slot-${config.fingerprint}" }
             val pool = GeminiKeyPool(slots, health.all.mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }.toMap(),
                 persist = { state -> health.edit().clear().apply { state.forEach { (k, v) -> putLong(k, v) } }.apply() })
-            val router = GeminiDubRouter(options.allowModelFallback, update = { event ->
+            val router = GeminiDubRouter(true, update = { event ->
                 withContext(Dispatchers.Main.immediate) {
                     if (event != null && event !is GeminiRoutingEvent.Waiting) attempts = attempts.withEvent(event, System.currentTimeMillis())
                     waiting = event as? GeminiRoutingEvent.Waiting
