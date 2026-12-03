@@ -478,7 +478,10 @@ class TranslationManager internal constructor(
                         val duration = partDurationSec(part.file)
                         GeminiTranscriber.transcribe(r, part.file, source, duration)
                     } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
-                    catch (e: Exception) { null } // exhausted, unreachable or unreadable: the other engines take this part
+                    catch (e: Exception) { // exhausted, unreachable or unreadable: the other engines take this part
+                        patch(job.id, progressOnly = true) { it.copy(message = "جمناي فشل في جزء ${i + 1}: ${e.message?.take(100) ?: e.javaClass.simpleName} — بكمّل بمزود تاني") }
+                        null
+                    }
                 }
                 (viaGemini ?: stt.transcribe(SttClient.order(job.sttProvider) { settings.hasKey(it) }, part.file, job.sourceLang,
                     checkCancelled = { ensureActive() })).also { CueJson.write(saved, it) }

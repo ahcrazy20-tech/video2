@@ -79,6 +79,7 @@ internal fun UsageScreen(ar: Boolean, ledger: UsageLedger?, onBack: () -> Unit) 
                     LimitField(if (ar) "حد كل مفتاح على كل موديل" else "Limit per key and model", ledger.laneLimit(stage)) { ledger.setLaneLimit(stage, it) }
                     if (mine.isEmpty()) Text(if (ar) "مفيش طلبات لسه." else "No requests yet.", fontSize = 12.sp, color = V2.TextDim)
                     mine.forEach { r ->
+                      Column {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("${keyName(r.key, ar)} · ${r.model}", fontSize = 12.sp, modifier = Modifier.weight(1f))
                             val extra = buildString {
@@ -87,6 +88,10 @@ internal fun UsageScreen(ar: Boolean, ledger: UsageLedger?, onBack: () -> Unit) 
                             }
                             Text("${r.requests}$extra", fontSize = 12.sp, color = V2.TextDim)
                         }
+                        ledger.lastError(stage, r.key, r.model)?.takeIf { r.error + r.limited > 0 }?.let {
+                            Text((if (ar) "آخر خطأ: " else "Last error: ") + it, fontSize = 11.sp, color = V2.TextDim)
+                        }
+                      }
                     }
                 }
             }
@@ -117,5 +122,6 @@ private fun LimitField(label: String, value: Int, onSave: (Int) -> Unit) {
     var text by remember(value) { mutableStateOf(if (value == 0) "" else value.toString()) }
     OutlinedTextField(text, { t -> val d = t.filter(Char::isDigit).take(6); text = d; onSave(d.toIntOrNull() ?: 0) },
         label = { Text(label, fontSize = 12.sp) }, placeholder = { Text("0") }, singleLine = true,
+        supportingText = { Text(if (value == 0) "0 = بدون حد" else "$value", fontSize = 11.sp) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
 }

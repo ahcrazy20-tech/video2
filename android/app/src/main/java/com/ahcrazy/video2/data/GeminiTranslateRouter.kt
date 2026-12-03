@@ -148,6 +148,7 @@ class GeminiTranslateRouter internal constructor(
                 (reply as GeminiAttempt.Error).status == 429 -> UsageOutcome.LIMITED
                 else -> UsageOutcome.ERROR
             })
+            (reply as? GeminiAttempt.Error)?.let { ledger()?.noteError(stage, slotKey(pick.key), pick.model, errorNote(it)) }
             when (val r = reply) {
                 is GeminiAttempt.Text -> {
                     synchronized(lock) { streak.remove(lane); busyLanes.remove(lane); preferred = pick.key }
@@ -168,7 +169,8 @@ class GeminiTranslateRouter internal constructor(
             val root = if (r.body.trimStart().startsWith("[")) JSONArray(r.body).optJSONObject(0) else JSONObject(r.body)
             root?.optJSONObject("error")?.optString("message").orEmpty()
         }.getOrDefault("").ifBlank { r.body }
-        return "HTTP ${r.status} " + msg.replace(Regex("\\s+"), " ").take(80)
+        val clean = msg.replace(Regex("\\s+"), " ").take(110)
+        return if (r.status == 0) clean.ifBlank { "no answer (network or empty reply)" } else "HTTP ${r.status} $clean"
     }
 
     private enum class Outcome { PARKED, COOLED, TRANSIENT }
