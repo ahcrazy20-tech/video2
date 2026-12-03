@@ -6,7 +6,9 @@ import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.dubbing.DubLine
 import com.ahcrazy.video2.core.dubbing.DubPlan
 import com.ahcrazy.video2.core.dubbing.MAX_DUB_SECONDS
+import com.ahcrazy.video2.core.dubbing.GeminiAttribution
 import com.ahcrazy.video2.core.dubbing.GeminiDirection
+import com.ahcrazy.video2.core.dubbing.GeminiMatch
 import com.ahcrazy.video2.core.dubbing.GeminiOptions
 import com.ahcrazy.video2.core.dubbing.GeminiPerformance
 import com.ahcrazy.video2.core.dubbing.GeminiRegister
@@ -328,7 +330,12 @@ internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubA
             }
         tracker.add(part.copy(start = audio.startFrame, end = audio.endFrame), result.words, result.estimated, ctx::ensureActive)
     }
-    val attribution = tracker.finish(plan)
+    // No speaker evidence at all (every part failed or found no speech): one voice for everything, marked uncertain,
+    // so the dub goes on instead of stopping.
+    val attribution = try { tracker.finish(plan) } catch (e: DubFailure) {
+        if (e.issue != DubIssue.GEMINI_ANALYSIS) throw e
+        GeminiAttribution(plan.lines.associate { it.number to GeminiMatch(1, uncertain = true, estimated = true) }, listOf(1))
+    }
     val scenes = geminiScenes(plan, audioEnd)
     val votes = mutableMapOf<Int, MutableList<GeminiRegister>>()
     val cues = mutableMapOf<Int, GeminiPerformance>()
