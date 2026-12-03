@@ -55,7 +55,7 @@ class KeyRotationTest {
     @Test fun everyKeyFailingStillBacksOffThenFails() {
         val seen = mutableListOf<String>()
         var slept = 0
-        val c = client(seen) { _, _ -> 503 to "down" }
+        val c = client(seen) { _, _ -> 500 to "down" }
         assertThrows(IllegalStateException::class.java) {
             c.chatKeys("sambanova", listOf("key-A-12345", "key-B-12345"), "s", "u", cooldowns = ModelCooldowns(), sleep = { slept++ })
         }
