@@ -8,6 +8,18 @@ internal fun nextGeminiDailyReset(nowMs: Long): Long =
     ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(nowMs), ZoneId.of("America/Los_Angeles"))
         .toLocalDate().plusDays(1).atStartOfDay(ZoneId.of("America/Los_Angeles")).toInstant().toEpochMilli()
 
+/** How long each kind of refusal rests a key or lane. One place for every stage (transcription, translation, dubbing). */
+internal object GeminiRest {
+    /** A rejected key (401/403/invalid): parked for an hour. */
+    const val BAD_KEY_MS = 60 * 60_000L
+    /** A limit Google did not explain on a lane that was already retried once. */
+    const val UNKNOWN_LIMIT_MS = 10 * 60_000L
+    /** Bare "resource exhausted" answers in a row with no success between them... */
+    const val BARE_LIMIT_STREAK = 3
+    /** ...mean a spent quota: the lane rests this long. */
+    const val BARE_LIMIT_MS = 30 * 60_000L
+}
+
 /**
  * Several Gemini keys, tried in order. A key that hits a daily limit (per task) is parked until its reset and
  * the remembered state is handed to [persist] so a restart doesn't re-hit an exhausted key.

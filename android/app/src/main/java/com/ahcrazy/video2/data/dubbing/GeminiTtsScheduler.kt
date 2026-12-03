@@ -86,8 +86,6 @@ private const val PROBE_MAX_MS = 60 * 60_000L
 private const val MAX_JOB_ATTEMPTS = 6
 private const val RETRY_MARGIN_MS = 250L
 private val TRANSIENT_BACKOFF_MS = longArrayOf(2_000L, 6_000L, 15_000L)
-private const val BAD_KEY_PARK_MS = 60 * 60_000L
-private const val UNKNOWN_LIMIT_PARK_MS = 10 * 60_000L
 
 /**
  * Spreads speech lines over several (key, model) lanes that pull from one shared queue, so throughput grows with the
@@ -352,7 +350,7 @@ internal class TtsScheduler(
                         val advertised = quota?.waitMs ?: DEFAULT_RATE_WAIT_MS
                         // Learn a safer pace only from an explicit requests-per-minute limit.
                         quota?.rpm?.let { rpm -> r.pace = maxOf(r.pace, (60_000L + rpm - 1) / rpm + RETRY_MARGIN_MS) }
-                        if (advertised > MAX_AUTO_RATE_WAIT_MS || r.shortLimits > 4) retire(r.lane, now + UNKNOWN_LIMIT_PARK_MS, persist = false, probe = true, error = laneError)
+                        if (advertised > MAX_AUTO_RATE_WAIT_MS || r.shortLimits > 4) retire(r.lane, now + GeminiRest.UNKNOWN_LIMIT_MS, persist = false, probe = true, error = laneError)
                         else cool(r, advertised.coerceAtLeast(1_000) + RETRY_MARGIN_MS)
                     }
                 }
@@ -360,12 +358,12 @@ internal class TtsScheduler(
             }
             e.issue == DubIssue.GEMINI_KEY_REJECTED || e.issue == DubIssue.GEMINI_AUTH -> {
                 val keyError = LaneError(e.status, LaneError.Kind.KEY)
-                runtime.keys.filter { it.key == r.lane.key }.forEach { retire(it, now + BAD_KEY_PARK_MS, probe = true, error = keyError) } // only this key, not its project
+                runtime.keys.filter { it.key == r.lane.key }.forEach { retire(it, now + GeminiRest.BAD_KEY_MS, probe = true, error = keyError) } // only this key, not its project
                 requeue(job)
             }
             e.issue == DubIssue.GEMINI_MODEL && e.status == 404 -> {
                 val missing = LaneError(404, LaneError.Kind.MODEL_MISSING)
-                runtime.keys.filter { it.model == r.lane.model }.forEach { retire(it, now + BAD_KEY_PARK_MS, persist = false, error = missing) }
+                runtime.keys.filter { it.model == r.lane.model }.forEach { retire(it, now + GeminiRest.BAD_KEY_MS, persist = false, error = missing) }
                 requeue(job)
             }
             e.status == 400 -> {
@@ -374,7 +372,7 @@ internal class TtsScheduler(
                 val rejected = LaneError(400, LaneError.Kind.OTHER)
                 r.error = rejected
                 job.avoid += r.lane
-                if (++r.badRequests >= 2 && r.done == 0) runtime.keys.filter { it.model == r.lane.model }.forEach { retire(it, now + BAD_KEY_PARK_MS, persist = false, error = rejected) }
+                if (++r.badRequests >= 2 && r.done == 0) runtime.keys.filter { it.model == r.lane.model }.forEach { retire(it, now + GeminiRest.BAD_KEY_MS, persist = false, error = rejected) }
                 if (++job.attempts >= MAX_JOB_ATTEMPTS) failJob(job, error) else requeue(job)
             }
             else -> { r.error = LaneError(e.status, LaneError.Kind.OTHER); failJob(job, error) }

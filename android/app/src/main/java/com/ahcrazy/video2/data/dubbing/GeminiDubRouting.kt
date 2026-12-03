@@ -94,8 +94,6 @@ internal sealed interface GeminiRoutingEvent {
 }
 
 private const val MAX_RATE_RETRIES = 4
-private const val UNKNOWN_LIMIT_PARK_MS = 10 * 60_000L
-private const val BAD_KEY_PARK_MS = 60 * 60_000L
 private const val MAX_TRANSIENT_RETRIES = 2
 private val TRANSIENT_BACKOFF_MS = longArrayOf(2_000L, 6_000L)
 private const val TRANSIENT_PIN_MS = 5 * 60_000L
@@ -153,9 +151,9 @@ internal class GeminiDubRouter(
                 lastFailure = e
                 val now = wallClock()
                 val untilMs = when {
-                    badKey -> now + BAD_KEY_PARK_MS
+                    badKey -> now + GeminiRest.BAD_KEY_MS
                     e.quota?.kind in setOf(GeminiQuotaKind.DAILY, GeminiQuotaKind.ZERO, GeminiQuotaKind.PROJECT) -> nextGeminiDailyReset(now)
-                    else -> now + maxOf(UNKNOWN_LIMIT_PARK_MS, e.quota?.waitMs ?: 0L)
+                    else -> now + maxOf(GeminiRest.UNKNOWN_LIMIT_MS, e.quota?.waitMs ?: 0L)
                 }
                 pool.park(key, task, untilMs)
                 val next = pool.pick(task, key + 1) ?: throw e
