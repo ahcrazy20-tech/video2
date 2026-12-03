@@ -113,7 +113,14 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
     }
     var usageOpen by rememberSaveable { mutableStateOf(false) }
     if (usageOpen) {
-        UsageScreen(ar, com.ahcrazy.video2.core.net.UsageLedgers.shared) { usageOpen = false }
+        UsageScreen(ar, com.ahcrazy.video2.core.net.UsageLedgers.shared, probe = {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val keys = com.ahcrazy.video2.data.AppSettings.geminiSlots.mapNotNull { slot -> app.settings.getKey(slot)?.let { slot to it } }
+                val models = (com.ahcrazy.video2.data.GeminiTranscriber.MODELS +
+                    com.ahcrazy.video2.data.dubbing.GeminiDubModel.entries.map { it.id }).distinct()
+                com.ahcrazy.video2.data.GeminiProbe.report(keys, models)
+            }
+        }) { usageOpen = false }
         return
     }
     if (keysOpen) {
