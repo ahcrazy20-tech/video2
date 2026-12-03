@@ -76,9 +76,10 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
             test.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            if (System.getenv("GITHUB_ACTIONS") == "true") test.timeout.set(java.time.Duration.ofMinutes(20))
             if (System.getenv("GITHUB_ACTIONS") == "true") test.addTestListener(object : TestListener {
                 override fun beforeSuite(suite: TestDescriptor) = Unit
-                override fun beforeTest(test: TestDescriptor) = Unit
+                override fun beforeTest(test: TestDescriptor) { println("TEST-START ${test.className}.${test.name}") }
                 override fun afterSuite(suite: TestDescriptor, result: TestResult) = Unit
                 override fun afterTest(test: TestDescriptor, result: TestResult) {
                     if (result.resultType == TestResult.ResultType.FAILURE) {
