@@ -43,8 +43,13 @@ private val azureHttp by lazy {
 internal class AzureDubConfig private constructor(private val endpoint: String, private val key: String) {
     fun request(voice: DubVoice, line: DubLine): Request {
         if (line.text.length > MAX_SSML_BYTES) throw DubFailure(DubIssue.TOO_LARGE, line.number)
-        val payload = azureDubSsml(voice, line.text).toByteArray(Charsets.UTF_8)
-        if (payload.size > MAX_SSML_BYTES) throw DubFailure(DubIssue.TOO_LARGE, line.number)
+        return ssmlRequest(azureDubSsml(voice, line.text), line.number)
+    }
+
+    /** A request for SSML the caller built (escaped text, a voice name from Microsoft's list). */
+    fun ssmlRequest(ssml: String, lineNumber: Int): Request {
+        val payload = ssml.toByteArray(Charsets.UTF_8)
+        if (payload.size > MAX_SSML_BYTES) throw DubFailure(DubIssue.TOO_LARGE, lineNumber)
         return Request.Builder().url(endpoint)
             .header("Ocp-Apim-Subscription-Key", key)
             .header("X-Microsoft-OutputFormat", "riff-24khz-16bit-mono-pcm")
@@ -70,26 +75,35 @@ internal suspend fun loadAzureDubConfig(settings: AppSettings): AzureDubConfig =
 internal class AzureDubEngine(private val config: AzureDubConfig, private val http: Call.Factory = azureHttp) {
     suspend fun synthesize(voice: DubVoice, line: DubLine, output: File): SpeechPcmHint {
         currentCoroutineContext().ensureActive()
-        val request = config.request(voice, line)
+        return execute(config.request(voice, line), line.number, output)
+    }
+
+    /** Speaks ready-made SSML (used by the dubbing fallback, which picks voice and pitch per speaker). */
+    suspend fun synthesizeSsml(ssml: String, lineNumber: Int, output: File): SpeechPcmHint {
+        currentCoroutineContext().ensureActive()
+        return execute(config.ssmlRequest(ssml, lineNumber), lineNumber, output)
+    }
+
+    private suspend fun execute(request: Request, lineNumber: Int, output: File): SpeechPcmHint {
         val wav = suspendCancellableCoroutine { continuation ->
             val call = http.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    continuation.resumeWithException(DubFailure(DubIssue.AZURE_NETWORK, line.number))
+                    continuation.resumeWithException(DubFailure(DubIssue.AZURE_NETWORK, lineNumber))
                 }
 
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         val bytes = response.use {
                             if (!continuation.isActive) return
-                            it.readAudio(line.number)
+                            it.readAudio(lineNumber)
                         }
                         continuation.resume(bytes)
                     } catch (error: DubFailure) {
                         continuation.resumeWithException(error)
                     } catch (_: IOException) {
-                        continuation.resumeWithException(DubFailure(DubIssue.AZURE_NETWORK, line.number))
+                        continuation.resumeWithException(DubFailure(DubIssue.AZURE_NETWORK, lineNumber))
                     }
                 }
             })
