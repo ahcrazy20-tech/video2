@@ -46,6 +46,7 @@ import com.ahcrazy.video2.data.offline.supportsLocalPair
 import com.ahcrazy.video2.data.offline.supportsSilenceGate
 import com.ahcrazy.video2.data.offline.toJson
 import com.ahcrazy.video2.core.util.TranscriptGaps
+import com.ahcrazy.video2.core.util.ChunkSeams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -388,7 +389,7 @@ class TranslationManager internal constructor(
                     .forEach { done[it.index] = it }
                 fun snapshot() = cues.map { done[it.index] ?: it }
                 val usage = ModelUsage()
-                val batches = cues.indices.chunked(30).filter { range -> range.any { !done.containsKey(cues[it].index) } }
+                val batches = cues.indices.chunked(TranslationPrompts.BATCH_LINES).filter { range -> range.any { !done.containsKey(cues[it].index) } }
                 if (batches.isNotEmpty()) {
                     val base = TranslationContext(title = job.videoTitle,
                         notes = translationNotes(job, cues, target, File(dir, "notes-${target.code}.txt")),
@@ -590,6 +591,26 @@ class TranslationManager internal constructor(
         val last = parts.lastOrNull() ?: return cues
         val total = last.offsetSec + partDurationSec(last.file)
         var out = cues
+        // Sentences cut by a part boundary: listen again to a window across each cut (at most 8 of them).
+        for ((n, cut) in ChunkSeams.boundaries(parts.map { it.offsetSec }).take(8).withIndex()) {
+            ensureActive()
+            runCatching {
+                val from = (cut - ChunkSeams.WINDOW_SEC).coerceAtLeast(0.0)
+                val to = (cut + ChunkSeams.WINDOW_SEC).coerceAtMost(total)
+                val saved = File(dir, "seam-${from.toInt()}-${to.toInt()}.json")
+                val found = if (saved.exists()) CueJson.read(saved) else {
+                    val window = AudioExtractor.extractWindow(video, File(dir, "seam-audio-$n"), from, to) { ensureActive() }
+                        ?: return@runCatching
+                    val got = GeminiTranscriber.transcribe(router, window.file, source, partDurationSec(window.file))
+                        .filter { it.original.isNotBlank() }
+                        .map { it.copy(startSec = it.startSec + window.offsetSec, endSec = it.endSec + window.offsetSec,
+                            original = SubtitleText.oneLine(it.original), speaker = if (it.speaker.isBlank()) "" else "s$n:${it.speaker}") }
+                    CueJson.write(saved, got)
+                    got
+                }
+                out = ChunkSeams.apply(out, found, cut)
+            }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
+        }
         for ((n, gap) in TranscriptGaps.find(cues, total).withIndex()) {
             ensureActive()
             runCatching {
