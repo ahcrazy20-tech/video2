@@ -110,6 +110,7 @@ class LibraryStore(ctx: Context) {
         } else f.delete()
         video.thumbnailPath?.let { File(it).delete() }
         video.subtitleFiles.values.forEach { File(it).delete() }
+        video.subtitleTracks.values.forEach { File(it).delete() }
         File(subtitlesDir, video.id).deleteRecursively()
         video.dubbedAudioPath?.let { File(it).delete() }
         File(dubsDir, "${video.id}.music.wav").delete()
@@ -167,6 +168,7 @@ class LibraryStore(ctx: Context) {
         put("extractionMethod", v.extractionMethod); put("folderId", v.folderId ?: JSONObject.NULL)
         put("subtitleFiles", JSONObject(v.subtitleFiles as Map<*, *>))
         put("subtitleTargetLang", v.subtitleTargetLang ?: JSONObject.NULL)
+        put("subtitleTracks", JSONObject(v.subtitleTracks as Map<*, *>))
         put("dubbedAudioPath", v.dubbedAudioPath ?: JSONObject.NULL)
         v.dubbedInfo?.let { d ->
             put("dubbedInfo", JSONObject().put("provider", d.provider).put("voice", d.voice).put("language", d.language)
@@ -187,6 +189,7 @@ class LibraryStore(ctx: Context) {
             buildMap { j.keys().forEach { k -> put(k, j.getString(k)) } }
         } ?: emptyMap(),
         subtitleTargetLang = o.optStringOrNull("subtitleTargetLang"),
+        subtitleTracks = o.optJSONObject("subtitleTracks")?.let { j -> buildMap { j.keys().forEach { k -> put(k, j.getString(k)) } } } ?: emptyMap(),
         dubbedAudioPath = o.optStringOrNull("dubbedAudioPath"),
         dubbedInfo = o.optJSONObject("dubbedInfo")?.let { d ->
             d.optDouble("totalDuration").takeIf { it.isFinite() && it > 0 }?.let {

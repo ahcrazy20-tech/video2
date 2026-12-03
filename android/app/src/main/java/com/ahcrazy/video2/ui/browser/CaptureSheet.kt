@@ -123,6 +123,7 @@ internal fun CaptureSheet(
                             Modifier.padding(12.dp), color = V2.TextDim)
                     }
                 }
+                item { SubtitlePicker(ar, page) }
                 item {
                     if (smartPrimary && onSmart != null) Button(onClick = { onSmart(null) },
                         modifier = Modifier.fillMaxWidth().testTag("browser.capture.smart")) {

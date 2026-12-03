@@ -216,9 +216,15 @@ class DownloadManager internal constructor(private val ctx: Context, private val
                         }
                     }
                     ensureActive()
+                    // Subtitle tracks picked on the page travel with the video; a failure here never fails the download.
+                    val finished = runCatching {
+                        val page = job.media.pageUrl ?: job.media.requestReferer
+                        SubtitleFetcher.attach(library, video, SubtitleCatalog.selectedTracks(page), page)
+                    }.getOrDefault(video)
+                    ensureActive()
                     synchronized(this@DownloadManager) {
                         if (_jobs.value.any { it.id == id && it.state == DownloadState.RUNNING }) {
-                            library.add(video)
+                            library.add(finished)
                             patch(id) { it.copy(state = DownloadState.COMPLETED, progress = 1.0, bytesWritten = video.fileSize, destPath = video.localPath) }
                         }
                     }

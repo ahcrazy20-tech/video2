@@ -179,6 +179,8 @@ data class SavedVideo(
     val durationSec: Double? = null, val fileSize: Long = 0L, val lastPositionSec: Double = 0.0,
     val extractionMethod: String = "", val folderId: String? = null,
     val subtitleFiles: Map<String, String> = emptyMap(), val subtitleTargetLang: String? = null,
+    /** Subtitle tracks saved from the page the video came from: language key → SRT file. */
+    val subtitleTracks: Map<String, String> = emptyMap(),
     val dubbedAudioPath: String? = null, val dubbedInfo: DubbedInfo? = null,
     val lastPlayedAt: Long = 0L
 ) {
