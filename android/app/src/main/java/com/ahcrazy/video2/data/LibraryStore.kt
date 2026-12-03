@@ -128,6 +128,13 @@ class LibraryStore(ctx: Context) {
                 lastPlayedAt = System.currentTimeMillis()))
         }
     }
+    /** Replaces a video's saved page tracks and which of them dubbing uses ("orig" / "target"). */
+    @Synchronized internal fun setSubtitleTracks(id: String, tracks: Map<String, String>, files: Map<String, String>, target: String?): Boolean {
+        val video = byId(id) ?: return false
+        update(video.copy(subtitleTracks = tracks, subtitleFiles = files, subtitleTargetLang = target))
+        return true
+    }
+
     @Synchronized internal fun attachSubtitles(id: String, path: String, files: Map<String, String>, target: String): Boolean {
         val video = byId(id)?.takeIf { it.localPath == path } ?: return false
         update(video.copy(subtitleFiles = files, subtitleTargetLang = target))
