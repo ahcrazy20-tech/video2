@@ -23,6 +23,7 @@ import com.ahcrazy.video2.core.util.SrtCodec
 import com.ahcrazy.video2.core.util.SubtitleText
 import com.ahcrazy.video2.core.util.TranslationContext
 import com.ahcrazy.video2.core.util.TranslationPrompts
+import com.ahcrazy.video2.core.util.TranslationReview
 import com.ahcrazy.video2.data.GeminiTranslateEvent
 import com.ahcrazy.video2.data.GeminiTranslateRouter
 import com.ahcrazy.video2.data.offline.CueJson
@@ -400,6 +401,7 @@ class TranslationManager internal constructor(
                 ensureActive()
                 CueJson.write(checkpoint, snapshot())
                 cues = CueJson.read(checkpoint)
+                cues = reviewTranslation(job, cues, target)
                 // The speech was not heard by Gemini (a text-only engine, or Gemini ran out): estimate the notes from the dialogue.
                 if (cues.none { it.speaker.isNotBlank() }) {
                     patch(job.id, progressOnly = true) { it.copy(message = "بحلّل المتحدثين والنبرة من النص") }
@@ -448,6 +450,30 @@ class TranslationManager internal constructor(
      * Speakers, male/female and tone for lines the transcription did not hear (a text-only engine did the speech), guessed
      * from the dialogue by a language model. Any failure just leaves the lines without notes: the dub then listens to the audio.
      */
+    /**
+     * Second pass over the finished translation by a language model (names, numbers, gender, tone across the whole video).
+     * A batch that fails, comes back misaligned or changes numbers is left as it was: this step never fails the job.
+     */
+    private fun reviewTranslation(job: TranslationJob, cues: List<SubCue>, target: SubLang): List<SubCue> {
+        if (cues.none { it.translated.isNotBlank() }) return cues
+        val (id, key) = chatProvider(job.translatorProvider) ?: return cues
+        val router = if (id == "gemini") translator.geminiRouter(geminiHealth, stage = UsageStage.REVIEW) else null
+        val notesFile = File(File(root, job.id), "notes-${target.code}.txt")
+        val system = TranslationReview.system(target.englishName, if (notesFile.isFile) notesFile.readText() else "",
+            Glossary.forPrompt(glossaryText, target.code))
+        val out = ArrayList<SubCue>(cues.size)
+        for (batch in cues.chunked(TranslationReview.BATCH)) {
+            val revised = runCatching {
+                SubtitleText.parseNumbered(chatVia(id, key, system,
+                    TranslationReview.user(batch.map { it.original }, batch.map { it.translated }), router), batch.size)
+            }.getOrNull()
+            out += if (revised == null) batch else batch.mapIndexed { i, c ->
+                if (TranslationReview.accept(c.original, c.translated, revised[i])) c.copy(translated = revised[i]) else c
+            }
+        }
+        return out
+    }
+
     private fun analyseFromText(job: TranslationJob, cues: List<SubCue>): List<SubCue> = analyseText(cues, job.translatorProvider)
 
     /** Same estimate for lines that have no job (a video whose subtitles were made before notes were saved). */
