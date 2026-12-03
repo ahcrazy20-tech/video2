@@ -381,13 +381,22 @@ internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, p
                                      var device: GeminiSpeechFallback? = null) : GeminiSpeechFallback {
     private var skipFirstUntil = 0L
     private var skipLastUntil = 0L
+    private var preferred: String? = null
     private val failures = linkedMapOf<String, String>()
     override val active: Boolean get() = first?.active == true || last.active || device?.active == true
+    override var lastEngine: String? = null
+        private set
 
     /** Latest failure reason per engine ("Groq", "Edge", "Phone"). */
     val notes: Map<String, String> get() = synchronized(failures) { failures.toMap() }
 
     override suspend fun activate() { (first ?: last).activate() }
+
+    /** Asks for one engine to be tried first (a speaker keeps the engine that spoke their earlier lines); the others stay as backups. */
+    override fun prefer(engine: String?) {
+        preferred = engine?.takeIf { it == EDGE || it == PHONE }
+        first?.prefer(if (preferred == null) engine else null)
+    }
 
     private suspend fun attempt(name: String, engine: GeminiSpeechFallback, line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint? {
         engine.activate()
@@ -401,18 +410,25 @@ internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, p
     }
 
     override suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint {
-        if (first != null && now() >= skipFirstUntil) {
-            attempt("Groq", first, line, direction, output)?.let { return it }
-            skipFirstUntil = now() + SKIP_MS
-        }
         val phone = device
-        if (phone == null || now() >= skipLastUntil) {
-            attempt("Edge", last, line, direction, output)?.let { return it }
-            if (phone != null) skipLastUntil = now() + SKIP_MS
+        val order = buildList { if (first != null) add(FIRST); add(EDGE); if (phone != null) add(PHONE) }
+            .let { all -> preferred?.takeIf { it in all }?.let { p -> listOf(p) + (all - p) } ?: all }
+        for (step in order) when (step) {
+            FIRST -> if (first != null && now() >= skipFirstUntil) {
+                attempt("Groq", first, line, direction, output)?.let { lastEngine = first.lastEngine ?: FIRST; return it }
+                skipFirstUntil = now() + SKIP_MS
+            }
+            EDGE -> if (phone == null || now() >= skipLastUntil) {
+                attempt("Edge", last, line, direction, output)?.let { lastEngine = EDGE; return it }
+                if (phone != null) skipLastUntil = now() + SKIP_MS
+            }
+            PHONE -> if (phone != null) attempt("Phone", phone, line, direction, output)?.let { lastEngine = PHONE; return it }
         }
-        if (phone != null) attempt("Phone", phone, line, direction, output)?.let { return it }
         throw EngineChainFailure(notes.entries.joinToString("; ") { "${it.key}: ${it.value}" }.ifBlank { "no engine" })
     }
 
-    private companion object { const val SKIP_MS = 5 * 60_000L }
+    private companion object {
+        const val SKIP_MS = 5 * 60_000L
+        const val FIRST = "first"; const val EDGE = "Edge"; const val PHONE = "Phone"
+    }
 }

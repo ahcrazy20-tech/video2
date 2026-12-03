@@ -33,6 +33,9 @@ import com.ahcrazy.video2.core.dubbing.DubPlan
 import com.ahcrazy.video2.core.dubbing.MAX_DUB_SECONDS
 import com.ahcrazy.video2.core.dubbing.GeminiDirection
 import com.ahcrazy.video2.core.dubbing.GeminiOptions
+import com.ahcrazy.video2.core.dubbing.QUOTA_WAIT_CHOICES
+import com.ahcrazy.video2.core.dubbing.QuotaMode
+import com.ahcrazy.video2.core.dubbing.stepQuotaWait
 import com.ahcrazy.video2.core.dubbing.GeminiRegister
 import com.ahcrazy.video2.core.dubbing.geminiPresets
 import com.ahcrazy.video2.data.dubbing.GeminiDubModel
@@ -118,7 +121,8 @@ internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: D
         Text(if (ar) "لما موديل يوصل لحده أو السيرفر يبقى زحمة، بنجرّب تلقائي موديل تاني على نفس المفتاح وبعدين المفتاح اللي بعده، ومفتاح مبيتوقفش غير لما كل موديلاته تخلص."
             else "When a model reaches its limit or the server is busy, the next model on the same key is tried automatically, then the next key. A key is only stopped once all its models are spent.",
             style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
-        SpeedControls(ar, state, options, enabled, onOptions)
+        SpeedControls(ar, state, options, enabled, onOptions, plan?.lines?.size ?: 0)
+        QuotaControls(ar, options, enabled, onOptions)
         if (state.direction == null && state.savedSteps > 0 && !busy) {
             Text(if (ar) "فيه ${state.savedSteps} خطوة تحليل محفوظة من المحاولة اللي فاتت. الاستكمال هيكمّل من حيث وقف من غير ما يبدأ من الأول."
                 else "${state.savedSteps} analysis steps are saved from the last attempt. Resuming continues where it stopped instead of starting over.",
@@ -325,8 +329,32 @@ private fun ReviewRow(id: String, title: String, detail: String, onClick: () -> 
     }
 }
 
+/** What to do when Gemini's free speech quota runs out part-way (the choice is remembered, and can be changed for each dub). */
 @Composable
-private fun SpeedControls(ar: Boolean, state: GeminiPanelState, options: GeminiOptions, enabled: Boolean, onOptions: (GeminiOptions) -> Unit) {
+private fun QuotaControls(ar: Boolean, options: GeminiOptions, enabled: Boolean, onOptions: (GeminiOptions) -> Unit) {
+    Text(if (ar) "لو حصة Gemini خلصت في نص الدبلجة" else "If Gemini's quota runs out mid-dub", style = MaterialTheme.typography.labelMedium, color = V2.TextDim)
+    val wait = options.quotaMode == QuotaMode.WAIT
+    GeminiToggle("quotaWait", if (ar) "استنّى شوية وجرّب Gemini تاني (الأسطر اللي خلصت بتفضل محفوظة)"
+        else "Wait a while, then try Gemini again (finished lines stay saved)", wait, enabled) {
+        onOptions(options.copy(quotaMode = if (it) QuotaMode.WAIT else QuotaMode.SWITCH))
+    }
+    if (wait) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(if (ar) "مدة الانتظار قبل كل محاولة: ${options.quotaWaitMinutes} دقيقة" else "Wait before each retry: ${options.quotaWaitMinutes} min",
+            Modifier.weight(1f).testTag("dubbing.gemini.quotaWaitMinutes"), style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = { onOptions(options.copy(quotaWaitMinutes = stepQuotaWait(options.quotaWaitMinutes, up = false))) },
+            enabled = enabled && options.quotaWaitMinutes > QUOTA_WAIT_CHOICES.first()) { Text("−") }
+        OutlinedButton(onClick = { onOptions(options.copy(quotaWaitMinutes = stepQuotaWait(options.quotaWaitMinutes, up = true))) },
+            enabled = enabled && options.quotaWaitMinutes < QUOTA_WAIT_CHOICES.last()) { Text("+") }
+    }
+    Text(if (wait) (if (ar) "هيستنى (لحد 6 ساعات في المرة) ويكمّل بـ Gemini بنفس صوت كل متحدث. تقدر توقّف وتكمّل بعدين، السطور المحفوظة مش بتضيع."
+            else "It waits (up to 6 hours per run) and carries on with Gemini, keeping each speaker's voice. You can stop and resume later; saved lines are kept.")
+        else (if (ar) "لو خلصت الحصة هيحوّل فوراً للصوت البديل. المتحدث اللي لسه عليه سطور بينتقل كله لنفس الصوت البديل من أول سطر ليه (نفس الجنس)، عشان صوته ما يتغيّرش في النص."
+            else "When the quota runs out it switches to the backup voice right away. Each speaker with lines left moves entirely to one backup voice from their first line (same gender), so their voice never changes midway."),
+        style = MaterialTheme.typography.bodySmall, color = V2.TextDim, modifier = Modifier.testTag("dubbing.gemini.quotaNote"))
+}
+
+@Composable
+private fun SpeedControls(ar: Boolean, state: GeminiPanelState, options: GeminiOptions, enabled: Boolean, onOptions: (GeminiOptions) -> Unit, lineCount: Int = 0) {
     Text(if (ar) "سرعة توليد الصوت" else "Speech speed", style = MaterialTheme.typography.labelMedium, color = V2.TextDim)
     Text(if (ar) "كل مفتاح مع كل موديل صوت بيشتغل في «مسار» لوحده وله حدّه المستقل. المسارات بتشتغل مع بعض وبتسحب من نفس قايمة السطور، فالسرعة بتزيد مع عدد المسارات."
         else "Each key with each speech model is its own lane with its own limit. Lanes run together and pull lines from one shared list, so speed grows with the number of lanes.",
@@ -343,6 +371,12 @@ private fun SpeedControls(ar: Boolean, state: GeminiPanelState, options: GeminiO
     Text(if (ar) "الحد المجاني من جوجل: 10 سطور في اليوم لكل موديل صوت لكل مفتاح (و3 في الدقيقة). سعتك النهاردة تقريباً $capacity سطر، والباقي بيكمّل بعد التجديد (الساعة 10 صباحاً بتوقيت مصر) أو على Groq."
         else "Google's free tier allows 10 lines a day per speech model per key (3 a minute). Today's capacity is about $capacity lines; the rest resumes after the reset or on Groq.",
         style = MaterialTheme.typography.bodySmall, color = V2.Gold, modifier = Modifier.testTag("dubbing.gemini.capacity"))
+    if (lineCount > 0 && capacity > 0) {
+        val days = (lineCount + capacity - 1) / capacity
+        Text(if (ar) "الفيديو ده فيه $lineCount سطر، يعني تقريباً ${if (days <= 1) "يوم واحد" else "$days أيام"} بصوت Gemini المجاني لوحده (من غير الأصوات البديلة)."
+            else "This video has $lineCount lines: about $days day(s) on free Gemini voices alone (without backup voices).",
+            style = MaterialTheme.typography.bodySmall, color = V2.Gold, modifier = Modifier.testTag("dubbing.gemini.estimate"))
+    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(if (ar) "أقصى عدد مسارات: ${options.parallelLanes}" else "Max parallel lanes: ${options.parallelLanes}",
             Modifier.weight(1f).testTag("dubbing.gemini.lanes"), style = MaterialTheme.typography.bodySmall)

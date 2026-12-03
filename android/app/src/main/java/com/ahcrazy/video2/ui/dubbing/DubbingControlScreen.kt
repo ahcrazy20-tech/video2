@@ -125,7 +125,7 @@ internal fun DubbingControlScreen(ar: Boolean, sheetOpen: Boolean, onBack: () ->
                 .mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }.toMap()
             val reset = quotaResetFor(health, slots, now)
             val rows = videos.filter { it.hasSubtitles || it.hasDubbedAudio }.map { video ->
-                val resume = DubResume.forVideo(ctx.cacheDir, video.id)
+                val resume = DubResume.forVideo(ctx, video.id)
                 buildDubRow(video, resume.readProgress(), dubCheckpointExists(resume.folder), reset, now)
             }
             DubBoard(orderDubRows(rows), slots.size, slots.count { (health["$it:SPEECH"] ?: 0L) > now },
@@ -172,7 +172,7 @@ internal fun DubbingControlScreen(ar: Boolean, sheetOpen: Boolean, onBack: () ->
                 else "Saved progress (generated lines and speaker analysis) will be erased, and continuing spends new requests. The dub already in your library stays until you save a new one.") },
             confirmButton = { TextButton(onClick = {
                 restart = null
-                scope.launch { withContext(Dispatchers.IO) { DubResume.forVideo(ctx.cacheDir, video.id).clear() }; refresh++ }
+                scope.launch { withContext(Dispatchers.IO) { DubResume.forVideo(ctx, video.id).clear() }; refresh++ }
             }, modifier = Modifier.testTag("dubcontrol.restart.confirm")) { Text(if (ar) "ابدأ من الأول" else "Restart", color = V2.Danger) } },
             dismissButton = { TextButton(onClick = { restart = null }) { Text(if (ar) "إلغاء" else "Cancel") } })
     }

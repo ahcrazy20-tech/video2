@@ -49,7 +49,9 @@ import com.ahcrazy.video2.core.dubbing.DubProvider
 import com.ahcrazy.video2.core.dubbing.DubVoice
 import com.ahcrazy.video2.core.dubbing.DubVoices
 import com.ahcrazy.video2.core.dubbing.GeminiDirection
+import com.ahcrazy.video2.core.dubbing.DEFAULT_QUOTA_WAIT_MINUTES
 import com.ahcrazy.video2.core.dubbing.GeminiOptions
+import com.ahcrazy.video2.core.dubbing.quotaModeOf
 import com.ahcrazy.video2.core.dubbing.azureDubVoices
 import com.ahcrazy.video2.data.dubbing.DubSource
 import com.ahcrazy.video2.data.dubbing.GeminiTask
@@ -103,7 +105,9 @@ internal fun DubbingPanel(
     var geminiOptions by remember(source, provider) { mutableStateOf(GeminiOptions(false, false,
         egyptianArabic = preferred.language == "ar" && preferred.country in setOf("", "EG"),
         parallelLanes = speedPrefs.getInt("lanes40", 40).coerceIn(1, 40), speechFlash = speedPrefs.getBoolean("flash", true),
-        speechLite = speedPrefs.getBoolean("lite", true), speech31 = speedPrefs.getBoolean("s31", true), speech25 = speedPrefs.getBoolean("s25", true), mixModels = speedPrefs.getBoolean("mix", false))) }
+        speechLite = speedPrefs.getBoolean("lite", true), speech31 = speedPrefs.getBoolean("s31", true), speech25 = speedPrefs.getBoolean("s25", true), mixModels = speedPrefs.getBoolean("mix", false),
+        quotaMode = quotaModeOf(speedPrefs.getString("quotaMode", null)),
+        quotaWaitMinutes = speedPrefs.getInt("quotaWait", DEFAULT_QUOTA_WAIT_MINUTES))) }
     var picker by remember { mutableStateOf<Picker?>(null) }
     val language = languageOverride ?: preferred.language
     val defaultDialect = remember(catalog, language, preferred) {
@@ -159,7 +163,8 @@ internal fun DubbingPanel(
                     if (geminiOptions.allowModelFallback != it.allowModelFallback) onGeminiFallbackChange()
                     geminiOptions = it
                     speedPrefs.edit().putInt("lanes40", it.parallelLanes).putBoolean("flash", it.speechFlash)
-                        .putBoolean("lite", it.speechLite).putBoolean("s31", it.speech31).putBoolean("s25", it.speech25).putBoolean("mix", it.mixModels).apply()
+                        .putBoolean("lite", it.speechLite).putBoolean("s31", it.speech31).putBoolean("s25", it.speech25).putBoolean("mix", it.mixModels)
+                        .putString("quotaMode", it.quotaMode.name).putInt("quotaWait", it.quotaWaitMinutes).apply()
                     onChoiceChanged()
                 }, onDirection = onGeminiDirection, onSettings = onGeminiSettings,
                 onResume = { onGeminiResume(geminiOptions) }, onRetrySkipped = { onGeminiRetrySkipped(geminiOptions) },

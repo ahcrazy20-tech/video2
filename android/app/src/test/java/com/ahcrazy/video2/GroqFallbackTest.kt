@@ -169,7 +169,8 @@ class GroqFallbackTest {
             mapOf(1 to GeminiPerformance(GeminiTone.WARM, GeminiReaction.LAUGH, true)))
     }
 
-    private fun session(resume: DubResume?, requests: MutableList<Request>, status: () -> Int): Triple<GeminiDubSession, GeminiDubApi, List<DubLine>> {
+    private fun session(resume: DubResume?, requests: MutableList<Request>, speakers: GeminiDirection? = null,
+                        pool: GeminiKeyPool = GeminiKeyPool(listOf("only")), status: () -> Int): Triple<GeminiDubSession, GeminiDubApi, List<DubLine>> {
         val subs = temp.newFile("captions-${System.nanoTime()}.srt").apply { writeText("""
             1
             00:00:01,000 --> 00:00:01,900
@@ -198,11 +199,17 @@ class GroqFallbackTest {
                     {"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"20"}]}]}}""")
             }
         }.build()
-        val router = GeminiDubRouter(false, pause = { error("a daily limit must not wait") },
-            pool = GeminiKeyPool(listOf("only")))
+        val router = GeminiDubRouter(false, pause = { error("a daily limit must not wait") }, pool = pool)
         val api = GeminiDubApi(requireNotNull(GeminiDubConfig.from("fixture-api-key")), http, router)
-        return Triple(GeminiDubSession(source, media, direction(listOf(GeminiRegister.MASCULINE, GeminiRegister.FEMININE, GeminiRegister.MASCULINE)), resume),
-            api, source.plan.lines)
+        val cast = speakers ?: direction(listOf(GeminiRegister.MASCULINE, GeminiRegister.FEMININE, GeminiRegister.MASCULINE))
+        return Triple(GeminiDubSession(source, media, cast, resume), api, source.plan.lines)
+    }
+
+    /** Lines 1 and 3 are one speaker (male), line 2 another (female). */
+    private fun sharedSpeakers(): GeminiDirection {
+        val cast = listOf(GeminiCharacter(1, GeminiRegister.MASCULINE, geminiPresets.first { it.register == GeminiRegister.MASCULINE }),
+            GeminiCharacter(2, GeminiRegister.FEMININE, geminiPresets.first { it.register == GeminiRegister.FEMININE }))
+        return GeminiDirection(cast, mapOf(1 to GeminiMatch(1, false), 2 to GeminiMatch(2, false), 3 to GeminiMatch(1, false)), emptyMap())
     }
 
     private class FakeFallback : GeminiSpeechFallback {
@@ -379,6 +386,133 @@ class GroqFallbackTest {
         val out = temp.newFile("g.wav")
         fallback.synthesize(DubLine(2, 0, 24_000, "أيوه، سمعت."), dir, out)
         assertEquals(1_000, readSpeechWav(out).samples.first().toInt())
+    }
+
+    @Test fun aSpeakerNeverEndsUpWithTwoVoicesWhenTheQuotaRunsOutMidway() = runBlocking<Unit> {
+        val dir = temp.newFolder("shared")
+        val out = temp.newFile("shared.wav")
+        var status = 200
+        val resume = DubResume(dir)
+        val (session, api, lines) = session(resume, mutableListOf(), speakers = sharedSpeakers()) { status }
+        val fallback = FakeFallback()
+        // The male speaker's first line is spoken by Gemini; then the quota ends on line 2 (the other speaker).
+        session.synthesize(api, options, lines[0], out, fallback)
+        status = 429
+        // Line 3 is the same male speaker, so the render that already used his Gemini voice has to start over.
+        assertThrows(com.ahcrazy.video2.data.dubbing.SpeakerReassigned::class.java) {
+            runBlocking { session.synthesize(api, options, lines[1], out, fallback) }
+        }
+        fallback.lines.clear()
+        // Second pass: every line of both speakers uses the backup voice, starting from the first one.
+        lines.forEach { session.synthesize(api, options, it, out, fallback) }
+        assertEquals(listOf(1, 2, 3), fallback.lines)
+        // A restart keeps them on the backup voice without asking Gemini again.
+        val again = mutableListOf<Request>()
+        val (second, api2, lines2) = session(DubResume(dir), again, speakers = sharedSpeakers()) { 429 }
+        second.startRender()
+        val none = FakeFallback()
+        lines2.forEach { second.synthesize(api2, options, it, out, none) }
+        assertTrue(again.isEmpty())
+        assertTrue(none.lines.isEmpty())
+    }
+
+    @Test fun aNewRoundKeepsSpeakersOnTheBackupVoiceWhenMostOfTheirLinesAreAlreadyDoneThere() = runBlocking<Unit> {
+        val dir = temp.newFolder("stay")
+        val out = temp.newFile("stay.wav")
+        val (first, api, lines) = session(DubResume(dir), mutableListOf(), speakers = sharedSpeakers()) { 429 }
+        val fallback = FakeFallback()
+        // Gemini is out from the start: both speakers move, and the backup voice speaks line 1 (male) and line 2 (female).
+        first.synthesize(api, options, lines[0], out, fallback)
+        first.synthesize(api, options, lines[1], out, fallback)
+        // New round with Gemini available again: the male speaker has 1 of his 2 lines on the backup voice, so he stays there.
+        val requests = mutableListOf<Request>()
+        val (second, api2, lines2) = session(DubResume(dir), requests, speakers = sharedSpeakers()) { 200 }
+        second.startRender(options)
+        val none = FakeFallback()
+        second.synthesize(api2, options, lines2[2], out, none)
+        assertEquals(listOf(3), none.lines)
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test fun aNewRoundGoesBackToGeminiForASpeakerWhoseLinesAreMostlyNotDoneOnTheBackupVoice() = runBlocking<Unit> {
+        val dir = temp.newFolder("back")
+        val out = temp.newFile("back.wav")
+        val one = GeminiDirection(listOf(GeminiCharacter(1, GeminiRegister.MASCULINE, geminiPresets.first { it.register == GeminiRegister.MASCULINE })),
+            mapOf(1 to GeminiMatch(1, false), 2 to GeminiMatch(1, false), 3 to GeminiMatch(1, false)), emptyMap())
+        val (first, api, lines) = session(DubResume(dir), mutableListOf(), speakers = one) { 429 }
+        first.synthesize(api, options, lines[0], out, FakeFallback()) // only 1 of his 3 lines is spoken by the backup voice
+        val requests = mutableListOf<Request>()
+        val (second, api2, lines2) = session(DubResume(dir), requests, speakers = one) { 200 }
+        second.startRender(options)
+        val none = FakeFallback()
+        second.synthesize(api2, options, lines2[1], out, none)
+        assertTrue(none.lines.isEmpty())
+        assertEquals(1, requests.size)
+    }
+
+    @Test fun waitingForGeminiRetriesTheSameLineWithoutSwitchingVoices() = runBlocking<Unit> {
+        var status = 429
+        var clock = System.currentTimeMillis()
+        val pool = GeminiKeyPool(listOf("only"), wallClock = { clock })
+        val (session, api, lines) = session(DubResume(temp.newFolder("wait")), mutableListOf(), pool = pool) { status }
+        val fallback = FakeFallback()
+        val waits = mutableListOf<Int>()
+        // The daily quota resets while we wait: the parked key becomes usable again.
+        val wait = com.ahcrazy.video2.data.dubbing.GeminiQuotaWait { minutes -> waits += minutes; status = 200; clock += 3L * 24 * 3_600_000; minutes * 60_000L }
+        val waiting = options.copy(quotaMode = com.ahcrazy.video2.core.dubbing.QuotaMode.WAIT, quotaWaitMinutes = 15)
+        assertEquals(SpeechPcmHint.GEMINI_PCM16, session.synthesize(api, waiting, lines[0], temp.newFile(), fallback, wait))
+        assertEquals(listOf(15), waits)
+        assertFalse(fallback.active)
+        assertTrue(fallback.lines.isEmpty())
+    }
+
+    @Test fun waitingStopsWithTheLimitErrorAfterTheMaximumTotalWait() = runBlocking<Unit> {
+        val (session, api, lines) = session(DubResume(temp.newFolder("cap")), mutableListOf()) { 429 }
+        val fallback = FakeFallback()
+        var calls = 0
+        val wait = com.ahcrazy.video2.data.dubbing.GeminiQuotaWait { calls++; 4L * 60 * 60_000L }
+        val waiting = options.copy(quotaMode = com.ahcrazy.video2.core.dubbing.QuotaMode.WAIT, quotaWaitMinutes = 120)
+        val failure = runCatching { session.synthesize(api, waiting, lines[0], temp.newFile(), fallback, wait) }.exceptionOrNull() as DubFailure
+        assertEquals(DubIssue.GEMINI_LIMIT, failure.issue)
+        assertEquals(2, calls)
+        assertFalse(fallback.active)
+    }
+
+    @Test fun theChainKeepsASpeakerOnTheEngineThatSpokeBeforeAndRemembersTheName() = runBlocking<Unit> {
+        val out = temp.newFile("pref.wav")
+        val groq = ScriptedVoice({ true }, 1_111)
+        val edge = ScriptedVoice({ true }, 3_333)
+        val chain = com.ahcrazy.video2.data.dubbing.ChainedSpeechFallback(groq, edge)
+        val line = DubLine(1, 0, 24_000, "أيوه")
+        val dir = direction(listOf(GeminiRegister.MASCULINE))
+        chain.synthesize(line, dir, out)
+        assertEquals("first", chain.lastEngine)
+        chain.prefer("Edge")
+        chain.synthesize(line, dir, out)
+        assertEquals("Edge", chain.lastEngine)
+        assertEquals(listOf(1), edge.lines)
+        assertEquals(listOf(1), groq.lines)
+    }
+
+    @Test fun theCheckpointStoreDropsTheLongestUntouchedVideosFirstWhenItGrowsTooLarge() {
+        val root = temp.newFolder("store")
+        fun video(name: String, bytes: Int, age: Long) = File(root, name).apply {
+            mkdirs()
+            File(this, "take-x.wav").apply { writeBytes(ByteArray(bytes)); setLastModified(System.currentTimeMillis() - age) }
+        }
+        val old = video("old", 600, 5_000_000)
+        val mid = video("mid", 600, 3_000_000)
+        val fresh = video("fresh", 600, 1_000)
+        DubResume.pruneStore(root, maxBytes = 1_300, force = true)
+        assertFalse(old.exists())
+        assertTrue(mid.exists() && fresh.exists())
+    }
+
+    @Test fun quotaWaitStepsStayInsideTheAllowedChoices() {
+        assertEquals(60, com.ahcrazy.video2.core.dubbing.stepQuotaWait(30, up = true))
+        assertEquals(5, com.ahcrazy.video2.core.dubbing.stepQuotaWait(5, up = false))
+        assertEquals(120, com.ahcrazy.video2.core.dubbing.stepQuotaWait(120, up = true))
+        assertEquals(com.ahcrazy.video2.core.dubbing.QuotaMode.SWITCH, com.ahcrazy.video2.core.dubbing.quotaModeOf("junk"))
     }
 
     private fun reply(request: Request, status: Int, json: String, vararg headers: Pair<String, String>) =
