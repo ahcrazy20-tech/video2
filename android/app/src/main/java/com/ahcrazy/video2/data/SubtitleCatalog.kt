@@ -44,6 +44,11 @@ internal object SubtitleCatalog {
         chosen[k] = if (url in now) now - url else now + url
     }
 
+    @Synchronized fun toggleOn(page: String?, url: String) {
+        val k = key(page)
+        chosen[k] = selected(page) + url
+    }
+
     fun selectedTracks(page: String?): List<SubtitleTrack> = tracks(page).filter { it.url in selected(page) }
 
     @Synchronized fun clear(page: String?) { key(page).let { seen.remove(it); chosen.remove(it) } }

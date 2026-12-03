@@ -40,9 +40,13 @@ object SubtitleTracks {
     fun formatOf(url: String, mime: String? = null): String? {
         val path = url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
         val type = mime.orEmpty().lowercase(Locale.ROOT)
+        // Some sites serve captions from an endpoint with no extension: "?format=vtt", "&fmt=srt".
+        val asked = Regex("[?&](?:format|fmt|ext|type|output)=(vtt|webvtt|srt|ttml|dfxp)(?:&|#|$)", RegexOption.IGNORE_CASE)
+            .find(url)?.groupValues?.get(1)?.lowercase(Locale.ROOT)
         return when {
-            path.endsWith(".vtt") || "text/vtt" in type -> "vtt"
-            path.endsWith(".srt") || "subrip" in type -> "srt"
+            path.endsWith(".vtt") || "text/vtt" in type || asked == "vtt" || asked == "webvtt" -> "vtt"
+            path.endsWith(".srt") || "subrip" in type || "x-srt" in type || asked == "srt" -> "srt"
+            path.endsWith(".ttml") || path.endsWith(".dfxp") || "ttml" in type || "ttaf" in type || asked == "ttml" || asked == "dfxp" -> "ttml"
             path.endsWith(".m3u8") || "mpegurl" in type -> "hls"
             else -> null
         }

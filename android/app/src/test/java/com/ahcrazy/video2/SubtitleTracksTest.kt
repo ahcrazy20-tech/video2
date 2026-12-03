@@ -8,6 +8,29 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SubtitleTracksTest {
+    @Test fun readsTtmlWithClockAndOffsetTimes() {
+        val ttml = """<?xml version="1.0"?><tt xmlns="http://www.w3.org/ns/ttml"><body><div>
+            <p begin="00:00:01.000" end="00:00:02.500">Hello<br/>there</p>
+            <p begin="3.5s" dur="1s"><span>Second &amp; last</span></p></div></body></tt>"""
+        val cues = SubtitleTracks.parse(ttml)
+        assertEquals(2, cues.size)
+        assertEquals("Hello\nthere", cues[0].original); assertEquals(2.5, cues[0].endSec, 0.001)
+        assertEquals(3.5, cues[1].startSec, 0.001); assertEquals(4.5, cues[1].endSec, 0.001); assertEquals("Second & last", cues[1].original)
+    }
+
+    @Test fun findsFormatFromQueryAndTtmlExtension() {
+        assertEquals("vtt", SubtitleTracks.formatOf("https://x.test/api/captions?id=1&format=vtt"))
+        assertEquals("srt", SubtitleTracks.formatOf("https://x.test/c?fmt=srt&lang=en"))
+        assertEquals("ttml", SubtitleTracks.formatOf("https://x.test/a/en.dfxp"))
+        assertNull(SubtitleTracks.formatOf("https://x.test/video.mp4"))
+    }
+
+    @Test fun manualLinkNeedsHttpAndFallsBackToVtt() {
+        assertNull(SubtitleTracks.fromManual("not a link"))
+        assertEquals("vtt", SubtitleTracks.fromManual("https://x.test/subs/get?id=7")!!.format)
+        assertEquals("srt", SubtitleTracks.fromManual("https://x.test/subs/en.srt")!!.format)
+    }
+
     @Test fun readsWebVttWithHeaderNotesIdsSettingsAndTags() {
         val vtt = """
             WEBVTT - title
