@@ -333,8 +333,10 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         while (true) {
             if (waitedMs >= MAX_QUOTA_WAIT_TOTAL_MS) throw failure
             waitedMs += wait.await(options.quotaWaitMinutes).coerceAtLeast(1L)
+            println("DBG-WAIT waited=$waitedMs")
             try { return api.synthesize(take, line.number) { checkSource(source) } }
             catch (e: GeminiHttpFailure) {
+                println("DBG-WAIT failed ${e.issue} ${e.status}")
                 if (e.issue != DubIssue.GEMINI_LIMIT && !e.isTransient()) throw e
                 failure = e
             }

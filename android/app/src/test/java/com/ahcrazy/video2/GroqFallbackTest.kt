@@ -460,7 +460,9 @@ class GroqFallbackTest {
         // The daily quota resets while we wait: the parked key becomes usable again.
         val wait = com.ahcrazy.video2.data.dubbing.GeminiQuotaWait { minutes -> waits += minutes; status = 200; clock += 3L * 24 * 3_600_000; minutes * 60_000L }
         val waiting = options.copy(quotaMode = com.ahcrazy.video2.core.dubbing.QuotaMode.WAIT, quotaWaitMinutes = 15)
-        assertEquals(SpeechPcmHint.GEMINI_PCM16, session.synthesize(api, waiting, lines[0], temp.newFile(), fallback, wait))
+        println("DBG-TEST start")
+        val got = kotlinx.coroutines.withTimeout(20_000) { session.synthesize(api, waiting, lines[0], temp.newFile(), fallback, wait) }
+        assertEquals(SpeechPcmHint.GEMINI_PCM16, got)
         assertEquals(listOf(15), waits)
         assertFalse(fallback.active)
         assertTrue(fallback.lines.isEmpty())
