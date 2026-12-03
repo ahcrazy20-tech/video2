@@ -446,8 +446,8 @@ class GroqFallbackTest {
         second.startRender(options)
         val none = FakeFallback()
         second.synthesize(api2, options, lines2[1], out, none)
-        assertTrue(none.lines.isEmpty())
-        assertEquals(1, requests.size)
+        assertTrue("DBGBACK none=${none.lines} requests=${requests.size} urls=${requests.map { it.url.encodedPath.takeLast(30) }}", none.lines.isEmpty())
+        assertEquals("DBGBACK2 requests", 1, requests.size)
     }
 
     @Test(timeout = 60_000) fun waitingForGeminiRetriesTheSameLineWithoutSwitchingVoices() = runBlocking<Unit> {
@@ -461,7 +461,11 @@ class GroqFallbackTest {
         val wait = com.ahcrazy.video2.data.dubbing.GeminiQuotaWait { minutes -> waits += minutes; status = 200; clock += 3L * 24 * 3_600_000; minutes * 60_000L }
         val waiting = options.copy(quotaMode = com.ahcrazy.video2.core.dubbing.QuotaMode.WAIT, quotaWaitMinutes = 15)
         println("DBG-TEST start")
-        val got = kotlinx.coroutines.withTimeout(20_000) { session.synthesize(api, waiting, lines[0], temp.newFile(), fallback, wait) }
+        val got = try { kotlinx.coroutines.withTimeout(20_000) { session.synthesize(api, waiting, lines[0], temp.newFile(), fallback, wait) } }
+            catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                fail("HANG waits=$waits status=$status :: " + e.stackTraceToString().lines().filter { it.contains("ahcrazy") || it.contains("Router") }.take(12).joinToString(" | "))
+                throw e
+            }
         assertEquals(SpeechPcmHint.GEMINI_PCM16, got)
         assertEquals(listOf(15), waits)
         assertFalse(fallback.active)
