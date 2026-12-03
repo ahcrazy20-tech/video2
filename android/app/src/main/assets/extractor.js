@@ -90,7 +90,8 @@
     doc = doc || document;
     var u = asUrl(raw, doc);
     if (!u) return;
-    if (/\.(?:vtt|srt)$/i.test(u.pathname)) { emitSub(u.href, '', '', doc); return; }
+    if (/\.(?:vtt|srt|ttml|dfxp)$/i.test(u.pathname) || /[?&](?:format|fmt|ext|type|output)=(?:web)?(?:vtt|srt|ttml|dfxp)(?:&|$)/i.test(u.search) ||
+        /text\/vtt|subrip|x-srt|ttml\+xml|ttaf/i.test(String(type || ''))) { emitSub(u.href, '', '', doc); return; }
     info = info || {};
     if (isFragment(u) || (isTrackDelivery(u) && !info.completeTrack)) {
       if (!info.ad && (isTrackDelivery(u) || /\.(?:m4s|cmfa|cmfv)$/i.test(u.pathname))) hint('segmented', doc);
@@ -167,6 +168,19 @@
     emit(sd.dashManifestUrl, method, 'application/dash+xml', info, doc, true);
   }
 
+  // Player configs list captions as arrays such as "subtitles", "captions" or "tracks": [{ file|url|src, lang, label }].
+  function readCaptions(o, doc) {
+    Object.keys(o).slice(0, 52).forEach(function (key) {
+      if (!/^(subtitles?|captions?|textTracks?|closedCaptions?|cc|subs|tracks)$/i.test(key) || !Array.isArray(o[key])) return;
+      o[key].slice(0, 40).forEach(function (t) {
+        if (!t || typeof t !== 'object') return;
+        if (t.kind && !/^(subtitles|captions)$/i.test(String(t.kind))) return;
+        var link = t.file || t.url || t.src || t.href || t.vtt || t.srt;
+        if (typeof link !== 'string' || !/\.(?:vtt|srt|ttml|dfxp)(?:[?#]|$)|[?&](?:format|fmt)=(?:vtt|srt|ttml)|subtitle|caption|\/subs?\//i.test(link)) return;
+        emitSub(link, t.srclang || t.lang || t.language || t.code || t.languageCode || '', t.label || t.name || t.title || '', doc);
+      });
+    });
+  }
   function readObject(value, method, doc) {
     var budget = 300;
     function walk(o, depth, typed) {
@@ -176,6 +190,7 @@
         return;
       }
       readPlayer(o, method, doc);
+      readCaptions(o, doc);
       if (o.videoOnly === true || o.audioOnly === true || o.isSegment === true) return;
       var mime = typeof o.mimeType === 'string' ? o.mimeType : (typeof o.type === 'string' ? o.type : '');
       Object.keys(o).slice(0, 52).forEach(function (key) {
@@ -218,8 +233,19 @@
         var uri = line.match(/URI="([^"]+)"/), lang = line.match(/LANGUAGE="([^"]*)"/), name = line.match(/NAME="([^"]*)"/);
         if (uri) { try { emitSub(new URL(uri[1], url).href, lang && lang[1], name && name[1], document); } catch (_) {} }
       });
+    } else if (url && t.indexOf('WEBVTT') === 0) {
+      emitSub(url, '', '', document);
+    } else if (url && /^<\?xml[^>]*>\s*<(?:[\w-]+:)?tt[\s>]|^<(?:[\w-]+:)?tt[\s>]/i.test(t.slice(0, 600))) {
+      emitSub(url, '', '', document);
     } else if (url && /<(?:[\w-]+:)?MPD(?:\s|>)/.test(t.slice(0, 2048))) {
       emit(url, method, 'application/dash+xml', { drm: /ContentProtection/i.test(t) ? 'UNKNOWN_PROTECTED' : '' }, document, true);
+      // Text adaptation sets of a DASH manifest are subtitle tracks with a plain file behind BaseURL.
+      (t.match(/<AdaptationSet\b[^>]*>[\s\S]*?<\/AdaptationSet>/g) || []).slice(0, 40).forEach(function (set) {
+        var head = set.match(/^<AdaptationSet\b[^>]*>/)[0];
+        if (!/contentType="text"|mimeType="(?:text\/vtt|application\/ttml\+xml)"/i.test(head + set.slice(0, 400))) return;
+        var lang = head.match(/\blang="([^"]*)"/), base = set.match(/<BaseURL[^>]*>\s*([^<\s]+)\s*<\/BaseURL>/);
+        if (base && /\.(?:vtt|srt|ttml|dfxp|xml)(?:\?|$)/i.test(base[1])) { try { emitSub(new URL(base[1], url).href, lang && lang[1], '', document); } catch (_) {} }
+      });
     } else if (t[0] === '{' || t[0] === '[') {
       try { readObject(JSON.parse(t), method + '-json', document); } catch (_) {}
     }
@@ -227,7 +253,7 @@
 
   function maybeRead(type, size, player, limit) {
     return (size == null || (Number(size) >= 0 && Number(size) <= limit)) &&
-      (/json|mpegurl|dash\+xml|^text\/plain/i.test(type) || (player && !type) ||
+      (/json|mpegurl|dash\+xml|^text\/plain|text\/vtt|subrip|ttml|^(?:text|application)\/xml/i.test(type) || (player && !type) ||
         ((player || size != null) && /^application\/octet-stream/i.test(type)));
   }
   async function inspectFetch(response, get, player, requestRoute) {

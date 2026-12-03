@@ -48,6 +48,7 @@ import com.ahcrazy.video2.core.model.DownloadJob
 import com.ahcrazy.video2.core.model.HlsVariant
 import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.data.PeerTubeVideo
+import com.ahcrazy.video2.data.SubtitleCatalog
 import com.ahcrazy.video2.data.ResolverType
 import com.ahcrazy.video2.data.SmartCandidate
 import com.ahcrazy.video2.data.SmartDownloadRequest
@@ -246,6 +247,11 @@ internal fun BrowserScreen(
                             modifier = Modifier.testTag("browser.smartDownload")) {
                             Icon(Icons.Filled.CloudDownload, if (ar) "تحميل ذكي" else "Smart download", tint = V2.Mint)
                         }
+                        BadgedBox(badge = { SubtitleCatalog.tracks(tab.url).size.let { if (it > 0) Badge(containerColor = V2.Mint, contentColor = V2.Bg) { Text("$it") } } }) {
+                            IconButton(onClick = { focus.clearFocus(); shown = "subs"; tab.rescan() }, modifier = Modifier.testTag("browser.subtitles")) {
+                                Icon(Icons.Filled.Subtitles, if (ar) "الترجمات" else "Subtitles", tint = V2.Gold)
+                            }
+                        }
                         IconButton(onClick = { shown = "paste" }) { Icon(Icons.Filled.ContentPaste, if (ar) "تحميل رابط مباشر" else "Direct download", tint = V2.Sky) }
                         BadgedBox(badge = { if (session.tabs.size > 1) Badge(containerColor = V2.CardSoft) { Text("${session.tabs.size}") } }) {
                             IconButton(onClick = { shown = "tabs" }) { Icon(Icons.Filled.Tab, if (ar) "التبويبات" else "Tabs") }
@@ -390,6 +396,14 @@ internal fun BrowserScreen(
                     shown = ""; tab.adBlockPaused = !adPaused
                 }) { Text(if (adPaused) (if (ar) "فعّل الحجب" else "Resume blocking") else if (ar) "وقّف في التبويب ده" else "Pause in this tab") }
             }, dismissButton = { TextButton(onClick = { shown = "" }) { Text(if (ar) "إغلاق" else "Close") } })
+    }
+    if (shown == "subs") {
+        ModalBottomSheet(onDismissRequest = { shown = "" }) {
+            Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (ar) "التقاط الترجمات" else "Capture subtitles", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                SubtitlePicker(ar, tab.url, onRescan = tab::rescan)
+            }
+        }
     }
     if (shown == "tabs") {
         ModalBottomSheet(onDismissRequest = { shown = "" }) {
