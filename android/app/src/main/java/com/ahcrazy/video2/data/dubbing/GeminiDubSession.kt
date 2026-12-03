@@ -6,7 +6,9 @@ import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.dubbing.DubLine
 import com.ahcrazy.video2.core.dubbing.DubPlan
 import com.ahcrazy.video2.core.dubbing.MAX_DUB_SECONDS
+import com.ahcrazy.video2.core.dubbing.GeminiAttribution
 import com.ahcrazy.video2.core.dubbing.GeminiDirection
+import com.ahcrazy.video2.core.dubbing.GeminiMatch
 import com.ahcrazy.video2.core.dubbing.GeminiOptions
 import com.ahcrazy.video2.core.dubbing.GeminiPerformance
 import com.ahcrazy.video2.core.dubbing.GeminiRegister
