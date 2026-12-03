@@ -6,6 +6,7 @@ import com.ahcrazy.video2.core.net.UsageOutcome
 import com.ahcrazy.video2.core.net.UsageStage
 import com.ahcrazy.video2.core.net.usageKey
 import com.ahcrazy.video2.data.dubbing.GeminiKeyPool
+import com.ahcrazy.video2.data.dubbing.GeminiRest
 import com.ahcrazy.video2.data.dubbing.GeminiQuotaKind
 import com.ahcrazy.video2.data.dubbing.geminiQuota
 import com.ahcrazy.video2.data.dubbing.nextGeminiDailyReset
@@ -37,13 +38,10 @@ class GeminiExhaustedException(val retryInMs: Long?, message: String = "حصة �
 /** Gemini kept failing (overloaded or unreachable) well past the waits; progress is saved and a retry resumes. */
 class GeminiUnavailableException : IllegalStateException("جمناي مش بيرد دلوقتي — الترجمة محفوظة وتكمل من نفس المكان")
 
-private const val BAD_KEY_PARK_MS = 60 * 60_000L
 private const val MARGIN_MS = 500L
 internal const val GEMINI_TRANSLATE_PACE_MS = 6_500L
 private const val MAX_TRANSIENT = 14
 private const val OTHER_REFUSAL_REST_MS = 10 * 60_000L
-private const val BARE_LIMIT_STREAK = 3
-private const val BARE_LIMIT_REST_MS = 30 * 60_000L
 
 /**
  * Blocking router for subtitle translation, shared by the parallel batch workers. It reuses the dubbing [GeminiKeyPool]:
@@ -200,10 +198,10 @@ class GeminiTranslateRouter internal constructor(
                         parkKey(nextGeminiDailyReset(now)); Outcome.PARKED
                     } else if (q.kind == GeminiQuotaKind.DAILY || q.kind == GeminiQuotaKind.ZERO || textDaily) {
                         parkQuota(pick.key, pick.model, nextGeminiDailyReset(now)); Outcome.PARKED
-                    } else if (q.kind == GeminiQuotaKind.UNKNOWN && n >= BARE_LIMIT_STREAK) {
+                    } else if (q.kind == GeminiQuotaKind.UNKNOWN && n >= GeminiRest.BARE_LIMIT_STREAK) {
                         // Google's bare "Resource has been exhausted (e.g. check quota)" three times in a row on this key and
                         // model with no success between is a spent quota, not a busy minute: rest it so the others work.
-                        parkQuota(pick.key, pick.model, now + BARE_LIMIT_REST_MS); Outcome.PARKED
+                        parkQuota(pick.key, pick.model, now + GeminiRest.BARE_LIMIT_MS); Outcome.PARKED
                     } else {
                         // A per-minute limit, or a bare 429 that may be one: wait about a minute, a bit longer if it repeats.
                         val base = (q.waitMs ?: r.retryAfterMs ?: 60_000L).coerceAtLeast(1_000L) + MARGIN_MS
@@ -213,9 +211,9 @@ class GeminiTranslateRouter internal constructor(
                     }
                 }
                 r.status == 401 || r.status == 403 || (r.status == 400 && r.body.contains("API key", true)) -> {
-                    parkRejectedKey(now + BAD_KEY_PARK_MS); Outcome.PARKED
+                    parkRejectedKey(now + GeminiRest.BAD_KEY_MS); Outcome.PARKED
                 }
-                r.status == 404 -> { pool.parkLane(pick.key, pick.model, now + BAD_KEY_PARK_MS); Outcome.PARKED }
+                r.status == 404 -> { pool.parkLane(pick.key, pick.model, now + GeminiRest.BAD_KEY_MS); Outcome.PARKED }
                 r.status == 0 || r.status in 500..599 -> {
                     val back = (4_000L shl (n - 1).coerceAtMost(4)).coerceAtMost(60_000L)
                     cooling[lane] = now + maxOf(back, r.retryAfterMs ?: 0L).coerceAtMost(120_000L)

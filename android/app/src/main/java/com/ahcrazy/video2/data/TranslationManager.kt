@@ -542,8 +542,8 @@ class TranslationManager internal constructor(
         ensureActive()
         report()
         val source = SubLang.of(job.sourceLang)
-        // One request per part, so as many parts at once as there are keys.
-        val results = CloudSpeed.mapParallel(parts, limit = (router?.keyCount ?: CloudSpeed.PARALLEL).coerceIn(1, 10)) { i, part ->
+        // One request per part, so as many parts at once as there are Google projects (keys of one project share a quota).
+        val results = CloudSpeed.mapParallel(parts, limit = (router?.projectCount ?: CloudSpeed.PARALLEL).coerceIn(1, 10)) { i, part ->
             val saved = File(dir, "stt2-part-$i.json")
             val cues = if (saved.exists()) CueJson.read(saved) else {
                 val viaGemini = router?.let { r ->
