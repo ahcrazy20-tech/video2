@@ -47,6 +47,18 @@ class GeminiTranslateRouterTest {
         assertTrue(events.any { it is GeminiTranslateEvent.Waiting && it.seconds in 30..90 })
     }
 
+    @Test fun aBareExhaustedMessageThreeTimesRestsThatModelInsteadOfRetryingItEveryMinute() {
+        val used = mutableListOf<String>()
+        val bare = GeminiAttempt.Error(429, """{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}""")
+        val r = router(1, listOf("big", "lite")) { _, model -> used += model; if (model == "big") bare else GeminiAttempt.Text("ok") }
+        repeat(3) { now += 200_000L; assertEquals("ok", r.run("s", "u").text) }
+        assertEquals(listOf("big", "lite", "big", "lite", "big", "lite"), used)
+        used.clear()
+        now += 200_000L
+        assertEquals("ok", r.run("s", "u").text)
+        assertEquals("the spent model is no longer asked", listOf("lite"), used)
+    }
+
     @Test fun aDailyLimitMovesToTheNextKeyWithoutWaitingAndIsRemembered() {
         val used = mutableListOf<String>()
         val r = router(2, listOf("big")) { secret, _ -> used += secret; if (secret == "secret1") perDay else GeminiAttempt.Text("ok") }

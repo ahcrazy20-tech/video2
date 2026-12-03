@@ -107,7 +107,7 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
     fun modelFailing(stage: UsageStage, model: String): Boolean = synchronized(lock) {
         rollover()
         var ok = 0; var all = 0
-        counts.forEach { (k, v) -> val p = k.split('|'); if (p[0] == stage.name && p.getOrNull(2) == model) { ok += v[0]; all += v[0] + v[2] } }
+        counts.forEach { (k, v) -> val p = k.split('|'); if (p[0] == stage.name && p.getOrNull(2) == model) { ok += v[0]; all += v[0] + v[1] + v[2] } }
         all >= 4 && ok * 10 < all * 3
     }
     fun lastError(stage: UsageStage, key: String, model: String): String? = synchronized(lock) { notes["${stage.name}|$key|$model"] }

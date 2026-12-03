@@ -385,7 +385,7 @@ class TranslationManager internal constructor(
                         if (ev !is GeminiTranslateEvent.Waiting) lastGemini.set(ev)
                         patch(job.id, progressOnly = true) { it.copy(message = status(ev)) }
                     }
-                    CloudSpeed.mapParallel(batches, limit = if (router.hasKeys) (router.keyCount * 3).coerceIn(CloudSpeed.PARALLEL, 30) else CloudSpeed.PARALLEL) { _, range ->
+                    CloudSpeed.mapParallel(batches, limit = if (router.hasKeys) (router.projectCount * 2).coerceIn(CloudSpeed.PARALLEL, 12) else CloudSpeed.PARALLEL) { _, range ->
                         // Copies: other batches are being saved while this one is still being filled.
                         val pending = range.map { cues[it] }.filter { !done.containsKey(it.index) }.map { it.copy() }
                         translateCloud(pending, SubLang.of(job.sourceLang), target, TranslatorProvider.of(job.translatorProvider),
