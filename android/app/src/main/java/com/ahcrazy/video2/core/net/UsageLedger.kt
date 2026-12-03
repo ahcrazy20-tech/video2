@@ -30,6 +30,7 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
     private val lock = Any()
     private val counts = HashMap<String, IntArray>() // "STAGE|key|model" -> ok, limited, error
     private val parked = HashMap<String, Long>()     // "key|model" -> until (ms)
+    private val notes = HashMap<String, String>()   // "STAGE|key|model" -> last error reason (short, never a key)
     private var day = ""
 
     /** Slots that share a Google project (so one quota); set by the app from the key tests. */
@@ -46,13 +47,14 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
             JSONObject(p.getString("counts", "{}") ?: "{}").let { o -> o.keys().forEach { k -> o.getJSONArray(k).let { a ->
                 counts[k] = intArrayOf(a.optInt(0), a.optInt(1), a.optInt(2)) } } }
             JSONObject(p.getString("parked", "{}") ?: "{}").let { o -> o.keys().forEach { k -> parked[k] = o.optLong(k) } }
+            JSONObject(p.getString("notes", "{}") ?: "{}").let { o -> o.keys().forEach { k -> notes[k] = o.optString(k) } }
         }
         rollover()
     }
 
     private fun rollover() {
         val t = today()
-        if (day != t) { counts.clear(); day = t }
+        if (day != t) { counts.clear(); notes.clear(); day = t }
         val n = now()
         parked.entries.removeAll { it.value <= n }
     }
@@ -61,7 +63,8 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
         val p = prefs ?: return
         val c = JSONObject().also { o -> counts.forEach { (k, v) -> o.put(k, org.json.JSONArray(v.toList())) } }
         val q = JSONObject().also { o -> parked.forEach { (k, v) -> o.put(k, v) } }
-        p.edit().putString("day", day).putString("counts", c.toString()).putString("parked", q.toString()).apply()
+        p.edit().putString("day", day).putString("counts", c.toString()).putString("parked", q.toString())
+            .putString("notes", JSONObject().also { o -> notes.forEach { (k, v) -> o.put(k, v) } }.toString()).apply()
     }
 
     fun record(stage: UsageStage, key: String, model: String, outcome: UsageOutcome) = synchronized(lock) {
@@ -70,6 +73,12 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
         row[outcome.ordinal]++
         save()
     }
+
+    /** Remembers why the last failed request on this lane failed, for the usage screen. */
+    fun noteError(stage: UsageStage, key: String, model: String, note: String) = synchronized(lock) {
+        rollover(); notes["${stage.name}|$key|$model"] = note.replace(Regex("\\s+"), " ").take(140); save()
+    }
+    fun lastError(stage: UsageStage, key: String, model: String): String? = synchronized(lock) { notes["${stage.name}|$key|$model"] }
 
     fun rows(): List<UsageRow> = synchronized(lock) {
         rollover()
@@ -116,7 +125,7 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
         rollover(); parked.map { (k, v) -> Triple(k.substringBefore('|'), k.substringAfter('|'), v) }.sortedBy { it.first }
     }
 
-    fun clearToday() = synchronized(lock) { counts.clear(); parked.clear(); save() }
+    fun clearToday() = synchronized(lock) { counts.clear(); parked.clear(); notes.clear(); save() }
 }
 
 /** The app-wide ledger; null in unit tests, where recording and limits are skipped. */

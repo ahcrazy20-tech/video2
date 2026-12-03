@@ -340,6 +340,7 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
             return call().also { l.record(stage, slot, model.id, UsageOutcome.OK) }
         } catch (e: GeminiHttpFailure) {
             l.record(stage, slot, model.id, if (e.status == 429) UsageOutcome.LIMITED else UsageOutcome.ERROR)
+            l.noteError(stage, slot, model.id, "HTTP ${e.status} ${e.issue.name}")
             val q = e.quota
             if (e.status == 429 && q != null) {
                 val reset = nextGeminiDailyReset(System.currentTimeMillis())
@@ -351,6 +352,7 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
             throw e
         } catch (e: DubFailure) {
             l.record(stage, slot, model.id, UsageOutcome.ERROR)
+            l.noteError(stage, slot, model.id, e.issue.name)
             throw e
         }
     }

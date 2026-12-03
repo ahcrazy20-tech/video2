@@ -88,9 +88,59 @@ internal object GeminiTranscriber {
         return if (gap > 150) "no lines for ${gap.toInt()} s in the middle" else null
     }
 
+    const val TRANSCRIBE_MODEL = "gemini-3.5-transcribe"
+
+    /**
+     * gemini-3.5-transcribe is a dedicated speech model: it takes no prompt, schema or JSON mime type (those make it
+     * answer HTTP 400) and is configured with audioTranscriptionConfig. It answers with timed words, grouped here into lines.
+     */
+    internal fun transcribeModelBody(audio: File, source: SubLang, mimeType: String): RequestBody {
+        val cfgJson = JSONObject().put("mode", "VERBATIM").put("wordTimestamp", true)
+        // No languageCodes: auto-detect also copes with mixed speech, and our short codes are not the BCP-47 tags it lists.
+        val cfg = JSONObject().put("audioTranscriptionConfig", cfgJson)
+        return mediaBody(audio, null, mimeType, cfg)
+    }
+
+    /** Timed words (a part's `audioTranscription.words`) → subtitle lines split at pauses, ~6 s or ~12 words. */
+    internal fun wordsToCues(words: List<Triple<Double, Double, String>>): List<SubCue> {
+        val out = ArrayList<SubCue>()
+        var buf = ArrayList<Triple<Double, Double, String>>()
+        fun flush() {
+            if (buf.isEmpty()) return
+            out += SubCue(out.size, buf.first().first, maxOf(buf.last().second, buf.first().first + 0.3),
+                original = buf.joinToString(" ") { it.third })
+            buf = ArrayList()
+        }
+        for (w in words) {
+            val last = buf.lastOrNull()
+            if (last != null && (w.first - last.second > 0.8 || w.second - buf.first().first > 6.0 || buf.size >= 12 ||
+                    last.third.endsWith(".") || last.third.endsWith("?") || last.third.endsWith("!") || last.third.endsWith("؟"))) flush()
+            buf.add(w)
+        }
+        flush()
+        return out
+    }
+
+    internal fun parseTranscribeModel(json: JSONObject): List<Triple<Double, Double, String>> {
+        val parts = json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: return emptyList()
+        val words = ArrayList<Triple<Double, Double, String>>()
+        for (i in 0 until parts.length()) {
+            val ws = parts.optJSONObject(i)?.optJSONObject("audioTranscription")?.optJSONArray("words") ?: continue
+            for (j in 0 until ws.length()) {
+                val w = ws.optJSONObject(j) ?: continue
+                val t = w.optString("word").ifBlank { w.optString("text") }.trim()
+                val a = w.optString("startOffset").removeSuffix("s").toDoubleOrNull()
+                val b = w.optString("endOffset").removeSuffix("s").toDoubleOrNull()
+                if (t.isNotEmpty() && a != null) words.add(Triple(a, b ?: (a + 0.3), t))
+            }
+        }
+        return words.sortedBy { it.first }
+    }
+
     /** One request with no retrying: the router decides what a failure means. */
     fun attempt(secret: String, model: String, audio: File, source: SubLang): GeminiAttempt {
-        val body = requestBody(audio, prompt(source), mime)
+        val body = if (model == TRANSCRIBE_MODEL) transcribeModelBody(audio, source, "audio/m4a")
+            else mediaBody(audio, prompt(source), mime, generationConfig())
         val req = Request.Builder().url("$ENDPOINT$model:generateContent").header("x-goog-api-key", secret).post(body).build()
         return try {
             http.newCall(req).execute().use { res ->
@@ -101,6 +151,14 @@ internal object GeminiTranscriber {
                     return@use GeminiAttempt.Error(res.code, text.take(4000), retryAfterMillis(res.header("Retry-After")))
                 }
                 val json = runCatching { JSONObject(text) }.getOrNull() ?: return@use GeminiAttempt.Error(0, "bad json")
+                if (model == TRANSCRIBE_MODEL) {
+                    val words = parseTranscribeModel(json)
+                    if (words.isEmpty()) return@use GeminiAttempt.Error(0, "transcribe model returned no words")
+                    // Re-encoded as the JSON the normal path reads, so the router and the coverage check stay the same.
+                    val lines = wordsToCues(words)
+                    return@use GeminiAttempt.Text(JSONArray(lines.map { c ->
+                        JSONObject().put("start", c.startSec).put("end", c.endSec).put("text", c.original) }).toString())
+                }
                 val cand = json.optJSONArray("candidates")?.optJSONObject(0)
                 val reason = cand?.optString("finishReason").orEmpty()
                 val parts = cand?.optJSONObject("content")?.optJSONArray("parts")
@@ -116,11 +174,13 @@ internal object GeminiTranscriber {
     }
 
     /** Streams the file as base64 straight into the JSON so a 13 MB part is never held three times in memory. */
-    private fun requestBody(audio: File, prompt: String, mimeType: String): RequestBody {
-        val cfg = JSONObject().put("temperature", 0.1).put("maxOutputTokens", 65_536)
-            .put("responseMimeType", "application/json").put("responseSchema", schema)
-        val start = ("{\"contents\":[{\"role\":\"user\",\"parts\":[" + JSONObject().put("text", prompt) +
-            ",{\"inlineData\":{\"mimeType\":\"$mimeType\",\"data\":\"").toByteArray()
+    private fun generationConfig() = JSONObject().put("temperature", 0.1).put("maxOutputTokens", 65_536)
+        .put("responseMimeType", "application/json").put("responseSchema", schema)
+
+    private fun mediaBody(audio: File, prompt: String?, mimeType: String, cfg: JSONObject): RequestBody {
+        val textPart = if (prompt == null) "" else JSONObject().put("text", prompt).toString() + ","
+        val start = ("{\"contents\":[{\"role\":\"user\",\"parts\":[" + textPart +
+            "{\"inlineData\":{\"mimeType\":\"$mimeType\",\"data\":\"").toByteArray()
         val end = "\"}}]}],\"generationConfig\":$cfg}".toByteArray()
         val size = start.size + (audio.length() + 2) / 3 * 4 + end.size
         return object : RequestBody() {
