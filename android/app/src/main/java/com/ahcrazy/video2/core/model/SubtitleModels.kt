@@ -25,13 +25,9 @@ enum class STTProvider(val id: String, val titleAr: String, val titleEn: String)
     AUTO("auto", "تلقائي (الأفضل المتاح)", "Auto (best available)"),
     GROQ("groq", "Groq Whisper (سريع جداً)", "Groq Whisper (fastest)"),
     ASSEMBLYAI("assemblyai", "AssemblyAI (الأقوى للطويل)", "AssemblyAI (best for long)"),
-    STTAI("sttai", "STT.ai (600 دقيقة مجاناً/شهر)", "STT.ai (600 free min/mo)"),
-    SPEECHMATICS("speechmatics", "Speechmatics (480 دقيقة مجاناً/شهر)", "Speechmatics"),
     DEEPGRAM("deepgram", "Deepgram Nova-3 (دقة عالية، رصيد مجاني)", "Deepgram Nova-3"),
-    AZURE("azure", "Azure Speech", "Azure Speech"),
-    SILICONFLOW("siliconflow", "SiliconFlow SenseVoice", "SiliconFlow SenseVoice"),
     GEMINI_TRANSCRIBE("gemini", "Gemini (أدق، بيلتقط الموسيقى والانفعالات)", "Gemini (most accurate, music and vocal sounds)"),
-    ELEVENLABS_SCRIBE("elevenlabs", "ElevenLabs Scribe (99 لغة)", "ElevenLabs Scribe");
+    ;
     val keyId: String? get() = if (this == AUTO) null else id
     /** Only these are implemented in the Android app so far. */
     val supportedOnAndroid: Boolean get() = this == AUTO || this == GROQ || this == DEEPGRAM || this == ASSEMBLYAI || this == GEMINI_TRANSCRIBE
@@ -42,7 +38,7 @@ enum class RefinerProvider(val id: String, val titleAr: String, val titleEn: Str
     AUTO("auto", "تلقائي (الأفضل المتاح)", "Auto"),
     GEMINI("gemini", "Gemini (مراجعة سياقية دقيقة)", "Gemini"),
     GROQ("groq", "Groq GPT-OSS 120B (فائق السرعة)", "Groq GPT-OSS 120B"),
-    CEREBRAS("cerebras", "Cerebras (~200K token/يوم)", "Cerebras"),
+    CEREBRAS("cerebras", "Cerebras (GPT-OSS 120B، سريع جداً)", "Cerebras"),
     SAMBANOVA("sambanova", "SambaNova (DeepSeek V3.2)", "SambaNova"),
     OPENROUTER("openrouter", "OpenRouter (موديلات :free)", "OpenRouter :free"),
     NVIDIA("nvidia", "NVIDIA NIM (Nemotron 3)", "NVIDIA NIM"),
@@ -56,21 +52,18 @@ enum class TranslatorProvider(val id: String, val titleAr: String, val titleEn: 
     AUTO("auto", "تلقائي (الأفضل + تبديل تلقائي)", "Auto (with failover)"),
     GEMINI("gemini", "Gemini (ترجمة سياقية)", "Gemini"),
     GROQ("groq", "Groq GPT-OSS 120B (سريع جداً)", "Groq GPT-OSS 120B"),
-    DEEPL("deepl", "DeepL (جودة عالية)", "DeepL"),
     OPENROUTER("openrouter", "OpenRouter (موديلات مجانية كثيرة)", "OpenRouter"),
     CEREBRAS("cerebras", "Cerebras (سريع جداً)", "Cerebras"),
     SAMBANOVA("sambanova", "SambaNova (DeepSeek/Llama)", "SambaNova"),
     NVIDIA("nvidia", "NVIDIA NIM (Nemotron 3)", "NVIDIA NIM"),
     COHERE("cohere", "Cohere (Command A / Aya — عربي قوي)", "Cohere"),
     ZAI("zai", "Z.ai GLM-4.7-Flash (مجاني بالكامل)", "Z.ai"),
-    LARA("lara", "Lara Translate (متخصص)", "Lara Translate"),
     MYMEMORY("mymemory", "MyMemory (بدون مفتاح — 5K كلمة/يوم)", "MyMemory (no key)");
     val keyId: String? get() = when (this) { AUTO, MYMEMORY -> null; else -> id }
-    /** DeepL and Lara have no Android client yet. */
-    val supportedOnAndroid: Boolean get() = this != DEEPL && this != LARA
+    val supportedOnAndroid: Boolean get() = true
     companion object {
         /** Exact failover order of the iOS app. */
-        val failoverOrder = listOf(GEMINI, GROQ, NVIDIA, CEREBRAS, SAMBANOVA, COHERE, ZAI, DEEPL, OPENROUTER, LARA, MYMEMORY)
+        val failoverOrder = listOf(GEMINI, GROQ, NVIDIA, CEREBRAS, SAMBANOVA, COHERE, ZAI, OPENROUTER, MYMEMORY)
         fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO
     }
 }
@@ -78,8 +71,6 @@ enum class TranslatorProvider(val id: String, val titleAr: String, val titleEn: 
 enum class DubbingProvider(val id: String, val titleAr: String, val titleEn: String) {
     EDGE("edge", "Microsoft Edge (مجاني)", "Microsoft Edge (free)"),
     GROQ_ORPHEUS("groq", "Groq Orpheus (أصوات عربية سعودية)", "Groq Orpheus"),
-    SILICONFLOW("siliconflow", "SiliconFlow CosyVoice", "SiliconFlow CosyVoice"),
-    ELEVENLABS("elevenlabs", "ElevenLabs (احترافي)", "ElevenLabs (pro)"),
     AZURE("azure", "Azure Speech Neural", "Azure Neural"),
     GEMINI_TTS("gemini", "Gemini TTS (مجاني — 30 صوت)", "Gemini TTS"),
     AUTO("auto", "تلقائي (الأفضل)", "Auto (best)");

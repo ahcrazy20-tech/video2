@@ -92,10 +92,47 @@ class AppSettings(private val ctx: Context) {
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
         )
     }
-    fun getKey(id: String): String? = secrets.getString("key.$id", null)?.takeIf { it.isNotBlank() }
+    /**
+     * Keys of one provider are stored in the same `key.<id>` entry, one per line, so a key saved by an older version
+     * (a single line) is read as a one-key list with no migration step.
+     */
+    fun getKeys(id: String): List<String> =
+        secrets.getString("key.$id", null).orEmpty().lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
+    fun getKey(id: String): String? = getKeys(id).firstOrNull()
     fun hasKey(id: String): Boolean = getKey(id) != null
-    fun setKey(id: String, value: String) { secrets.edit().putString("key.$id", value.trim()).apply() }
+    /** Masked tails (never a whole key) so the user can tell saved keys apart. */
+    fun keyHints(id: String): List<String> = getKeys(id).map { "••••" + it.takeLast(4) }
+    fun keyCount(id: String): Int = getKeys(id).size
+    private fun putKeys(id: String, keys: List<String>) {
+        if (keys.isEmpty()) secrets.edit().remove("key.$id").apply()
+        else secrets.edit().putString("key.$id", keys.joinToString("\n")).apply()
+    }
+    /** Saves [value]: replaces the stored key of a single-key provider, or adds to the list of a multi-key one. */
+    fun setKey(id: String, value: String) {
+        if (id in multiKeyProviders) addKeys(id, value) else {
+            val k = value.trim().lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: return
+            putKeys(id, listOf(k))
+        }
+    }
+    /** Adds every non-blank line of [text] (keys pasted together) that is not saved yet; returns how many were new. */
+    fun addKeys(id: String, text: String): Int {
+        val have = getKeys(id)
+        val fresh = text.lineSequence().flatMap { it.split(',', ';', ' ', '\t').asSequence() }.map { it.trim() }
+            .filter { it.length >= 8 && it.none { c -> c.isWhitespace() } }.distinct().filter { it !in have }.take(MAX_KEYS_PER_PROVIDER).toList()
+        if (fresh.isNotEmpty()) putKeys(id, (have + fresh).take(MAX_KEYS_PER_PROVIDER))
+        return fresh.size
+    }
+    fun removeKeyAt(id: String, index: Int) {
+        val have = getKeys(id)
+        if (index in have.indices) putKeys(id, have.filterIndexed { i, _ -> i != index })
+    }
     fun deleteKey(id: String) { secrets.edit().remove("key.$id").apply() }
+    /** Providers that were removed from the app keep nothing behind. */
+    fun purgeRetiredKeys() {
+        val e = secrets.edit()
+        retiredKeyIds.forEach { e.remove("key.$it") }
+        e.apply()
+    }
 
     // ---- App lock: store ONLY a SHA-256 hash (improvement over the iOS plain compare) ----
     fun setAppPassword(pw: String): Boolean {
@@ -114,6 +151,17 @@ class AppSettings(private val ctx: Context) {
 
     companion object {
         /** Gemini keys in the order the dubbing pipeline tries them: the main key, then the backups. */
+        const val MAX_KEYS_PER_PROVIDER = 12
+        /** Providers whose key list rotates when a key or model stops (429, quota, bad key). Groq and Gemini keep their own scheme. */
+        val multiKeyProviders = setOf("deepgram", "azure", "assemblyai", "cohere", "cerebras", "sambanova", "nvidia", "openrouter", "zai", "googletts")
+        /** Providers whose settings fields were deleted (no code in the app used them). */
+        val retiredKeyIds = listOf("deepl", "lara", "siliconflow", "sttai", "speechmatics", "cloudconvert", "ffmpegapi", "convertapi", "elevenlabs")
+        /** Stage → provider ids, for grouping the key list. */
+        val keyStages: List<Triple<String, String, List<String>>> = listOf(
+            Triple("transcribe", "التفريغ الصوتي", listOf("deepgram", "assemblyai")),
+            Triple("translate", "الترجمة", listOf("cohere", "cerebras", "sambanova", "nvidia", "openrouter", "zai")),
+            Triple("dub", "الدبلجة", listOf("azure", "googletts")),
+        )
         val geminiSlots = listOf("gemini") + (2..10).map { "gemini$it" }
 
         /** All API-key rows of SettingsView, id → official "get key" page. */
@@ -122,24 +170,15 @@ class AppSettings(private val ctx: Context) {
             Triple("gemini", "مفتاح Gemini", "https://aistudio.google.com/apikey"),
             *(2..10).map { Triple("gemini$it", "مفتاح Gemini $it (احتياطي)", "https://aistudio.google.com/apikey") }.toTypedArray(),
             Triple("openrouter", "مفتاح OpenRouter", "https://openrouter.ai/settings/keys"),
-            Triple("cerebras", "مفتاح Cerebras", "https://cloud.cerebras.ai/"),
+            Triple("cerebras", "مفتاح Cerebras", "https://cloud.cerebras.ai/platform"),
             Triple("sambanova", "مفتاح SambaNova", "https://cloud.sambanova.ai/apis"),
             Triple("nvidia", "مفتاح NVIDIA NIM", "https://build.nvidia.com/"),
             Triple("cohere", "مفتاح Cohere", "https://dashboard.cohere.com/api-keys"),
-            Triple("zai", "مفتاح Z.ai (GLM)", "https://open.bigmodel.cn/usercenter/apikeys"),
-            Triple("lara", "مفتاح Lara Translate", "https://laratranslate.com/"),
-            Triple("siliconflow", "مفتاح SiliconFlow", "https://cloud.siliconflow.com/account/ak"),
-            Triple("elevenlabs", "مفتاح ElevenLabs", "https://elevenlabs.io/app/settings/api-keys"),
+            Triple("zai", "مفتاح Z.ai (GLM)", "https://z.ai/manage-apikey/apikey-list"),
             Triple("assemblyai", "مفتاح AssemblyAI", "https://www.assemblyai.com/dashboard/signup"),
             Triple("deepgram", "مفتاح Deepgram", "https://console.deepgram.com/signup"),
             Triple("azure", "مفتاح Azure Speech", "https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices"),
             Triple("googletts", "مفتاح Google Cloud Text-to-Speech", "https://console.cloud.google.com/apis/credentials"),
-            Triple("deepl", "مفتاح DeepL", "https://www.deepl.com/pro-api"),
-            Triple("sttai", "مفتاح STT.ai", "https://stt.ai/"),
-            Triple("speechmatics", "مفتاح Speechmatics", "https://portal.speechmatics.com/"),
-            Triple("cloudconvert", "مفتاح CloudConvert", "https://cloudconvert.com/api/v2/user/profile/api-keys"),
-            Triple("ffmpegapi", "مفتاح ffmpeg-api.com", "https://ffmpeg-api.com/"),
-            Triple("convertapi", "مفتاح ConvertAPI", "https://www.convertapi.com/a/auth")
         )
     }
 }

@@ -51,7 +51,7 @@ fun ConversionScreen(ar: Boolean, onBack: () -> Unit) {
             TextButton(onClick = onBack) { Text("← " + if (ar) "رجوع" else "Back") }
             Text(if (ar) "تحويل الصيغ" else "Format conversion", fontWeight = FontWeight.Bold, fontSize = 18.sp)
         }
-        Text(if (ar) "تحويل HLS لملف واحد MP4 — محليًا الأول من غير سحابة، والسحابة (CloudConvert ← ffmpeg-api ← ConvertAPI) احتياطي بس لو المحلي فشل." else "HLS → single MP4 locally first; cloud only as fallback.", fontSize = 12.sp, color = V2.TextDim)
+        Text(if (ar) "تحويل HLS لملف واحد MP4 — محليًا على الجهاز." else "HLS → single MP4, locally on the device.", fontSize = 12.sp, color = V2.TextDim)
         msg?.let { Text(it, fontSize = 12.sp, color = V2.Mint, modifier = Modifier.padding(top = 10.dp)) }
         if (hls.isEmpty()) EmptyState(Icons.Filled.Transform, if (ar) "مفيش HLS للتحويل" else "Nothing to convert",
             if (ar) "أي فيديو HLS في المكتبة هيظهر هنا." else "HLS videos in your library will appear here.")

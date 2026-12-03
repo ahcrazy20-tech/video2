@@ -42,14 +42,16 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
         val endpoints = mapOf(
             "gemini" to Endpoint("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
             "groq" to Endpoint("https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
-            "cerebras" to Endpoint("https://api.cerebras.ai/v1", "llama-3.3-70b"),
+            "cerebras" to Endpoint("https://api.cerebras.ai/v1", "gpt-oss-120b"),
             "sambanova" to Endpoint("https://api.sambanova.ai/v1", "DeepSeek-V3.2"),
             "nvidia" to Endpoint("https://integrate.api.nvidia.com/v1", "nvidia/nemotron-3-super-120b-a12b"),
             "cohere" to Endpoint("https://api.cohere.ai/compatibility/v1", "command-a-03-2025"),
             "zai" to Endpoint("https://api.z.ai/api/paas/v4", "glm-4.7-flash"),
-            "openrouter" to Endpoint("https://openrouter.ai/api/v1", "openai/gpt-oss-120b:free"),
-            "siliconflow" to Endpoint("https://api.siliconflow.cn/v1", "FunAudioLLM/SenseVoiceSmall")
+            "openrouter" to Endpoint("https://openrouter.ai/api/v1", "openai/gpt-oss-120b:free")
         )
+        /** Short stable tag of a key (never the key) used to cool a model down for that key only. */
+        fun keyTag(key: String): String = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray()).take(3).joinToString("") { "%02x".format(it) }
     }
 
     /**
@@ -59,11 +61,23 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
      */
     fun chat(providerId: String, apiKey: String, system: String, user: String, model: String? = null,
              usage: ModelUsage? = null, cooldowns: ModelCooldowns = ModelCooldowns.shared,
-             sleep: (Long) -> Unit = Thread::sleep): String {
+             sleep: (Long) -> Unit = Thread::sleep): String =
+        chatKeys(providerId, listOf(apiKey), system, user, model, usage, cooldowns, sleep)
+
+    /**
+     * Like [chat] with several saved keys of one provider: when a key (or every model of it) stops with a limit, a
+     * quota or a rejected key, the next key is tried at once; only after every key was tried does the waiting
+     * backoff start. Each key keeps its own model cool-downs, so one key resting never blocks another.
+     */
+    fun chatKeys(providerId: String, apiKeys: List<String>, system: String, user: String, model: String? = null,
+                 usage: ModelUsage? = null, cooldowns: ModelCooldowns = ModelCooldowns.shared,
+                 sleep: (Long) -> Unit = Thread::sleep): String {
+        val keys = apiKeys.filter { it.isNotBlank() }.distinct()
+        if (keys.isEmpty()) throw IllegalStateException("مفيش مفتاح محفوظ لـ ${ModelChain.displayName(providerId)}")
         var round = 0
         while (true) {
             try {
-                return chatRound(providerId, apiKey, system, user, model, usage, cooldowns)
+                return roundOverKeys(providerId, keys, system, user, model, usage, cooldowns)
             } catch (e: TransientChatException) {
                 if (round >= ROUND_WAITS_MS.size) throw e
                 val wait = maxOf(ROUND_WAITS_MS[round], e.retryAfterMs ?: 0L).coerceAtMost(45_000L)
@@ -73,12 +87,33 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
         }
     }
 
+    private fun roundOverKeys(providerId: String, keys: List<String>, system: String, user: String, model: String?,
+                              usage: ModelUsage?, cooldowns: ModelCooldowns): String {
+        if (keys.size == 1) return chatRound(providerId, keys[0], system, user, model, usage, cooldowns, "", true)
+        val ep = endpoints[providerId] ?: throw IllegalStateException("مزود غير معروف: $providerId")
+        val models = if (model != null) listOf(model) else ModelChain.modelsFor(providerId, ep.defaultModel)
+        // Keys that still have a model not resting go first; resting ones are the last resort.
+        val ordered = keys.sortedBy { k -> if (models.any { !cooldowns.isCooling("$providerId#${keyTag(k)}/$it") }) 0 else 1 }
+        var transient: TransientChatException? = null
+        var failure: Exception? = null
+        for ((n, key) in ordered.withIndex()) {
+            try {
+                return chatRound(providerId, key, system, user, model, usage, cooldowns, keyTag(key), n == ordered.lastIndex)
+            } catch (e: TransientChatException) { transient = e; failure = e }
+            catch (e: IllegalStateException) { failure = e } // includes a rejected key (401/403) and a daily quota: next key
+            usage?.switched()
+        }
+        transient?.let { throw it }
+        throw failure ?: IllegalStateException("كل مفاتيح ${ModelChain.displayName(providerId)} فشلت")
+    }
+
     private fun chatRound(providerId: String, apiKey: String, system: String, user: String, model: String?,
-                          usage: ModelUsage?, cooldowns: ModelCooldowns): String {
+                          usage: ModelUsage?, cooldowns: ModelCooldowns, keyTag: String = "", waitOnLast: Boolean = true): String {
         val ep = endpoints[providerId] ?: throw IllegalStateException("مزود غير معروف: $providerId")
         // A model the caller chose is the only one tried; otherwise walk the provider's chain.
         val models = if (model != null) listOf(model) else ModelChain.modelsFor(providerId, ep.defaultModel)
-        val candidates = cooldowns.available(models.map { "$providerId/$it" }).map { it.removePrefix("$providerId/") }
+        val scope = if (keyTag.isEmpty()) providerId else "$providerId#$keyTag"
+        val candidates = cooldowns.available(models.map { "$scope/$it" }).map { it.removePrefix("$scope/") }
         var failure = ""
         var transient = false
         var retryAfter: Long? = null
@@ -115,10 +150,10 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
             }
             try {
                 // Wait and retry only on the last model; otherwise switch to the next model at once.
-                val reply = if (last) CloudSpeed.retryRateLimit { attempt() } else attempt()
+                val reply = if (last && waitOnLast) CloudSpeed.retryRateLimit { attempt() } else attempt()
                 if (reply != null) { usage?.used(providerId, name); return reply }
             } catch (e: RateLimitException) {
-                cooldowns.coolDown("$providerId/$name", e.retryAfterMs)
+                cooldowns.coolDown("$scope/$name", e.retryAfterMs)
                 failure = e.message ?: failure
                 if (last && !transient) throw e
             } catch (e: java.io.IOException) { // network blip: another model or a later pass may work
@@ -230,8 +265,8 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
     private fun translateWith(p: TranslatorProvider, cues: List<SubCue>, source: SubLang, target: SubLang,
                               context: TranslationContext, usage: ModelUsage?): List<String> {
         if (p == TranslatorProvider.MYMEMORY) return myMemory(cues, source, target).also { usage?.used("mymemory", "free") }
-        val key = settings.getKey(p.id) ?: throw IllegalStateException("مفتاح ${p.titleAr} غير محفوظ")
-        val out = chat.chat(p.id, key,
+        val keys = settings.getKeys(p.id).ifEmpty { throw IllegalStateException("مفتاح ${p.titleAr} غير محفوظ") }
+        val out = chat.chatKeys(p.id, keys,
             system = TranslationPrompts.translatorSystem(target.englishName,
                 source.takeUnless { it == SubLang.AUTO }?.englishName, context),
             user = SubtitleText.numbered(cues.map { it.original }), usage = usage)
@@ -305,8 +340,8 @@ class SttClient(private val settings: AppSettings, private val http: OkHttpClien
         for (id in order) {
             try {
                 val cues = when (id) {
-                    "deepgram" -> transcribeDeepgram(audio, langCode)
-                    "assemblyai" -> transcribeAssembly(audio, langCode, checkCancelled)
+                    "deepgram" -> overKeys("deepgram", "Deepgram") { k, wait -> transcribeDeepgram(audio, langCode, k, wait) }
+                    "assemblyai" -> overKeys("assemblyai", "AssemblyAI") { k, wait -> transcribeAssembly(audio, langCode, checkCancelled, k, wait) }
                     else -> transcribeGroq(audio, langCode)
                 }
                 used(id)
@@ -317,10 +352,34 @@ class SttClient(private val settings: AppSettings, private val http: OkHttpClien
         throw last ?: IllegalStateException("مفيش مزود تفريغ")
     }
 
+    /**
+     * Tries each saved key of a provider in turn: a key that is limited, out of quota or rejected hands over to the
+     * next key at once (no waiting); only the last key waits out a short rate limit. A key that just failed rests for
+     * a while so the next job does not start with it.
+     */
+    private fun <T> overKeys(id: String, title: String, call: (key: String, wait: Boolean) -> T): T {
+        val all = settings.getKeys(id).ifEmpty { throw IllegalStateException("مفتاح $title غير محفوظ") }
+        val keys = all.sortedBy { if (resting.isCooling("$id#${ChatClient.keyTag(it)}")) 1 else 0 }
+        var last: Exception? = null
+        for ((n, key) in keys.withIndex()) {
+            try { return call(key, n == keys.lastIndex) }
+            catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
+            catch (e: RateLimitException) { resting.coolDown("$id#${ChatClient.keyTag(key)}", e.retryAfterMs); last = e }
+            catch (e: IllegalStateException) {
+                // A rejected key rests long; any other failure only a little.
+                val bad = e.message?.contains(Regex("HTTP 40[123]")) == true
+                resting.coolDown("$id#${ChatClient.keyTag(key)}", if (bad) 15 * 60_000L else 30_000L); last = e
+            }
+        }
+        throw last!!
+    }
+    private val resting = ModelCooldowns.shared
+    private fun <T> maybeWait(wait: Boolean, b: () -> T): T = if (wait) CloudSpeed.retryRateLimit { b() } else b()
+
     private fun lang(langCode: String?) = langCode?.takeIf { it.isNotBlank() && it != "auto" }
 
-    fun transcribeDeepgram(audio: File, langCode: String?): List<SubCue> {
-        val key = settings.getKey("deepgram") ?: throw IllegalStateException("مفتاح Deepgram غير محفوظ")
+    fun transcribeDeepgram(audio: File, langCode: String?, key: String? = null, wait: Boolean = true): List<SubCue> {
+        val key = key ?: settings.getKey("deepgram") ?: throw IllegalStateException("مفتاح Deepgram غير محفوظ")
         var failure: Exception? = null
         for (model in DEEPGRAM_MODELS) {
             val l = lang(langCode)
@@ -329,7 +388,7 @@ class SttClient(private val settings: AppSettings, private val http: OkHttpClien
             val req = Request.Builder().url(url).header("Authorization", "Token $key")
                 .post(audio.asRequestBody("audio/mp4".toMediaType())).build()
             try {
-                return CloudSpeed.retryRateLimit {
+                return maybeWait(wait) {
                     http.newCall(req).execute().use { res ->
                         val text = res.body?.string().orEmpty()
                         if (res.code == 429 || res.code == 503) throw RateLimitException("Deepgram HTTP ${res.code}: ${text.take(200)}",
@@ -348,8 +407,9 @@ class SttClient(private val settings: AppSettings, private val http: OkHttpClien
         throw failure ?: IllegalStateException("Deepgram فشل")
     }
 
-    fun transcribeAssembly(audio: File, langCode: String?, checkCancelled: () -> Unit = {}): List<SubCue> {
-        val key = settings.getKey("assemblyai") ?: throw IllegalStateException("مفتاح AssemblyAI غير محفوظ")
+    fun transcribeAssembly(audio: File, langCode: String?, checkCancelled: () -> Unit = {}, key: String? = null, wait: Boolean = true): List<SubCue> {
+        val key = key ?: settings.getKey("assemblyai") ?: throw IllegalStateException("مفتاح AssemblyAI غير محفوظ")
+        fun <T> retry(b: () -> T): T = if (wait) CloudSpeed.retryRateLimit { b() } else b()
         fun call(req: Request): String = http.newCall(req).execute().use { res ->
             val text = res.body?.string().orEmpty()
             if (res.code == 429 || res.code == 503) throw RateLimitException("AssemblyAI HTTP ${res.code}: ${text.take(200)}",
@@ -357,7 +417,7 @@ class SttClient(private val settings: AppSettings, private val http: OkHttpClien
             if (!res.isSuccessful) throw IllegalStateException("AssemblyAI HTTP ${res.code}: ${text.take(200)}")
             text
         }
-        val uploadUrl = CloudSpeed.retryRateLimit {
+        val uploadUrl = retry {
             JSONObject(call(Request.Builder().url("https://api.assemblyai.com/v2/upload").header("authorization", key)
                 .post(audio.asRequestBody("application/octet-stream".toMediaType())).build())).getString("upload_url")
         }
@@ -368,7 +428,7 @@ class SttClient(private val settings: AppSettings, private val http: OkHttpClien
             return JSONObject(call(Request.Builder().url("https://api.assemblyai.com/v2/transcript").header("authorization", key)
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build())).getString("id")
         }
-        val id = try { CloudSpeed.retryRateLimit { submit(ASSEMBLY_MODELS) } }
+        val id = try { retry { submit(ASSEMBLY_MODELS) } }
             catch (e: IllegalStateException) {
                 // A model that does not know the language: retry with the 99-language model only.
                 if (e is RateLimitException || e.message?.contains("HTTP 400") != true) throw e

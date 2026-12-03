@@ -36,6 +36,10 @@ internal val googleTtsHttp by lazy {
 
 /** Not a data class: the key must never appear in a generated toString(). */
 internal class GoogleTtsConfig private constructor(private val key: String) {
+    /** More keys of the same service; used one after another when this one is limited or refused. */
+    var spares: List<GoogleTtsConfig> = emptyList()
+        private set
+    val tag: String get() = com.ahcrazy.video2.core.net.ChatClient.keyTag(key)
     fun request(body: JSONObject): Request =
         Request.Builder().url(GOOGLE_TTS_URL).header("x-goog-api-key", key)
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
@@ -43,11 +47,16 @@ internal class GoogleTtsConfig private constructor(private val key: String) {
     companion object {
         fun from(key: String?): GoogleTtsConfig? =
             key?.trim()?.takeIf { it.length in 20..256 && it.all { c -> c in '!'..'~' } }?.let(::GoogleTtsConfig)
+
+        fun fromKeys(keys: List<String>): GoogleTtsConfig? {
+            val all = keys.mapNotNull(::from)
+            return all.firstOrNull()?.also { it.spares = all.drop(1) }
+        }
     }
 }
 
 internal suspend fun loadGoogleTtsConfig(settings: AppSettings): GoogleTtsConfig? = withContext(Dispatchers.IO) {
-    try { GoogleTtsConfig.from(settings.getKey("googletts")) }
+    try { GoogleTtsConfig.fromKeys(settings.getKeys("googletts")) }
     catch (e: CancellationException) { throw e }
     catch (_: Exception) { null }
 }
@@ -66,6 +75,9 @@ internal fun googleTtsBody(text: String, locale: String, feminine: Boolean, inde
     .put("voice", JSONObject().put("languageCode", locale).put("ssmlGender", if (feminine) "FEMALE" else "MALE"))
     .put("audioConfig", JSONObject().put("audioEncoding", "LINEAR16").put("sampleRateHertz", 24000)
         .put("pitch", semitones[index % semitones.size]))
+
+private class GoogleKeyFailure(message: String) : IllegalStateException(message)
+private val googleKeyResting = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
 internal class GoogleCloudSpeechFallback(private val config: GoogleTtsConfig, private val http: OkHttpClient = googleTtsHttp,
                                          private val onSwitch: suspend () -> Unit = {}) : GeminiSpeechFallback {
@@ -88,12 +100,24 @@ internal class GoogleCloudSpeechFallback(private val config: GoogleTtsConfig, pr
         val sameGender = direction.cast.filter { (it.preset.register == GeminiRegister.FEMININE) == feminine }.map { it.id }.sorted()
         val body = googleTtsBody(text, locale, feminine, sameGender.indexOf(speaker).coerceAtLeast(0))
         val wav = withContext(Dispatchers.IO) {
-            http.newCall(config.request(body)).execute().use { res ->
-                val raw = res.body?.string().orEmpty()
-                // Never put the response body in the message verbatim: it can echo request details. The status is enough.
-                if (!res.isSuccessful) throw IllegalStateException("Google TTS HTTP ${res.code}")
-                Base64.decode(JSONObject(raw).getString("audioContent"), Base64.DEFAULT)
+            val all = (listOf(config) + config.spares).sortedBy { if (googleKeyResting[it.tag].let { t -> t != null && t > System.currentTimeMillis() }) 1 else 0 }
+            var failure: Exception? = null
+            for (c in all) {
+                try {
+                    return@withContext http.newCall(c.request(body)).execute().use { res ->
+                        val raw = res.body?.string().orEmpty()
+                        // Never put the response body in the message verbatim: it can echo request details. The status is enough.
+                        if (!res.isSuccessful) {
+                            // A limited, out-of-quota or refused key rests so the next line starts with another key.
+                            if (res.code in setOf(401, 403, 429) || res.code >= 500)
+                                googleKeyResting[c.tag] = System.currentTimeMillis() + if (res.code == 429 || res.code >= 500) 60_000L else 15 * 60_000L
+                            throw GoogleKeyFailure("Google TTS HTTP ${res.code}")
+                        }
+                        Base64.decode(JSONObject(raw).getString("audioContent"), Base64.DEFAULT)
+                    }
+                } catch (e: GoogleKeyFailure) { failure = e }
             }
+            throw failure ?: IllegalStateException("Google TTS failed")
         }
         output.writeBytes(wav)
         return SpeechPcmHint.HEADER

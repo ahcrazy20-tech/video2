@@ -132,7 +132,8 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
         }
         ApiKeysScreen(ar, app.settings::hasKey, app.settings::setKey, app.settings::deleteKey,
             initialProvider = initialKey, geminiChecks = checks,
-            keyTests = KeyTests(app.settings::getKey)) { keysOpen = false; initialKey = null }
+            keyTests = KeyTests(app.settings::getKey, readKeys = app.settings::getKeys),
+            keyHints = app.settings::keyHints, removeKeyAt = app.settings::removeKeyAt) { keysOpen = false; initialKey = null }
         return
     }
 

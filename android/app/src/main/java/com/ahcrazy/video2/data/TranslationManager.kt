@@ -695,7 +695,7 @@ class TranslationManager internal constructor(
     private fun chatVia(id: String, key: String, system: String, user: String,
                         router: GeminiTranslateRouter? = null): String {
         val r = router ?: if (id == "gemini") translator.geminiRouter(geminiHealth, stage = UsageStage.REVIEW) else null
-        return if (r != null && r.hasKeys) r.run(system, user).text else chat.chat(id, key, system, user)
+        return if (r != null && r.hasKeys) r.run(system, user).text else chat.chatKeys(id, settings.getKeys(id).ifEmpty { listOf(key) }, system, user)
     }
 
     private suspend fun refine(cues: List<SubCue>, job: TranslationJob): List<SubCue> {

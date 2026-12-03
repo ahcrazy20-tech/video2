@@ -66,7 +66,7 @@ class VideoAssistant(ctx: Context, private val settings: AppSettings, private va
         for (id in usable) {
             coroutineContext.ensureActive()
             try {
-                return chat.chat(id, settings.getKey(id)!!, system, user).trim()
+                return chat.chatKeys(id, settings.getKeys(id), system, user).trim()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
