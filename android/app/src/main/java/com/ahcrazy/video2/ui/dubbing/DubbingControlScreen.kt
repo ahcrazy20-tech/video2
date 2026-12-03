@@ -61,7 +61,11 @@ import com.ahcrazy.video2.ui.theme.EqualizerBars
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
+import com.ahcrazy.video2.data.dubbing.DubExport
+import com.ahcrazy.video2.data.dubbing.DubExportKind
+import com.ahcrazy.video2.data.dubbing.exportStem
 
 internal data class DubBoard(val rows: List<DubRow>, val keyCount: Int, val parkedKeys: Int, val groqReady: Boolean)
 
@@ -79,6 +83,38 @@ internal fun DubbingControlScreen(ar: Boolean, sheetOpen: Boolean, onBack: () ->
     var refresh by remember { mutableIntStateOf(0) }
     var restart by remember { mutableStateOf<SavedVideo?>(null) }
     var removeAudio by remember { mutableStateOf<SavedVideo?>(null) }
+    var exporting by remember { mutableStateOf<Pair<String, String>?>(null) }
+    fun export(video: SavedVideo, kind: DubExportKind) {
+        if (exporting?.first == video.id && exporting?.second?.startsWith("…") == true) return
+        scope.launch {
+            exporting = video.id to "…"
+            try {
+                when (kind) {
+                    DubExportKind.AUDIO -> {
+                        val f = DubExport.audio(ctx, video)
+                        DubExport.share(ctx, f, "audio/wav", video.title)
+                        exporting = video.id to (if (ar) "صوت الدبلجة جاهز للمشاركة" else "Dub audio is ready to share")
+                    }
+                    DubExportKind.VIDEO -> {
+                        val f = DubExport.video(ctx, video) { exporting = video.id to "… $it%" }
+                        DubExport.share(ctx, f, "video/mp4", video.title)
+                        exporting = video.id to (if (ar) "الفيديو المدبلج جاهز للمشاركة" else "Dubbed video is ready to share")
+                    }
+                    DubExportKind.SRT -> {
+                        val src = (video.subtitleFiles["bilingual"] ?: video.subtitleFiles["target"])?.let(::File)?.takeIf { it.isFile }
+                            ?: throw IllegalStateException(if (ar) "مفيش ترجمة محفوظة" else "No saved subtitles")
+                        val f = withContext(Dispatchers.IO) {
+                            File(File(ctx.cacheDir, "export-dub").apply { mkdirs() }, exportStem(video.title, "subtitles") + "-bilingual.srt")
+                                .also { src.copyTo(it, overwrite = true) }
+                        }
+                        DubExport.share(ctx, f, "application/x-subrip", video.title)
+                        exporting = video.id to (if (ar) "ملف الترجمة جاهز للمشاركة" else "Subtitle file is ready to share")
+                    }
+                }
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
+            catch (e: Exception) { exporting = video.id to ((if (ar) "فشل التصدير: " else "Export failed: ") + (e.message ?: e.javaClass.simpleName)) }
+        }
+    }
     val board by produceState<DubBoard?>(null, videos, refresh, sheetOpen) {
         // Re-read after the sheet closes: it may have saved more lines.
         if (!sheetOpen) value = withContext(Dispatchers.IO) {
@@ -122,7 +158,8 @@ internal fun DubbingControlScreen(ar: Boolean, sheetOpen: Boolean, onBack: () ->
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(current.rows, key = { it.video.id }) { row ->
                         DubCard(row, ar, onContinue = { onContinue(row.video, row.hasCheckpoint || row.provider == DubProvider.GEMINI.id) },
-                            onPlay = { onPlay(row.video) }, onRestart = { restart = row.video }, onRemoveAudio = { removeAudio = row.video })
+                            onPlay = { onPlay(row.video) }, onRestart = { restart = row.video }, onRemoveAudio = { removeAudio = row.video },
+                            onExport = { export(row.video, it) }, exportNote = exporting?.takeIf { it.first == row.video.id }?.second)
                     }
                 }
             }
@@ -188,7 +225,8 @@ private fun DubStatus.color(): Color = when (this) {
 }
 
 @Composable
-internal fun DubCard(row: DubRow, ar: Boolean, onContinue: () -> Unit, onPlay: () -> Unit, onRestart: () -> Unit, onRemoveAudio: () -> Unit) {
+internal fun DubCard(row: DubRow, ar: Boolean, onContinue: () -> Unit, onPlay: () -> Unit, onRestart: () -> Unit, onRemoveAudio: () -> Unit,
+                     onExport: (DubExportKind) -> Unit = {}, exportNote: String? = null) {
     val id = row.video.id
     GlassCard(Modifier.fillMaxWidth().testTag("dubcontrol.card.$id")) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -233,6 +271,20 @@ internal fun DubCard(row: DubRow, ar: Boolean, onContinue: () -> Unit, onPlay: (
                 if (row.video.hasDubbedAudio) OutlinedButton(onClick = onPlay, modifier = Modifier.weight(1f).testTag("dubcontrol.play.$id")) {
                     Text(if (ar) "شغّل" else "Play", fontSize = 12.sp)
                 }
+            }
+            if (row.video.hasDubbedAudio) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { onExport(DubExportKind.AUDIO) }, modifier = Modifier.weight(1f).testTag("dubcontrol.export.audio.$id")) {
+                        Text(if (ar) "صوت الدبلجة" else "Dub audio", fontSize = 11.sp)
+                    }
+                    OutlinedButton(onClick = { onExport(DubExportKind.VIDEO) }, modifier = Modifier.weight(1f).testTag("dubcontrol.export.video.$id")) {
+                        Text(if (ar) "فيديو مدبلج" else "Dubbed video", fontSize = 11.sp)
+                    }
+                    OutlinedButton(onClick = { onExport(DubExportKind.SRT) }, modifier = Modifier.weight(1f).testTag("dubcontrol.export.srt.$id")) {
+                        Text(if (ar) "SRT ثنائي" else "Bilingual SRT", fontSize = 11.sp)
+                    }
+                }
+                exportNote?.let { Text(it, fontSize = 11.sp, color = V2.Mint) }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (row.hasCheckpoint) TextButton(onClick = onRestart, modifier = Modifier.testTag("dubcontrol.restart.$id")) {
