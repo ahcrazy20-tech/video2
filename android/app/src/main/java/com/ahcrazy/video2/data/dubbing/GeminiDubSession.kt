@@ -14,12 +14,14 @@ import com.ahcrazy.video2.core.dubbing.GeminiMatch
 import com.ahcrazy.video2.core.dubbing.GeminiOptions
 import com.ahcrazy.video2.core.dubbing.GeminiPerformance
 import com.ahcrazy.video2.core.dubbing.MAX_QUOTA_WAIT_TOTAL_MS
-import com.ahcrazy.video2.core.dubbing.QuotaMode
 import com.ahcrazy.video2.core.dubbing.GeminiRegister
 import com.ahcrazy.video2.core.dubbing.GeminiSpeakerTracker
 import com.ahcrazy.video2.core.dubbing.GeminiTake
 import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
 import com.ahcrazy.video2.core.dubbing.GeminiTrait
+import com.ahcrazy.video2.core.dubbing.QuotaMode
+import com.ahcrazy.video2.core.dubbing.SpeakerDemand
+import com.ahcrazy.video2.core.dubbing.planBackupSpeakers
 import com.ahcrazy.video2.core.dubbing.directGeminiCast
 import com.ahcrazy.video2.core.dubbing.StoredCue
 import com.ahcrazy.video2.core.dubbing.storedDirection
@@ -251,6 +253,31 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         val numbers = lines.filter { speakerOf(it) in added }.map { it.number }.toSet()
         val clash = synchronized(rendered) { rendered.any { it in numbers }.also { if (it) rendered.clear() } }
         if (clash) throw SpeakerReassigned()
+    }
+
+    /**
+     * Smart quota planner: when the dub needs more speech requests than Gemini's free daily quota gives ([capacityRequests]),
+     * the speakers who say the least go to the backup voices from their first line, so the important voices stay on Gemini.
+     * Speakers who already have Gemini lines saved are never moved. Returns how many speakers were handed over.
+     */
+    fun planQuota(options: GeminiOptions, capacityRequests: Int): Int {
+        if (options.quotaMode != QuotaMode.SWITCH || capacityRequests <= 0) return 0
+        val lines = runCatching { plan(options, preview = false).lines }.getOrNull() ?: return 0
+        val order = lines.map { it.number }
+        fun jobsOf(speakers: Set<Int>) = lines.filter { speakerOf(it) in speakers }.mapNotNull { l ->
+            direction.take(l, options)?.takeIf { !storedAny(it) && !storedAny(it.asBackupTake()) }?.let { TtsJob(l.number, it) }
+        }
+        val demands = lines.groupBy { speakerOf(it) }.filterKeys { it !in moved && it >= 0 }.map { (speaker, own) ->
+            val locked = own.any { l -> direction.take(l, options)?.let { storedAny(it) } == true }
+            SpeakerDemand(speaker, own.sumOf { batchWeight(it.text) }, batchJobs(jobsOf(setOf(speaker)), order).size, locked)
+        }
+        val backup = planBackupSpeakers(demands, capacityRequests) { set -> batchJobs(jobsOf(set), order).size }
+        // Speakers with nothing left to ask Gemini for need no move.
+        val added = backup.filter { sp -> demands.first { it.speaker == sp }.requestsIfAlone > 0 }.toSet()
+        if (added.isEmpty()) return 0
+        moved += added
+        saveEngines()
+        return added.size
     }
 
     fun checkSource(other: DubSource) {

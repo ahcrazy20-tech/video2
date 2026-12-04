@@ -332,6 +332,14 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         val resume = DubResume.forVideo(ctx, video.id)
         val session = geminiAnalysis(captions, options, api)
         session.startRender(options)
+        // Smart quota planner: the speakers who say the least go to the backup voices if today's Gemini quota cannot cover them all.
+        runCatching {
+            val keys = withContext(Dispatchers.IO) { geminiKeyInfos(ctx, loadGeminiDubKeys(app.settings).slots) }.map { it.project }
+            val models = listOfNotNull(GeminiDubModel.SPEAK.takeIf { options.speechFlash }, GeminiDubModel.SPEAK_LITE.takeIf { options.speechLite },
+                GeminiDubModel.SPEAK_31.takeIf { options.speech31 }, GeminiDubModel.SPEAK_25.takeIf { options.speech25 })
+            val lanes = buildTtsLanes(api.keyCount, TtsSettings(models = models, maxLanes = options.parallelLanes)) { keys.getOrNull(it) }
+            session.planQuota(options, lanes.size * com.ahcrazy.video2.core.dubbing.GEMINI_REQUESTS_PER_LANE_PER_DAY)
+        }
         resumed = 0
         withContext(Dispatchers.IO) {
             session.recordPlan(options)
