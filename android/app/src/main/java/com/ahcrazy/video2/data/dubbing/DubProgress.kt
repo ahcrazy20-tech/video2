@@ -52,8 +52,14 @@ internal enum class DubStatus { NOT_STARTED, RUNNING, WAITING, PAUSED, FAILED, P
 internal const val DUB_STALE_MS = 5L * 60_000L
 
 internal fun classifyDub(done: Int, state: DubRunState?, hasDub: Boolean, skipped: Int, retryAtMs: Long,
-                         quotaResetMs: Long, updatedAt: Long, now: Long): DubStatus {
+                         quotaResetMs: Long, updatedAt: Long, now: Long, total: Int = 0, partialDub: Boolean = false): DubStatus {
     val fresh = now - updatedAt <= DUB_STALE_MS
+    // Every planned line is generated and a complete dub file exists, but the last state write never landed
+    // (the render was cut off after saving). That is a finished dub, not a paused one.
+    val finishedAnyway = hasDub && !partialDub && total > 0 && done >= total
+    if (finishedAnyway && state != null && state != DubRunState.DONE &&
+        !(state == DubRunState.RUNNING && fresh) && !(state == DubRunState.WAITING && retryAtMs > now))
+        return if (skipped > 0) DubStatus.PARTIAL else DubStatus.COMPLETE
     return when (state) {
         DubRunState.RUNNING -> if (fresh) DubStatus.RUNNING else DubStatus.PAUSED
         DubRunState.WAITING -> if (retryAtMs > now) DubStatus.WAITING else if (fresh) DubStatus.RUNNING else DubStatus.PAUSED
@@ -84,7 +90,7 @@ internal fun buildDubRow(video: SavedVideo, record: DubProgressRecord?, exists: 
     val hasDub = video.hasDubbedAudio
     val skipped = record?.skipped?.size ?: 0
     val status = classifyDub(finished.size, record?.state, hasDub, skipped, record?.retryAtMs ?: 0L, quotaResetMs,
-        record?.updatedAt ?: 0L, now)
+        record?.updatedAt ?: 0L, now, marks.size, video.dubbedInfo?.partial == true)
     val totalSec = if (marks.isNotEmpty()) marks.sumOf { it.ms } / 1000.0 else video.dubbedInfo?.totalDuration ?: 0.0
     val doneSec = if (marks.isNotEmpty()) finished.sumOf { it.ms } / 1000.0 else if (hasDub) totalSec else 0.0
     val issue = record?.issue?.let { name -> runCatching { DubIssue.valueOf(name) }.getOrNull() }
