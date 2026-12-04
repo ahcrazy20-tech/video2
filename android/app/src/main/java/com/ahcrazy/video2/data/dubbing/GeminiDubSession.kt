@@ -45,6 +45,9 @@ import com.ahcrazy.video2.data.offline.OfflineIssue
 import com.ahcrazy.video2.data.offline.SAMPLE_RATE
 import com.ahcrazy.video2.data.offline.decodeLocalPcmBounded
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -574,6 +577,18 @@ internal fun checkGenderByPitch(cacheDir: File, plan: DubPlan, media: GeminiDubM
     finally { own?.delete() }
 }
 
+/** Most parts/scenes of one long video analysed at the same time (one per Gemini key, never more than this). */
+private const val MAX_PARALLEL_ANALYSIS = 4
+
+/** Runs [block] for every item with at most [limit] at a time and returns the results in the order of [items]. */
+internal suspend fun <T, R> mapOrdered(items: List<T>, limit: Int, block: suspend (T) -> R): List<R> {
+    if (limit <= 1 || items.size <= 1) return items.map { block(it) }
+    val gate = kotlinx.coroutines.sync.Semaphore(limit)
+    return kotlinx.coroutines.coroutineScope {
+        items.map { item -> async { gate.withPermit { block(item) } } }.awaitAll()
+    }
+}
+
 private const val SKIPPED_RETRY_PASSES = 2
 private const val SKIPPED_RETRY_PAUSE_MS = 15_000L
 
@@ -597,13 +612,16 @@ internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubA
 
     val tracker = GeminiSpeakerTracker()
     val parts = geminiSpeakerParts(plan, audioEnd)
-    parts.forEachIndexed { i, part ->
+    // Long videos: the parts are listened to on several keys at once (up to one per key); results are then fed to the tracker
+    // in order, because it follows speakers from one part to the next.
+    val workers = api.keyCount.coerceIn(1, MAX_PARALLEL_ANALYSIS)
+    var partsDone = 0
+    val partResults = mapOrdered(parts.indices.toList(), workers) { i ->
         ctx.ensureActive()
-        stage(GeminiStage(GeminiStep.ASSIGN_SPEAKERS, i + 1, parts.size))
+        val part = parts[i]
         val audio = slice(part.start, part.end)
         // A part finished by an earlier attempt costs nothing now; only unfinished parts are sent.
         val result = checkpoint?.loadPart(i, part.start, part.end)
-            // Timestamp offsets start at the first sample actually sent (after sample-rate rounding).
             ?: try {
                 api.speakers(audio, checkSource).also { checkpoint?.savePart(i, part.start, part.end, it.words, it.estimated) }
             } catch (e: DubFailure) {
@@ -612,7 +630,14 @@ internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubA
                 if (e.issue !in skippableToneIssues) throw e
                 GeminiSpeakerResult(emptyList(), estimated = true)
             }
-        tracker.add(part.copy(start = audio.startFrame, end = audio.endFrame), result.words, result.estimated, ctx::ensureActive)
+        stage(GeminiStage(GeminiStep.ASSIGN_SPEAKERS, synchronized(parts) { ++partsDone }, parts.size))
+        result
+    }
+    parts.forEachIndexed { i, part ->
+        ctx.ensureActive()
+        val audio = slice(part.start, part.end)
+        // Timestamp offsets start at the first sample actually sent (after sample-rate rounding).
+        tracker.add(part.copy(start = audio.startFrame, end = audio.endFrame), partResults[i].words, partResults[i].estimated, ctx::ensureActive)
     }
     // No speaker evidence at all (every part failed or found no speech): estimate the speakers from the dialogue text first.
     // Only when that fails too, one voice for everything, marked uncertain, so the dub goes on instead of stopping.
@@ -629,7 +654,8 @@ internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubA
     val traitVotes = mutableMapOf<Int, MutableList<GeminiTrait>>()
     val failed = mutableListOf<Int>()
     var lastSkip: DubFailure? = null
-    suspend fun analyse(i: Int, scene: com.ahcrazy.video2.core.dubbing.GeminiScene): Boolean {
+    /** The notes of one scene (a saved checkpoint costs nothing), or null when it could not be analysed right now. */
+    suspend fun fetch(i: Int, scene: com.ahcrazy.video2.core.dubbing.GeminiScene): GeminiNotes? {
         val saved = checkpoint?.loadScene(i, scene.start, scene.end)
         val notes = saved ?: try {
             val audio = slice(scene.start, scene.end)
@@ -638,19 +664,27 @@ internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubA
             // Tone analysis is optional polish: if one scene keeps failing, keep going and come back to it at the end.
             if (e.issue !in skippableToneIssues) throw e
             lastSkip = e
-            return false
+            return null
         }
         if (saved == null) checkpoint?.saveScene(i, scene.start, scene.end, notes)
+        return notes
+    }
+    fun merge(notes: GeminiNotes) {
         notes.voices.forEach { (speaker, voice) -> votes.getOrPut(speaker) { mutableListOf() }.add(voice) }
         notes.traits.forEach { (speaker, trait) -> traitVotes.getOrPut(speaker) { mutableListOf() }.add(trait) }
         cues.putAll(notes.cues)
-        return true
     }
-    for ((i, scene) in scenes.withIndex()) {
+    suspend fun analyse(i: Int, scene: com.ahcrazy.video2.core.dubbing.GeminiScene): Boolean =
+        fetch(i, scene)?.also(::merge) != null
+    // Scenes run on several keys at once; merging in scene order keeps the result the same as a one-by-one run.
+    var scenesDone = 0
+    val sceneNotes = mapOrdered(scenes.indices.toList(), workers) { i ->
         ctx.ensureActive()
-        stage(GeminiStage(GeminiStep.DIRECT_SCENES, i + 1, scenes.size, failed.size))
-        if (!analyse(i, scene)) failed += i
+        val notes = fetch(i, scenes[i])
+        stage(GeminiStage(GeminiStep.DIRECT_SCENES, synchronized(scenes) { ++scenesDone }, scenes.size, synchronized(failed) { failed.size }))
+        notes
     }
+    sceneNotes.forEachIndexed { i, notes -> if (notes == null) failed += i else merge(notes) }
     // Come back to the scenes that failed (the servers are often busy only for a moment): a couple of passes after a pause.
     repeat(SKIPPED_RETRY_PASSES) { pass ->
         if (failed.isEmpty()) return@repeat
