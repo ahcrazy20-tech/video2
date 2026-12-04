@@ -12,7 +12,7 @@ class AppUpdaterHashTest {
     @get:Rule val temp = TemporaryFolder()
 
     @Test fun theBuildsPublishedHashIsReadFromItsReleaseNotes() {
-        val hash = "a".repeat(32) + "0123456789".repeat(3).take(32)
+        val hash = "a".repeat(32) + "0123456789".repeat(4).take(32)
         assertEquals(hash, parseReleaseSha256("Automatic build of abc123\n\nsha256: ${hash.uppercase()}\n"))
         assertNull(parseReleaseSha256("Automatic build of abc123"))
         assertNull(parseReleaseSha256("sha256: tooshort"))
