@@ -233,8 +233,9 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
     }
 
     fun translateBatch(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider,
-                       context: TranslationContext = TranslationContext(), allowKeyless: Boolean = true,
+                       baseContext: TranslationContext = TranslationContext(), allowKeyless: Boolean = true,
                        usage: ModelUsage? = null, gemini: GeminiTranslateRouter? = null): List<String> {
+        val context = baseContext.copy(tones = TranslationPrompts.toneNote(cues))
         val order = if (preferred == TranslatorProvider.AUTO) TranslatorProvider.failoverOrder
             else listOf(preferred) + TranslatorProvider.failoverOrder.filter { it != preferred }
         var last: Exception? = null

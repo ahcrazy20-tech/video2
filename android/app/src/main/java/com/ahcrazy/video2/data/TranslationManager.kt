@@ -374,6 +374,21 @@ class TranslationManager internal constructor(
                     CueJson.write(transcriptFile, cues)
                     File(dir, "audio").deleteRecursively()
                 }
+                // Optional: emotion per line from the sound (SenseVoice), only with a SiliconFlow key. Never fails the job.
+                val emotionMark = File(dir, "emotion.done")
+                if (!emotionMark.exists() && settings.hasKey(EmotionTagger.KEY_ID)) {
+                    patch(job.id, progressOnly = true) { it.copy(message = "بحلّل نبرة المشاعر من الصوت") }
+                    val tagged = runCatching {
+                        EmotionTagger.annotate(File(video.localPath), cues, settings.getKeys(EmotionTagger.KEY_ID), appContext.cacheDir) { done, total ->
+                            patch(job.id, progressOnly = true) { it.copy(message = "بحلّل نبرة المشاعر ($done/$total)") }
+                        }
+                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                    if (tagged != null) {
+                        cues = tagged.cues
+                        if (tagged.tagged > 0) CueJson.write(transcriptFile, cues)
+                        if (tagged.completed) emotionMark.writeText("1")
+                    }
+                }
                 // 2) AI refinement (proofreading) — skippable
                 val refinedFile = File(dir, "cues-refined.json")
                 if (RefinerProvider.of(job.refinerProvider) != RefinerProvider.OFF) {
