@@ -38,8 +38,33 @@ internal data class GeminiSpeechWord(val label: String, val start: Long, val end
 internal data class GeminiMatch(val speaker: Int, val uncertain: Boolean, val estimated: Boolean = false)
 internal data class GeminiAttribution(val matches: Map<Int, GeminiMatch>, val speakers: List<Int>,
                                      val unlinked: Set<Int> = emptySet())
+/** How a voice SOUNDS (never who the person is). Used only to pick the stock voice that fits best within its register. */
+internal enum class GeminiTrait { NEUTRAL, YOUTHFUL, MATURE, STERN, WARM, LIVELY }
+
+// Stock voices that suit each sound, best first. Gender stays decided by the register; this only orders the pool.
+private val traitVoices: Map<Pair<GeminiRegister, GeminiTrait>, List<String>> = mapOf(
+    (GeminiRegister.MASCULINE to GeminiTrait.YOUTHFUL) to listOf("Puck", "Fenrir", "Achird"),
+    (GeminiRegister.MASCULINE to GeminiTrait.MATURE) to listOf("Charon", "Schedar", "Iapetus"),
+    (GeminiRegister.MASCULINE to GeminiTrait.STERN) to listOf("Orus", "Charon", "Algieba"),
+    (GeminiRegister.MASCULINE to GeminiTrait.WARM) to listOf("Achird", "Algieba", "Schedar"),
+    (GeminiRegister.MASCULINE to GeminiTrait.LIVELY) to listOf("Fenrir", "Puck", "Orus"),
+    (GeminiRegister.FEMININE to GeminiTrait.YOUTHFUL) to listOf("Leda", "Aoede", "Zephyr"),
+    (GeminiRegister.FEMININE to GeminiTrait.MATURE) to listOf("Gacrux", "Despina", "Erinome"),
+    (GeminiRegister.FEMININE to GeminiTrait.STERN) to listOf("Kore", "Erinome", "Gacrux"),
+    (GeminiRegister.FEMININE to GeminiTrait.WARM) to listOf("Sulafat", "Despina", "Aoede"),
+    (GeminiRegister.FEMININE to GeminiTrait.LIVELY) to listOf("Zephyr", "Aoede", "Leda"),
+)
+
+/** The stock voices of [register], those that fit [trait] first (in order), the rest after them in catalog order. */
+internal fun presetsFor(register: GeminiRegister, trait: GeminiTrait): List<GeminiPreset> {
+    val pool = geminiPresets.filter { it.register == register }
+    val order = traitVoices[register to trait].orEmpty()
+    return pool.sortedBy { p -> order.indexOf(p.name).let { if (it < 0) Int.MAX_VALUE else it } }
+}
+
 internal data class GeminiCharacter(val id: Int, val register: GeminiRegister, val preset: GeminiPreset,
-                                   val overridden: Boolean = false, val unlinked: Boolean = false)
+                                   val overridden: Boolean = false, val unlinked: Boolean = false,
+                                   val trait: GeminiTrait = GeminiTrait.NEUTRAL)
 internal data class GeminiDirection(val cast: List<GeminiCharacter>, val matches: Map<Int, GeminiMatch>,
                                     val performance: Map<Int, GeminiPerformance>, val skippedScenes: Int = 0) {
     val uncertainCount: Int get() = matches.count { it.value.uncertain }
@@ -140,7 +165,8 @@ internal fun GeminiDirection.take(line: DubLine, options: GeminiOptions): Gemini
 }
 
 internal fun directGeminiCast(attribution: GeminiAttribution, guesses: Map<Int, List<GeminiRegister>>,
-                              performance: Map<Int, GeminiPerformance>): GeminiDirection {
+                              performance: Map<Int, GeminiPerformance>,
+                              traits: Map<Int, GeminiTrait> = emptyMap()): GeminiDirection {
     val registers = attribution.speakers.associateWith { speaker ->
         val votes = guesses[speaker].orEmpty()
         val male = votes.count { it == GeminiRegister.MASCULINE }
@@ -155,7 +181,7 @@ internal fun directGeminiCast(attribution: GeminiAttribution, guesses: Map<Int, 
     val reused = mutableMapOf<GeminiRegister, Int>()
     val cast = registers.entries.sortedBy { it.value == GeminiRegister.UNKNOWN }.map { (id, register) ->
         val pool = if (register == GeminiRegister.UNKNOWN) geminiPresets.sortedBy { it.name !in setOf("Achird", "Sulafat") }
-                   else geminiPresets.filter { it.register == register }
+                   else presetsFor(register, traits[id] ?: GeminiTrait.NEUTRAL)
         // More than eight groups of one register are fine across many parts. Reuse a stock voice
         // only when necessary; that does not merge the underlying speaker assignments.
         val voice = pool.firstOrNull { it.name !in used } ?: run {
@@ -164,7 +190,8 @@ internal fun directGeminiCast(attribution: GeminiAttribution, guesses: Map<Int, 
             pool[index % pool.size]
         }
         used += voice.name
-        GeminiCharacter(id, register, voice, unlinked = id in attribution.unlinked)
+        GeminiCharacter(id, register, voice, unlinked = id in attribution.unlinked,
+            trait = traits[id] ?: GeminiTrait.NEUTRAL)
     }.sortedBy { it.id }
     return GeminiDirection(cast, attribution.matches, performance)
 }
