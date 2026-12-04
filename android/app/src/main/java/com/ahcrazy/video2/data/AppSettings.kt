@@ -34,6 +34,7 @@ class AppSettings(private val ctx: Context) {
         val ORIGINAL_UNDER_DUB = intPreferencesKey("player.originalUnderDubPercent")
         val MUSIC_TRACK = booleanPreferencesKey("player.useSeparatedMusic")
         val CINEMATIC = booleanPreferencesKey("dub.cinematicEffects")
+        val CRASH_REPORTS = booleanPreferencesKey("diag.crashReports")
         fun resolver(type: ResolverType) = stringPreferencesKey("dl.external.${type.name.lowercase()}")
         fun model(purpose: String, provider: String) = stringPreferencesKey("model.$purpose.$provider")
     }
@@ -71,6 +72,14 @@ class AppSettings(private val ctx: Context) {
     /** Cinematic dub touches (room echo, mic distance, lip-sync nudge, loudness). Off leaves music, effects and tones exactly as they are. */
     val cinematicEffects: Flow<Boolean> = ctx.dataStore.data.map { it[K.CINEMATIC] ?: true }
     suspend fun setCinematicEffects(v: Boolean) = ctx.dataStore.edit { it[K.CINEMATIC] = v }
+    /** Optional automatic crash reports to the user's own Google project (off until they paste a service account and turn it on). */
+    val crashReports: Flow<Boolean> = ctx.dataStore.data.map { it[K.CRASH_REPORTS] ?: false }
+    suspend fun setCrashReports(v: Boolean) = ctx.dataStore.edit { it[K.CRASH_REPORTS] = v }
+    fun crashAccount(): String? = secrets.getString("crash.serviceAccount", null)
+    fun setCrashAccount(json: String?) {
+        if (json.isNullOrBlank()) secrets.edit().remove("crash.serviceAccount").apply()
+        else secrets.edit().putString("crash.serviceAccount", json.trim()).apply()
+    }
     suspend fun setUseSeparatedMusic(v: Boolean) = ctx.dataStore.edit { it[K.MUSIC_TRACK] = v }
     suspend fun setAutoPip(v: Boolean) = ctx.dataStore.edit { it[K.AUTO_PIP] = v }
 
