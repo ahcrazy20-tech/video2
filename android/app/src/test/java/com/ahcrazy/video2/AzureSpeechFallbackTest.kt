@@ -33,4 +33,15 @@ class AzureSpeechFallbackTest {
         val ssml = azureFallbackSsml(d, DubLine(1, 0, 2000, "مرحبا <break time='9s'/> & سلام"))
         assertTrue(ssml, !ssml.contains("<break") && ssml.contains("&amp;"))
     }
+
+    @Test fun deliveryToneShapesPitchSpeedAndVolume() {
+        val d = direction(listOf(GeminiRegister.MASCULINE, GeminiRegister.FEMININE))
+        val warm = azureFallbackSsml(d, DubLine(1, 0, 2000, "أهلا"))
+        assertTrue(warm, warm.contains("rate='-5%'") && warm.contains("volume='+0%'"))
+        val plain = azureFallbackSsml(d, DubLine(2, 0, 2000, "أهلا"))
+        assertTrue(plain, !plain.contains("rate="))
+        val whisper = com.ahcrazy.video2.data.dubbing.edgeSsml(
+            com.ahcrazy.video2.data.dubbing.EdgeVoice("ar-EG-SalmaNeural", 0), "x", "ar-EG", GeminiTone.WHISPERED)
+        assertTrue(whisper, whisper.contains("volume='-40%'"))
+    }
 }
