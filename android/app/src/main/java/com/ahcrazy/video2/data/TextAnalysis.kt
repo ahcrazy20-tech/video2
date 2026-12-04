@@ -39,7 +39,7 @@ internal object TextAnalysis {
             val voice = o.optString("voice").lowercase().takeIf { it == "male" || it == "female" }.orEmpty()
             if (voice.isNotEmpty()) known.putIfAbsent(speaker, voice)
             cue.copy(speaker = "t:$speaker", voice = voice,
-                tone = o.optString("tone").lowercase().takeIf { it in TONES }.orEmpty())
+                tone = cue.tone.ifBlank { o.optString("tone").lowercase().takeIf { it in TONES }.orEmpty() })
         }
     }
 }

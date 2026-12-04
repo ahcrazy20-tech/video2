@@ -39,6 +39,7 @@ import com.ahcrazy.video2.core.net.KeyTestResult
 import com.ahcrazy.video2.core.net.KeyTestStore
 import com.ahcrazy.video2.core.net.KeyTester
 import com.ahcrazy.video2.data.AppSettings
+import com.ahcrazy.video2.data.EmotionTagger
 import com.ahcrazy.video2.data.dubbing.GeminiDubModel
 import com.ahcrazy.video2.data.dubbing.GeminiKeyMeta
 import com.ahcrazy.video2.data.dubbing.GeminiTask
@@ -214,7 +215,16 @@ internal fun ApiKeysScreen(
                         }
                     },
                     checks = geminiChecks.takeIf { active.id == "gemini" }, result = results[active.id],
-                    onTest = if (keyTests == null) null else ({ testOne(active.id); Unit }), onChange = { newKey ->
+                    onTest = if (keyTests == null) null else ({ testOne(active.id); Unit }),
+                    emotionTest = if (keyTests == null || active.id != EmotionTagger.KEY_ID) null else ({ uri ->
+                        withContext(Dispatchers.IO) {
+                            val tmp = java.io.File.createTempFile("kadr-emotion-clip-", ".bin", appCtx.cacheDir)
+                            try {
+                                val ok = appCtx.contentResolver.openInputStream(uri)?.use { input -> tmp.outputStream().use { input.copyTo(it) }; true } ?: false
+                                if (!ok) "ما قدرناش نفتح الملف." else EmotionTagger.diagnose(tmp, keyTests.readKeys(EmotionTagger.KEY_ID), appCtx.cacheDir)
+                            } catch (e: Exception) { "فشل الاختبار: ${e.javaClass.simpleName}" } finally { tmp.delete() }
+                        }
+                    }), onChange = { newKey ->
                     if (!busy) {
                         busy = true
                         status = null
@@ -280,7 +290,7 @@ internal fun ApiKeysScreen(
                     val sections = listOf(
                         Triple("main", if (ar) "الأساسي" else "Core", listOf("groq", "gemini")),
                         Triple("gemini-backup", if (ar) "مفاتيح Gemini الاحتياطية (2–10)" else "Gemini backup keys (2–10)", AppSettings.geminiSlots.drop(1)),
-                        Triple("transcribe", if (ar) "التفريغ الصوتي" else "Transcription", listOf("deepgram", "assemblyai")),
+                        Triple("transcribe", if (ar) "التفريغ الصوتي" else "Transcription", listOf("deepgram", "assemblyai", "siliconflow")),
                         Triple("translate", if (ar) "الترجمة" else "Translation", listOf("cohere", "cerebras", "sambanova", "nvidia", "openrouter", "zai")),
                         Triple("dub", if (ar) "الدبلجة" else "Dubbing", listOf("azure", "googletts")),
                     )
@@ -327,7 +337,8 @@ private fun slotName(id: String) = if (id == "gemini") "Gemini 1" else "Gemini $
 @Composable
 private fun KeyEditor(ar: Boolean, provider: KeyProvider, saved: Boolean, busy: Boolean, status: String?, writeFailed: Boolean,
                       keyList: List<String>?, perKey: List<KeyStatus>?, onRemoveAt: (Int) -> Unit,
-                      checks: GeminiKeyChecks?, result: KeyTestResult?, onTest: (suspend () -> Unit)?, onChange: (String?) -> Unit) {
+                      checks: GeminiKeyChecks?, result: KeyTestResult?, onTest: (suspend () -> Unit)?,
+                      emotionTest: (suspend (android.net.Uri) -> String)? = null, onChange: (String?) -> Unit) {
     val focus = LocalFocusManager.current
     val uri = LocalUriHandler.current
     val scope = rememberCoroutineScope()
@@ -440,6 +451,23 @@ private fun KeyEditor(ar: Boolean, provider: KeyProvider, saved: Boolean, busy: 
                 Text(it.message, color = if (it.ok) V2.Mint else V2.Danger, style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.testTag("settings.apiKeys.testResult").semantics { liveRegion = LiveRegionMode.Polite })
             }
+        }
+        if (saved && emotionTest != null) {
+            var report by remember { mutableStateOf<String?>(null) }
+            var running by remember { mutableStateOf(false) }
+            val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+                if (uri != null) { running = true; report = null; scope.launch { try { report = emotionTest(uri) } finally { running = false } } }
+            }
+            Text(if (ar) "الميزة دي اختيارية: لما المفتاح موجود، التطبيق بيكتشف نبرة كل سطر من الصوت ويستخدمها في الترجمة والدبلجة. من غير مفتاح أو لو الطلب فشل، كل حاجة بتشتغل زي ما كانت. لسه ما اتجرّبتش على كلام عربي."
+                else "Optional: with a key, the app detects each line's emotion from the audio and uses it in translation and dubbing. Without a key, or if a request fails, nothing changes. Not yet verified on Arabic speech.",
+                color = V2.TextDim, style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = { picker.launch("*/*") }, enabled = !locked && !running && draft.isBlank(),
+                modifier = Modifier.fillMaxWidth().testTag("settings.apiKeys.emotionTest")) {
+                Text(if (ar) "جرّب النبرة على مقطع (فيديو أو صوت، أول 20 ثانية)" else "Try emotion on a clip (video or audio, first 20 s)")
+            }
+            if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
+            report?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("settings.apiKeys.emotionReport")) }
         }
         if (saved && onTest != null) {
             OutlinedButton(onClick = { testing = true; scope.launch { try { onTest() } finally { testing = false } } }, enabled = !locked && draft.isBlank(),
