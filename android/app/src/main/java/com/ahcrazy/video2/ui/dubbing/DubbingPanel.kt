@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -73,6 +74,12 @@ private enum class Picker { PROVIDER, LANGUAGE, DIALECT, VOICE }
 private data class Choice(val id: String, val label: String, val detail: String? = null)
 private const val AUTO_VOICE = ""
 
+/** Extra languages to dub in the same run (Gemini scene casting only) and the finished per-language dubs that can be switched to. */
+internal data class MultiLangState(
+    val choices: List<Pair<String, String>> = emptyList(), val selected: Set<String> = emptySet(),
+    val onToggle: (String) -> Unit = {}, val saved: List<Pair<String, String>> = emptyList(), val onUse: (String) -> Unit = {},
+)
+
 /** Presentation only: preview and save get the same concrete voice, not a request to re-run Auto. */
 @Composable
 internal fun DubbingPanel(
@@ -84,6 +91,7 @@ internal fun DubbingPanel(
     onGeminiDirection: (GeminiDirection) -> Unit = {}, onGeminiFallbackChange: () -> Unit = {},
     initialProvider: DubProvider = DubProvider.ANDROID,
     onGeminiResume: (GeminiOptions) -> Unit = {}, onGeminiRetrySkipped: (GeminiOptions) -> Unit = {}, onGeminiRetryNow: (GeminiOptions) -> Unit = {},
+    multi: MultiLangState = MultiLangState(),
 ) {
     var provider by remember { mutableStateOf(initialProvider) }
     val azure = provider == DubProvider.AZURE
@@ -288,6 +296,33 @@ internal fun DubbingPanel(
                 Text(if (ar) "إيقاف التوليد" else "Cancel generation")
             }
         } ?: run {
+            if (gemini && state.preview == DubPreview.IDLE && multi.choices.isNotEmpty()) {
+                Text(if (ar) "دبلجة بلغات تانية في نفس التشغيلة (بعد اللغة الأساسية)" else "Also dub in other languages (after the main one)",
+                    style = MaterialTheme.typography.titleSmall)
+                Text(if (ar) "كل لغة بتتترجم وبتتدبلج بنفس تقسيم الأصوات رجل/ست. لو جمناي وقف، السطور دي بتتساب من غير نطق بدل صوت لغة تانية."
+                    else "Each language is translated and dubbed with the same male/female casting. If Gemini stops, those lines are left unspoken rather than read in another language's voice.",
+                    style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+                multi.choices.chunked(3).forEach { rowItems ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        rowItems.forEach { (code, label) ->
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Checkbox(checked = code in multi.selected, onCheckedChange = { multi.onToggle(code) })
+                                Text(label, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+            if (state.preview == DubPreview.IDLE && multi.saved.isNotEmpty()) {
+                Text(if (ar) "دبلجات محفوظة بلغات مختلفة" else "Saved dubs in other languages", style = MaterialTheme.typography.titleSmall)
+                multi.saved.forEach { (code, label) ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(label, style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = { multi.onUse(code) }) { Text(if (ar) "استخدم دي" else "Use this") }
+                    }
+                }
+            }
             if (state.preview != DubPreview.IDLE) {
                 if (state.preview == DubPreview.PREPARING && geminiStage == null) Text(if (ar) "جارٍ تجهيز عيّنة من النص المحفوظ…" else "Preparing a sample from the saved text…",
                     style = MaterialTheme.typography.bodySmall, color = V2.TextDim)

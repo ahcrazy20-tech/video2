@@ -33,6 +33,12 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.ahcrazy.video2.app
 import com.ahcrazy.video2.core.dubbing.DubFailure
+import com.ahcrazy.video2.core.dubbing.DUB_SAMPLE_RATE
+import com.ahcrazy.video2.core.dubbing.planDub
+import com.ahcrazy.video2.core.model.SubLang
+import com.ahcrazy.video2.core.util.SrtCodec
+import com.ahcrazy.video2.data.dubbing.DubLanguages
+import com.ahcrazy.video2.data.dubbing.DubShorten
 import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.dubbing.DubProvider
 import com.ahcrazy.video2.core.dubbing.DubVoice
@@ -147,6 +153,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     var forceReanalyze by remember { mutableStateOf(false) }
     var attempts by remember { mutableStateOf<List<GeminiAttempt>>(emptyList()) }
     var lastRun by remember { mutableStateOf<GeminiRunKind?>(null) }
+    var extraLangs by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var savedLangs by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var geminiPool by remember { mutableStateOf<GeminiKeyPool?>(null) }
     var lanePanel by remember { mutableStateOf<TtsProgress?>(null) }
     var keyInfos by remember { mutableStateOf<List<GeminiKeyInfo>>(emptyList()) }
@@ -218,6 +226,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             androidError = voices.exceptionOrNull()?.dubMessage(ar)
             loading = false
             refreshSaved()
+            savedLangs = DubLanguages.list(library, video.id).map { it.code to (SubLang.entries.firstOrNull { l -> l.code == it.code }?.nameAr ?: it.code) }
         }
     }
     suspend fun selection(voice: DubVoice, engine: String?): DubSelection = when (voice.provider) {
@@ -316,7 +325,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             }
         } finally { lanePanel = null }
     }
-    suspend fun geminiSelection(captions: DubSource, options: GeminiOptions): DubSelection {
+    suspend fun geminiSelection(captions: DubSource, options: GeminiOptions, otherLanguage: String? = null): DubSelection {
         if (!options.consented) throw DubFailure(DubIssue.GEMINI_CONSENT)
         val media = geminiMedia ?: throw DubFailure(DubIssue.GEMINI_LOCAL)
         keyNote = null; usingGroq = false; groqWait = 0
@@ -369,6 +378,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             withContext(Dispatchers.IO) { resume.recordState(DubRunState.RUNNING) }
             ms
         }
+        // The backup voices are Arabic voices: for another language a line Gemini cannot speak is left unspoken instead.
+        if (otherLanguage != null && otherLanguage != "ar") return DubSelection.Gemini(session, api, options, null, null, null, quotaWait)
         return DubSelection.Gemini(session, api, options, fallback, deviceVoice, catalog?.preferredEngine, quotaWait)
     }
     DisposableEffect(activity) {
@@ -458,7 +469,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         }
     }
 
-    fun startSave(gemini: Boolean = false, pick: suspend (DubSource) -> DubSelection) {
+    fun startSave(gemini: Boolean = false, extraPick: (suspend (DubSource, String) -> DubSelection)? = null, pick: suspend (DubSource) -> DubSelection) {
         val snapshot = sourceVideo ?: return
         val loadedCaptions = source ?: return
         if (loading || progress != null || (gemini && preview != DubPreview.IDLE)) return
@@ -496,6 +507,42 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 withContext(Dispatchers.IO) { log?.recordState(DubRunState.DONE, skipped = report.skipped + report.unspoken) }
                 com.ahcrazy.video2.data.dubbing.DubReminder.cancel(ctx, video.id)
                 notice = DubNotice(report.savedMessage(ar))
+                if (gemini && extraPick != null && extraLangs.isNotEmpty()) {
+                    val main = loadedCaptions.language ?: "main"
+                    DubLanguages.keep(library, snapshot, main)
+                    val failed = mutableListOf<String>()
+                    for (code in extraLangs.toList()) {
+                        val lang = SubLang.of(code)
+                        try {
+                            notice = DubNotice(if (ar) "ترجمة ${lang.nameAr}…" else "Translating to ${lang.englishName}…")
+                            val origin = snapshot.subtitleFiles["orig"]?.let(::File)?.takeIf(File::isFile) ?: throw DubFailure(DubIssue.NO_SUBTITLES)
+                            val cues = app.translations.translateCuesFor(snapshot, withContext(Dispatchers.IO) { SrtCodec.parse(origin) }, SubLang.AUTO, lang)
+                            val extra = withContext(Dispatchers.IO) {
+                                val file = File(File(library.subtitlesDir, snapshot.id), "dub-langs/$code.srt").apply { parentFile?.mkdirs() }
+                                file.writeText(SrtCodec.write(cues, "original"))
+                                val plan = planDub(SrtCodec.parse(file), loadedCaptions.plan.frames.toDouble() / DUB_SAMPLE_RATE)
+                                DubSource(plan, code, true, file, file.length(), file.lastModified())
+                            }
+                            source = extra; geminiSession = null; analysisRestored = false
+                            progress = DubProgress(0, extra.plan.lines.size)
+                            notice = DubNotice(if (ar) "دبلجة ${lang.nameAr}…" else "Dubbing in ${lang.englishName}…")
+                            val chosenExtra = extraPick(withContext(Dispatchers.IO) { DubShorten.apply(ctx, app.translations, snapshot.id, extra, extra.plan) }
+                                .let { extra.copy(plan = it) }.also { source = it }, code)
+                            val sourceNow = source ?: extra
+                            saveDub(ctx, library, snapshot, sourceNow, chosenExtra, onUnfittable = { true }) { done, total ->
+                                withContext(Dispatchers.Main.immediate) { progress = DubProgress(done, total) }
+                            }
+                            DubLanguages.keep(library, snapshot, code)
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { com.ahcrazy.video2.data.DiagLog.log("dub", "extra language $code failed", e); failed += lang.nameAr }
+                    }
+                    source = loadedCaptions; geminiSession = null; analysisRestored = false
+                    DubLanguages.activate(library, snapshot, main)
+                    savedLangs = DubLanguages.list(library, snapshot.id).map { it.code to (SubLang.entries.firstOrNull { l -> l.code == it.code }?.nameAr ?: it.code) }
+                    notice = DubNotice((if (ar) "خلصت الدبلجة بكل اللغات. اللغة الأساسية شغّالة، وتقدر تبدّل من «دبلجات محفوظة»." else "All languages are dubbed. The main language is active; switch under ‘Saved dubs’.") +
+                        if (failed.isNotEmpty()) (if (ar) "\nمقدرتش أكمل: ${failed.joinToString()}" else "\nCould not finish: ${failed.joinToString()}") else "",
+                        failed = failed.isNotEmpty())
+                }
             } catch (e: CancellationException) {
                 withContext(NonCancellable + Dispatchers.IO) { log?.recordState(DubRunState.PAUSED) }
                 notice = DubNotice(if (ar) "توليد الدبلجة اتوقف." else "Dubbing stopped.")
@@ -533,7 +580,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             onSettings = { openSettings(false) }, onInstall = { openSettings(true) },
             onAzureSettings = onOpenSettings, onGeminiSettings = onOpenGeminiSettings,
             onGeminiPreview = { options -> lastRun = GeminiRunKind.PREVIEW; attempts = emptyList(); startPreview { geminiSelection(it, options) } },
-            onGeminiSave = { options -> lastRun = GeminiRunKind.SAVE; attempts = emptyList(); startSave(gemini = true) { geminiSelection(it, options) } },
+            onGeminiSave = { options -> lastRun = GeminiRunKind.SAVE; attempts = emptyList()
+                startSave(gemini = true, extraPick = { src, code -> geminiSelection(src, options.copy(egyptianArabic = false), code) }) { geminiSelection(it, options) } },
             onGeminiResume = { options -> startGeminiAnalysis(options, retrySkipped = false) },
             onGeminiRetrySkipped = { options -> startGeminiAnalysis(options, retrySkipped = true) },
             onGeminiRetryNow = { options -> when (lastRun) {
@@ -544,7 +592,13 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             } },
             onGeminiDirection = { direction -> geminiSession = geminiSession?.withDirection(direction); notice = null },
             onGeminiFallbackChange = ::resetGeminiRouting,
-            initialProvider = if (preferGemini) DubProvider.GEMINI else DubProvider.ANDROID)
+            initialProvider = if (preferGemini) DubProvider.GEMINI else DubProvider.ANDROID,
+            multi = MultiLangState(
+                choices = SubLang.entries.filter { it != SubLang.AUTO && it.code != source?.language?.substringBefore('-') }.map { it.code to (if (ar) it.nameAr else it.englishName) },
+                selected = extraLangs, onToggle = { c -> extraLangs = if (c in extraLangs) extraLangs - c else extraLangs + c },
+                saved = savedLangs, onUse = { c -> scope.launch { sourceVideo?.let { v ->
+                    notice = DubNotice(if (DubLanguages.activate(library, v, c)) (if (ar) "اتفعّلت الدبلجة دي للفيديو." else "That dub is now active.")
+                        else (if (ar) "ما قدرتش أفعّل الدبلجة دي." else "Could not activate that dub."), failed = false) } } }))
         tightCue?.let { choice -> TightCueDialog(ar, choice.line) { choice.answer.complete(it) } }
     }
 }
