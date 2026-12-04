@@ -48,9 +48,10 @@ internal object DubExport {
 
     /**
      * The video with the dubbed track. A finished dub replaces the original audio; a partial one (some lines not spoken yet)
-     * is mixed with the original audio so the unspoken parts are not silent.
+     * is mixed with the original audio so the unspoken parts are not silent. When the device already separated the music and
+     * effects of a finished dub, they are mixed in under the new voices instead of being lost.
      */
-    suspend fun video(ctx: Context, video: SavedVideo, onProgress: (Int) -> Unit): File {
+    suspend fun video(ctx: Context, video: SavedVideo, music: File? = null, onProgress: (Int) -> Unit): File {
         val source = File(video.localPath)
         if (!source.isFile || video.kind == MediaKind.HLS) throw IllegalStateException("التصدير بيشتغل على ملف فيديو واحد (مش HLS)")
         val track = video.dubbedAudioPath?.let(::File)?.takeIf { it.isFile } ?: throw IllegalStateException("مفيش دبلجة محفوظة")
@@ -65,6 +66,8 @@ internal object DubExport {
                 val sequences = mutableListOf(EditedMediaItemSequence(picture), EditedMediaItemSequence(dub))
                 if (mix) sequences += EditedMediaItemSequence(
                     EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(source))).setRemoveVideo(true).build())
+                if (!mix && music != null && music.isFile && music.length() > 44) sequences += EditedMediaItemSequence(
+                    EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(music))).build())
                 val composition = Composition.Builder(sequences).build()
                 coroutineScope {
                     var transformer: Transformer? = null

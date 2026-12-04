@@ -96,7 +96,7 @@ internal fun DubbingControlScreen(ar: Boolean, sheetOpen: Boolean, onBack: () ->
                         exporting = video.id to (if (ar) "صوت الدبلجة جاهز للمشاركة" else "Dub audio is ready to share")
                     }
                     DubExportKind.VIDEO -> {
-                        val f = DubExport.video(ctx, video) { exporting = video.id to "… $it%" }
+                        val f = DubExport.video(ctx, video, app.musicSeparator.musicFile(video.id).takeIf { app.musicSeparator.isReady(video.id) }) { exporting = video.id to "… $it%" }
                         DubExport.share(ctx, f, "video/mp4", video.title)
                         exporting = video.id to (if (ar) "الفيديو المدبلج جاهز للمشاركة" else "Dubbed video is ready to share")
                     }
