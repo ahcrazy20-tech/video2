@@ -30,8 +30,10 @@ internal class GeminiKeyPool(
     initial: Map<String, Long> = emptyMap(),
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val persist: (Map<String, Long>) -> Unit = {},
+    /** One map for the whole app (see [forApp]) so translation, transcription and dubbing rest and wake the same keys. */
+    sharedState: MutableMap<String, Long>? = null,
 ) {
-    private val until = initial.toMutableMap()
+    private val until: MutableMap<String, Long> = sharedState ?: initial.toMutableMap()
     val size: Int get() = slots.size
 
     private fun tag(index: Int, task: GeminiTask) = "${slots[index]}:${task.name}"
@@ -78,5 +80,27 @@ internal class GeminiKeyPool(
     fun soonestRetryMs(task: GeminiTask): Long? {
         val now = wallClock()
         return slots.indices.mapNotNull { until[tag(it, task)]?.minus(now)?.takeIf { ms -> ms > 0 } }.minOrNull()
+    }
+
+    companion object {
+        const val HEALTH_PREFS = "gemini-key-health"
+        private var appState: java.util.concurrent.ConcurrentHashMap<String, Long>? = null
+
+        /** The label a key goes by in the pool: its slot and a short one-way digest (never the key). Same for every stage. */
+        fun label(slot: String, key: String): String = "$slot-" + java.security.MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray()).take(6).joinToString("") { "%02x".format(it) }
+
+        /**
+         * The pool every stage uses for these [slots]. The parked-until state is loaded once and saved to [health] after each
+         * change, so a key one stage found exhausted or rejected is skipped by every other stage, and by a restart.
+         */
+        @Synchronized fun forApp(health: android.content.SharedPreferences, slots: List<String>): GeminiKeyPool {
+            val state = appState ?: java.util.concurrent.ConcurrentHashMap<String, Long>().also { map ->
+                health.all.forEach { (k, v) -> (v as? Long)?.let { map[k] = it } }
+                appState = map
+            }
+            return GeminiKeyPool(slots, sharedState = state,
+                persist = { snapshot -> health.edit().clear().apply { snapshot.forEach { (k, v) -> putLong(k, v) } }.apply() })
+        }
     }
 }

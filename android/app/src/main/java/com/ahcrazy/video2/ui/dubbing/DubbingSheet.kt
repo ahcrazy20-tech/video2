@@ -257,10 +257,9 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         return geminiApi ?: run {
             val keys = loadGeminiDubKeys(app.settings)
             // Parked keys are remembered with a short digest of each key (never the key), so a restart doesn't re-hit them.
-            val health = ctx.getSharedPreferences("gemini-key-health", Context.MODE_PRIVATE)
-            val slots = keys.slots.zip(keys.configs) { slot, config -> "$slot-${config.fingerprint}" }
-            val pool = GeminiKeyPool(slots, health.all.mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }.toMap(),
-                persist = { state -> health.edit().clear().apply { state.forEach { (k, v) -> putLong(k, v) } }.apply() })
+            // One pool for every stage: a key another stage found exhausted or rejected is skipped here too.
+            val health = ctx.getSharedPreferences(GeminiKeyPool.HEALTH_PREFS, Context.MODE_PRIVATE)
+            val pool = GeminiKeyPool.forApp(health, keys.slots.zip(keys.configs) { slot, config -> "$slot-${config.fingerprint}" })
             val router = GeminiDubRouter(true, update = { event ->
                 withContext(Dispatchers.Main.immediate) {
                     if (event != null && event !is GeminiRoutingEvent.Waiting) attempts = attempts.withEvent(event, System.currentTimeMillis())

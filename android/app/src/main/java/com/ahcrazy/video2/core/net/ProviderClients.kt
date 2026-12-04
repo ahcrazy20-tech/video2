@@ -38,6 +38,8 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
     companion object {
         /** Pauses before extra passes over the model chain. */
         val ROUND_WAITS_MS = longArrayOf(5_000L, 15_000L, 30_000L)
+        /** How long a provider model rests after its daily quota is spent. */
+        const val QUOTA_REST_MS = 60 * 60_000L
         fun isQuotaExhausted(text: String) = text.contains("PerDay", true) || text.contains("limit: 0") || text.contains("billing", true)
         val endpoints = mapOf(
             "gemini" to Endpoint("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
@@ -113,7 +115,10 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
         // A model the caller chose is the only one tried; otherwise walk the provider's chain.
         val models = if (model != null) listOf(model) else ModelChain.modelsFor(providerId, ep.defaultModel)
         val scope = if (keyTag.isEmpty()) providerId else "$providerId#$keyTag"
-        val candidates = cooldowns.available(models.map { "$scope/$it" }).map { it.removePrefix("$scope/") }
+        // A model another stage (or an earlier run) found out of daily quota is skipped, unless nothing else is left.
+        val ledger = UsageLedgers.shared
+        val resting = cooldowns.available(models.map { "$scope/$it" }).map { it.removePrefix("$scope/") }
+        val candidates = resting.filterNot { ledger?.isModelParked(scope, it) == true }.ifEmpty { resting }
         var failure = ""
         var transient = false
         var retryAfter: Long? = null
@@ -154,6 +159,8 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
                 if (reply != null) { usage?.used(providerId, name); return reply }
             } catch (e: RateLimitException) {
                 cooldowns.coolDown("$scope/$name", e.retryAfterMs)
+                // A spent daily quota is remembered across restarts and stages (it never recovers by waiting a minute).
+                if (isQuotaExhausted(failure)) UsageLedgers.shared?.parkModel(scope, name, System.currentTimeMillis() + QUOTA_REST_MS)
                 failure = e.message ?: failure
                 if (last && !transient) throw e
             } catch (e: java.io.IOException) { // network blip: another model or a later pass may work
@@ -219,10 +226,8 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
                               stage: UsageStage = UsageStage.TRANSLATE,
                               onEvent: (GeminiTranslateEvent) -> Unit = {}): GeminiTranslateRouter {
         val keys = AppSettings.geminiSlots.mapNotNull { slot -> settings.getKey(slot)?.let { slot to it } }.distinctBy { it.second }
-        val slots = keys.map { (slot, key) -> "$slot-" + java.security.MessageDigest.getInstance("SHA-256")
-            .digest(key.toByteArray()).take(4).joinToString("") { "%02x".format(it) } }
-        val pool = GeminiKeyPool(slots, health?.all?.mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }?.toMap().orEmpty(),
-            persist = { state -> health?.edit()?.clear()?.apply { state.forEach { (k, v) -> putLong(k, v) } }?.apply() })
+        val slots = keys.map { (slot, key) -> GeminiKeyPool.label(slot, key) }
+        val pool = if (health != null) GeminiKeyPool.forApp(health, slots) else GeminiKeyPool(slots)
         return GeminiTranslateRouter(keys.map { it.second }, models, pool, paceMs = paceMs,
             check = check, onEvent = onEvent, stage = stage, send = chat::geminiAttempt)
     }
