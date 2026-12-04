@@ -16,6 +16,7 @@ import com.ahcrazy.video2.data.dubbing.DubRow
 import com.ahcrazy.video2.data.dubbing.DubRunState
 import com.ahcrazy.video2.data.dubbing.DubStatus
 import com.ahcrazy.video2.data.dubbing.buildDubRow
+import com.ahcrazy.video2.data.dubbing.classifyDub
 import com.ahcrazy.video2.data.dubbing.dubMarksFromJson
 import com.ahcrazy.video2.data.dubbing.dubMarksToJson
 import com.ahcrazy.video2.data.dubbing.orderDubRows
@@ -67,6 +68,18 @@ class DubbingControlTest {
         val stale = fresh.copy(updatedAt = now - DUB_STALE_MS - 1)
         assertEquals(DubStatus.RUNNING, buildDubRow(video(), fresh, { it == "take-1.wav" }, 0L, now).status)
         assertEquals(DubStatus.PAUSED, buildDubRow(video(), stale, { it == "take-1.wav" }, 0L, now).status)
+    }
+
+    @Test fun aFullyDubbedVideoWhoseLastStateWriteWasLostIsComplete() {
+        val stale = now - DUB_STALE_MS - 1
+        assertEquals(DubStatus.COMPLETE, classifyDub(112, DubRunState.RUNNING, true, 0, 0L, 0L, stale, now, 112))
+        assertEquals(DubStatus.COMPLETE, classifyDub(112, DubRunState.PAUSED, true, 0, 0L, 0L, stale, now, 112))
+        assertEquals(DubStatus.PARTIAL, classifyDub(112, DubRunState.FAILED, true, 2, 0L, 0L, stale, now, 112))
+        // Still paused when lines are missing, when there is no dub file, or when the saved dub is only a partial preview.
+        assertEquals(DubStatus.PAUSED, classifyDub(100, DubRunState.RUNNING, true, 0, 0L, 0L, stale, now, 112))
+        assertEquals(DubStatus.PAUSED, classifyDub(112, DubRunState.RUNNING, false, 0, 0L, 0L, stale, now, 112))
+        assertEquals(DubStatus.PAUSED, classifyDub(112, DubRunState.RUNNING, true, 0, 0L, 0L, stale, now, 112, partialDub = true))
+        assertEquals(DubStatus.RUNNING, classifyDub(112, DubRunState.RUNNING, true, 0, 0L, 0L, now - 1000, now, 112))
     }
 
     @Test fun waitingShowsTheCountdownTargetAndAQuotaFailureWaitsForTheReset() {
