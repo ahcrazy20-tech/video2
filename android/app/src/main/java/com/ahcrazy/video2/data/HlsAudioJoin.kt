@@ -15,22 +15,27 @@ import javax.crypto.spec.SecretKeySpec
  */
 internal object HlsAudioJoin {
     private val attr = Regex("(?:^|,)\\s*([A-Z0-9-]+)\\s*=\\s*(\"[^\"]*\"|[^,]*)")
-    private const val PREFIX = "hls-audio."
+    private const val AUDIO_PREFIX = "hls-audio."
+    private const val VIDEO_PREFIX = "hls-video."
 
     fun isPlaylist(file: File) = file.extension.equals("m3u8", ignoreCase = true)
 
     /** The file to read audio from: [source] itself unless it is a playlist, then the joined file kept in [dir]. */
-    fun resolve(source: File, dir: File, check: () -> Unit): File {
+    fun resolve(source: File, dir: File, check: () -> Unit): File = resolve(source, dir, false, check)
+
+    /** [video] true joins the picture rendition (for export); false joins the sound (for transcription and dubbing). */
+    fun resolve(source: File, dir: File, video: Boolean, check: () -> Unit): File {
+        val prefix = if (video) VIDEO_PREFIX else AUDIO_PREFIX
         if (!isPlaylist(source)) return source
         if (!source.isFile) throw IllegalStateException("ملف قائمة HLS مش موجود. نزّل الفيديو تاني.")
         dir.mkdirs()
-        dir.listFiles { f -> f.name.startsWith(PREFIX) && !f.name.endsWith(".part") }
-            ?.firstOrNull { it.length() > 0 }?.let { return it }
-        val playlist = pick(source)
+        dir.listFiles { f -> f.name.startsWith(prefix) && !f.name.endsWith(".part") }
+            ?.firstOrNull { it.length() > 0 && it.lastModified() >= source.lastModified() }?.let { return it }
+        val playlist = pick(source, video)
         val folder = playlist.absoluteFile.parentFile ?: throw IllegalStateException("مجلد HLS مش موجود.")
         val items = parse(playlist.readText(), folder)
         if (items.segments.isEmpty()) throw IllegalStateException("قائمة HLS فاضية — مفيش أجزاء صوت نقرأها.")
-        val out = File(dir, PREFIX + items.extension)
+        val out = File(dir, prefix + items.extension)
         val part = File(dir, out.name + ".part").also { it.delete() }
         try {
             FileOutputStream(part).use { sink ->
@@ -56,12 +61,12 @@ internal object HlsAudioJoin {
     }
 
     /** index.m3u8 may be a master that points to audio.m3u8 (separate sound) and video.m3u8. */
-    private fun pick(index: File): File {
+    private fun pick(index: File, video: Boolean): File {
         val text = index.readText()
         val folder = index.absoluteFile.parentFile
         val isMaster = text.lines().any { it.trim().startsWith("#EXT-X-STREAM-INF") }
         if (!isMaster) return index
-        listOf("audio.m3u8", "video.m3u8").forEach { name ->
+        (if (video) listOf("video.m3u8", "audio.m3u8") else listOf("audio.m3u8", "video.m3u8")).forEach { name ->
             File(folder, name).takeIf { it.isFile && it.length() > 0 }?.let { return it }
         }
         throw IllegalStateException("قائمة HLS الرئيسية مفيهاش مسار صوت أو فيديو محفوظ.")

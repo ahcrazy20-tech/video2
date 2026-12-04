@@ -207,7 +207,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             val subtitles = subs.await()
             val captions = subtitles.getOrNull()
             val media = if (current == null || captions == null) null else dubResult {
-                withContext(Dispatchers.IO) { GeminiDubMedia.from(current, captions) }
+                withContext(Dispatchers.IO) { GeminiDubMedia.from(current, captions, File(ctx.cacheDir, "dub-hls/${video.id}")) }
             }
             val voices = engine.await()
             sourceVideo = current

@@ -1,5 +1,6 @@
 package com.ahcrazy.video2.data.separation
 
+import com.ahcrazy.video2.data.HlsAudioJoin
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -118,8 +119,11 @@ class MusicSeparator(private val ctx: Context, private val musicDir: File) {
     private suspend fun run(video: SavedVideo) = withContext(Dispatchers.IO) {
         val memory = ActivityManager.MemoryInfo().also { ctx.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
         if (memory.totalMem < SeparationModel.MIN_RAM_BYTES) throw SeparationException(SeparationFailure.WEAK_DEVICE)
-        val input = File(video.localPath)
-        if (!input.isFile || input.extension.equals("m3u8", true)) throw SeparationException(SeparationFailure.NOT_A_FILE)
+        val saved = File(video.localPath)
+        if (!saved.isFile) throw SeparationException(SeparationFailure.NOT_A_FILE)
+        val input = if (!HlsAudioJoin.isPlaylist(saved)) saved else
+            try { HlsAudioJoin.resolve(saved, File(ctx.cacheDir, "dub-hls/${video.id}")) { } }
+            catch (e: Exception) { throw SeparationException(SeparationFailure.NOT_A_FILE) }
         val model = ensureModel { set(video.id, SeparationState.Downloading(it)) }
         val work = File(ctx.cacheDir, "separation/${video.id}").apply { deleteRecursively(); mkdirs() }
         val mix = File(work, "mix.pcm")
