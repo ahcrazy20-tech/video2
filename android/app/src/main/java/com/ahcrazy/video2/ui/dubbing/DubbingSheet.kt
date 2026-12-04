@@ -65,6 +65,8 @@ import com.ahcrazy.video2.data.dubbing.GeminiRoutingEvent
 import com.ahcrazy.video2.data.dubbing.GeminiStage
 import com.ahcrazy.video2.data.dubbing.GeminiTask
 import com.ahcrazy.video2.data.dubbing.analyzeGeminiDub
+import com.ahcrazy.video2.core.dubbing.SeriesVoices
+import com.ahcrazy.video2.core.dubbing.withSeriesVoices
 import com.ahcrazy.video2.data.dubbing.auditionDub
 import com.ahcrazy.video2.data.dubbing.checkDubSpace
 import com.ahcrazy.video2.data.dubbing.loadAzureDubConfig
@@ -250,6 +252,13 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 }
             }) { stage ->
             withContext(Dispatchers.Main.immediate) { geminiStage = stage }
+        }.let { fresh ->
+            // A new analysis starts from the voices chosen for earlier episodes of the same show (never over a manual choice).
+            if (fresh === restored || fresh === geminiSession) fresh else {
+                val learned = withContext(Dispatchers.IO) { SeriesVoices(File(ctx.filesDir, "series-voices.json")).forTitle(video.title) }
+                val next = fresh.direction.withSeriesVoices(learned)
+                if (next == fresh.direction) fresh else fresh.withDirection(next)
+            }
         }.also { geminiSession = it }
         geminiStage = null
         return session
@@ -519,6 +528,9 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 }, cinematic = cinematicOn)
                 withContext(Dispatchers.IO) { log?.recordState(DubRunState.DONE, skipped = report.skipped + report.unspoken) }
                 com.ahcrazy.video2.data.dubbing.DubReminder.cancel(ctx, video.id)
+                geminiSession?.direction?.let { dir ->
+                    withContext(Dispatchers.IO) { runCatching { SeriesVoices(File(ctx.filesDir, "series-voices.json")).learn(video.title, dir) } }
+                }
                 com.ahcrazy.video2.data.JobNotifier.dubFinished(ctx, video, report.skipped.size + report.unspoken.size)
                 notice = DubNotice(report.savedMessage(ar))
                 if (gemini && extraPick != null && extraLangs.isNotEmpty()) {
