@@ -706,6 +706,13 @@ fun SubtitleReviewScreen(job: TranslationJob, ar: Boolean, onBack: () -> Unit) {
                 Text("${cues.size} " + if (ar) "سطر ترجمة" else "subtitle lines", fontSize = 11.sp, color = V2.TextDim)
             }
         }
+        if (cues.isNotEmpty()) {
+            val q = remember(cues) { com.ahcrazy.video2.core.util.QualityScore.assess(cues, job.targetLang) }
+            Text((if (ar) "جودة التتبع: ${q.overall}/100 · تفريغ ${q.transcription} · ترجمة ${q.translation} · توقيت ${q.timing}"
+                else "Quality: ${q.overall}/100 · transcript ${q.transcription} · translation ${q.translation} · timing ${q.timing}") +
+                (if (q.worst.isNotEmpty()) (if (ar) " · أسوأ الأسطر: " else " · weakest lines: ") + q.worst.joinToString { "#${it + 1}" } else ""),
+                fontSize = 11.sp, color = if (q.overall >= 80) V2.Mint else V2.Gold)
+        }
         Row(Modifier.padding(vertical = 8.dp)) {
             listOf("bilingual" to (if (ar) "ثنائي" else "Bilingual"), "translated" to (if (ar) "المترجم" else "Translated"), "original" to (if (ar) "الأصلي" else "Original")).forEach { (k, label) ->
                 TextButton(onClick = { mode = k }) { Text(label, color = if (mode == k) V2.Accent else V2.TextDim) }
