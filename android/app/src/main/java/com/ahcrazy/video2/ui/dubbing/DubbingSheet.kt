@@ -108,6 +108,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -507,14 +508,15 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                     catch (e: Exception) { com.ahcrazy.video2.data.DiagLog.log("dub", "director review failed", e) }
                     partialState.last = 0
                 }
-                val report = saveDub(ctx, library, snapshot, captions, chosen, onUnfittable = { true }) { done, total ->
+                val cinematicOn = app.settings.cinematicEffects.first()
+                val report = saveDub(ctx, library, snapshot, captions, chosen, onUnfittable = { true }, progress = { done, total ->
                     if (log != null) withContext(Dispatchers.IO) { log.recordState(DubRunState.RUNNING) }
                     withContext(Dispatchers.Main.immediate) {
                         progress = DubProgress(done, total)
                         resumed = geminiSession?.resumedLines ?: 0
                         (chosen as? DubSelection.Gemini)?.let { maybePartial(it, done, 30) }
                     }
-                }
+                }, cinematic = cinematicOn)
                 withContext(Dispatchers.IO) { log?.recordState(DubRunState.DONE, skipped = report.skipped + report.unspoken) }
                 com.ahcrazy.video2.data.dubbing.DubReminder.cancel(ctx, video.id)
                 notice = DubNotice(report.savedMessage(ar))
@@ -540,9 +542,9 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                             val chosenExtra = extraPick(withContext(Dispatchers.IO) { DubShorten.apply(ctx, app.translations, snapshot.id, extra, extra.plan) }
                                 .let { extra.copy(plan = it) }.also { source = it }, code)
                             val sourceNow = source ?: extra
-                            saveDub(ctx, library, snapshot, sourceNow, chosenExtra, onUnfittable = { true }) { done, total ->
+                            saveDub(ctx, library, snapshot, sourceNow, chosenExtra, onUnfittable = { true }, progress = { done, total ->
                                 withContext(Dispatchers.Main.immediate) { progress = DubProgress(done, total) }
-                            }
+                            }, cinematic = cinematicOn)
                             DubLanguages.keep(library, snapshot, code)
                         } catch (e: CancellationException) { throw e }
                         catch (e: Exception) { com.ahcrazy.video2.data.DiagLog.log("dub", "extra language $code failed", e); failed += lang.nameAr }

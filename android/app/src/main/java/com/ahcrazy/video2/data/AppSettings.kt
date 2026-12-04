@@ -33,6 +33,7 @@ class AppSettings(private val ctx: Context) {
         val AUTO_PIP = booleanPreferencesKey("player.autoPip")
         val ORIGINAL_UNDER_DUB = intPreferencesKey("player.originalUnderDubPercent")
         val MUSIC_TRACK = booleanPreferencesKey("player.useSeparatedMusic")
+        val CINEMATIC = booleanPreferencesKey("dub.cinematicEffects")
         fun resolver(type: ResolverType) = stringPreferencesKey("dl.external.${type.name.lowercase()}")
         fun model(purpose: String, provider: String) = stringPreferencesKey("model.$purpose.$provider")
     }
@@ -67,6 +68,9 @@ class AppSettings(private val ctx: Context) {
     suspend fun setOriginalUnderDub(percent: Int) = ctx.dataStore.edit { it[K.ORIGINAL_UNDER_DUB] = percent.coerceIn(0, 60) }
     /** Play the separated music-and-effects track under a dub when one was prepared for the video. On by default. */
     val useSeparatedMusic: Flow<Boolean> = ctx.dataStore.data.map { it[K.MUSIC_TRACK] ?: true }
+    /** Cinematic dub touches (room echo, mic distance, lip-sync nudge, loudness). Off leaves music, effects and tones exactly as they are. */
+    val cinematicEffects: Flow<Boolean> = ctx.dataStore.data.map { it[K.CINEMATIC] ?: true }
+    suspend fun setCinematicEffects(v: Boolean) = ctx.dataStore.edit { it[K.CINEMATIC] = v }
     suspend fun setUseSeparatedMusic(v: Boolean) = ctx.dataStore.edit { it[K.MUSIC_TRACK] = v }
     suspend fun setAutoPip(v: Boolean) = ctx.dataStore.edit { it[K.AUTO_PIP] = v }
 
