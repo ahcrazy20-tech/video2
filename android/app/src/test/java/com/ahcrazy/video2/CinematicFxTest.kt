@@ -54,4 +54,27 @@ class CinematicFxTest {
         assertTrue((out[1]?.shiftFrames ?: 0) > DUB_SAMPLE_RATE / 10)
         assertTrue((out[2]?.gainDb ?: 0f) > 2f)
     }
+
+    private fun rms(a: ShortArray, from: Int = 0, to: Int = a.size) = Math.sqrt((from until to).sumOf { (a[it] / 32768.0) * (a[it] / 32768.0) } / (to - from))
+    private fun deltaDb(a: Double, b: Double) = 20 * Math.log10(b / a)
+
+    @Test fun measuredLevelChangeStaysInsideTheCaps() {
+        val speech = ShortArray(9600) { (Math.sin(it * 0.07) * 9000).toInt().toShort() }
+        val extremes = listOf(LineFx(gainDb = 12f, drive = 0.6f), LineFx(gainDb = -20f), LineFx(wet = 0.35f, decaySec = 1.2f, gainDb = 12f),
+            LineFx(wet = 0.35f, decaySec = 1.2f, lowpassHz = 3200, gainDb = -12f))
+        for (fx in extremes) {
+            val out = CinematicFx.apply(speech, fx, 12000)
+            val d = deltaDb(rms(speech), rms(out, 0, speech.size))
+            assertTrue("level change $d dB for $fx", d <= CinematicFx.MAX_BOOST_DB + 0.2 && d >= -CinematicFx.MAX_CUT_DB - 0.2)
+            assertTrue(out.all { abs(it.toInt()) <= 32767 * CinematicFx.PEAK_CEILING + 1 })
+        }
+    }
+
+    @Test fun echoTailNeverOutweighsTheSpeech() {
+        val speech = ShortArray(9600) { (Math.sin(it * 0.05) * 12000).toInt().toShort() }
+        val out = CinematicFx.apply(speech, LineFx(wet = 0.35f, decaySec = 1.2f), 12000)
+        assertTrue(out.size > speech.size)
+        val ratio = rms(out, speech.size, out.size) / rms(out, 0, speech.size)
+        assertTrue("tail ratio $ratio", ratio <= CinematicFx.MAX_TAIL_RATIO + 0.02)
+    }
 }
