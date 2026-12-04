@@ -1,5 +1,32 @@
 package com.ahcrazy.video2.ui.dubbing
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.draw.clip
+import com.ahcrazy.video2.core.dubbing.DubLine
+import com.ahcrazy.video2.core.dubbing.GeminiTone
+import com.ahcrazy.video2.ui.theme.EqualizerBars
+import com.ahcrazy.video2.ui.theme.pressScale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -62,7 +89,8 @@ internal data class GeminiPanelState(val configured: Boolean = false, val inputE
                                     val keyCount: Int = 0, val groqReady: Boolean = false,
                                     val savedSteps: Int = 0, val overloaded: GeminiRoutingEvent.Overloaded? = null,
                                     val attempts: List<GeminiAttempt> = emptyList(), val canRetryNow: Boolean = false,
-                                    val lanes: TtsProgress? = null, val keys: List<GeminiKeyInfo> = emptyList())
+                                    val lanes: TtsProgress? = null, val keys: List<GeminiKeyInfo> = emptyList(),
+                                    val studio: LineStudio? = null)
 
 /** Which key and model the current request really uses (index is 0-based). */
 internal data class GeminiRouteInfo(val task: GeminiTask, val model: GeminiDubModel, val keyIndex: Int, val keyCount: Int)
@@ -173,7 +201,7 @@ internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: D
                 modifier = Modifier.fillMaxWidth().testTag("dubbing.gemini.review")) {
                 Text(if (ar) "راجع توزيع الأصوات" else "Review automatic casting")
             }
-            if (review) GeminiCastDialog(ar, plan, direction, onDirection) { review = false }
+            if (review) GeminiCastDialog(ar, plan, direction, onDirection, options, state.studio, busy) { review = false }
         }
     }
 }
@@ -225,7 +253,7 @@ private fun registerLabel(register: GeminiRegister, ar: Boolean) = when (registe
 
 @Composable
 private fun GeminiCastDialog(ar: Boolean, plan: DubPlan, direction: GeminiDirection, onChange: (GeminiDirection) -> Unit,
-                             onDismiss: () -> Unit) {
+                             options: GeminiOptions, studio: LineStudio?, busy: Boolean, onDismiss: () -> Unit) {
     var edit by remember { mutableStateOf<GeminiEdit>(GeminiEdit.Cast) }
     val page = edit
     val examples = remember(plan, direction.matches) {
@@ -243,7 +271,7 @@ private fun GeminiCastDialog(ar: Boolean, plan: DubPlan, direction: GeminiDirect
         GeminiEdit.Cast -> if (ar) "توزيع الأصوات" else "Voice cast"
         GeminiEdit.Lines -> if (ar) "المتحدث لكل سطر" else "Speaker for each cue"
         is GeminiEdit.Voice -> speakerLabel(page.speaker, ar)
-        is GeminiEdit.Line -> if (ar) "متحدث السطر ${page.cue}" else "Speaker for cue ${page.cue}"
+        is GeminiEdit.Line -> if (ar) "السطر ${page.cue}" else "Line ${page.cue}"
         is GeminiEdit.Merge -> if (ar) "ادمج المتحدث ${page.speaker} مع…" else "Merge speaker ${page.speaker} into…"
     }
     AlertDialog(onDismissRequest = ::back, title = { Text(title) }, confirmButton = {
@@ -275,7 +303,8 @@ private fun GeminiCastDialog(ar: Boolean, plan: DubPlan, direction: GeminiDirect
                             match.uncertain -> if (ar) " · مش مؤكد" else " · uncertain"
                             else -> ""
                         }
-                        ReviewRow("cue.${line.number}", "${line.number} · ${speakerLabel(match.speaker, ar)}$uncertain", line.text) {
+                        val done = if (studio?.saved(options, line) == true) "✓ " else ""
+                        ReviewRow("cue.${line.number}", "$done${line.number} · ${speakerLabel(match.speaker, ar)}$uncertain", line.text) {
                             edit = GeminiEdit.Line(line.number)
                         }
                     }
@@ -309,9 +338,17 @@ private fun GeminiCastDialog(ar: Boolean, plan: DubPlan, direction: GeminiDirect
                             onChange(direction.mergeSpeaker(page.speaker, character.id)); edit = GeminiEdit.Cast
                         }
                     }
-                    is GeminiEdit.Line -> items(direction.cast, key = { it.id }) { character ->
+                    is GeminiEdit.Line -> {
+                        val line = plan.lines.firstOrNull { it.number == page.cue }
+                        if (line != null && studio != null) item(key = "studio") { LineStudioCard(ar, line, direction, options, studio, busy) }
+                        item(key = "speakerTitle") {
+                            Text(if (ar) "متحدث السطر ده" else "Speaker for this line", Modifier.padding(start = 6.dp, top = 8.dp),
+                                style = MaterialTheme.typography.labelMedium, color = V2.TextDim)
+                        }
+                        items(direction.cast, key = { "c" + it.id }) { character ->
                         ReviewRow("assign.${character.id}", speakerLabel(character.id, ar), character.preset.name) {
                             onChange(direction.withSpeaker(page.cue, character.id)); edit = GeminiEdit.Lines
+                        }
                         }
                     }
                 }
@@ -462,5 +499,85 @@ internal fun laneErrorText(ar: Boolean, e: com.ahcrazy.video2.data.dubbing.LaneE
         LaneKind.TIMEOUT, LaneKind.NETWORK -> if (ar) "الطلب اتأخر أو الاتصال قطع، بننقله لمسار تاني" else "request timed out or dropped, moved to another lane"
         LaneKind.OTHER -> if (e.status == 400) (if (ar) "400 الموديل رفض شكل الطلب، بننقل سطوره لموديل تاني" else "400 the model rejected the request, moving its lines to another model")
             else if (ar) "خطأ ${e.status ?: ""}" else "error ${e.status ?: ""}"
+    }
+}
+
+/**
+ * What the review studio needs from the dubbing session, so the dialog can play and redo one line without knowing about keys or files.
+ * [play] makes the line if it isn't saved (one speech request), then plays it; with [regenerate] its saved speech is dropped first.
+ */
+internal class LineStudio(
+    val saved: (GeminiOptions, DubLine) -> Boolean,
+    val canRegenerate: (DubLine) -> Boolean,
+    val play: suspend (options: GeminiOptions, line: DubLine, regenerate: Boolean, onPlaying: () -> Unit) -> Unit,
+)
+
+private enum class StudioPhase { IDLE, WORKING, PLAYING }
+
+@Composable
+private fun LineStudioCard(ar: Boolean, line: DubLine, direction: GeminiDirection, options: GeminiOptions, studio: LineStudio, busy: Boolean) {
+    val scope = rememberCoroutineScope()
+    var phase by remember(line.number) { mutableStateOf(StudioPhase.IDLE) }
+    var error by remember(line.number) { mutableStateOf<String?>(null) }
+    var tick by remember(line.number) { mutableIntStateOf(0) }
+    var job by remember(line.number) { mutableStateOf<Job?>(null) }
+    val saved = remember(tick, direction, options) { studio.saved(options, line) }
+    val voice = remember(direction, line.number) {
+        direction.matches[line.number]?.let { m -> direction.cast.firstOrNull { it.id == m.speaker } }
+    }
+    val tone = direction.performance[line.number]?.tone?.takeIf { it != GeminiTone.NATURAL }
+    val status by animateColorAsState(if (saved) V2.Mint else V2.Gold, tween(300), label = "studio-status")
+    val idle = phase == StudioPhase.IDLE
+    fun run(regenerate: Boolean) {
+        if (!idle || busy) return
+        error = null
+        phase = StudioPhase.WORKING
+        job = scope.launch {
+            try { studio.play(options, line, regenerate) { phase = StudioPhase.PLAYING } }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = e.dubMessage(ar) }
+            finally { phase = StudioPhase.IDLE; tick++ }
+        }
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(16.dp)).background(V2.CardSoft)
+        .animateContentSize(spring(dampingRatio = .85f)).padding(14.dp).testTag("dubbing.gemini.studio"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(line.text, style = MaterialTheme.typography.bodyMedium)
+        Text(listOfNotNull(voice?.let { speakerLabel(it.id, ar) + " · \u2066" + it.preset.name + "\u2069" },
+            tone?.let { (if (ar) "نبرة: " else "Tone: ") + it.name.lowercase() }).joinToString("  ·  "),
+            style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(status))
+            Text(if (saved) (if (ar) "الصوت جاهز ومحفوظ" else "Voice ready and saved")
+                else (if (ar) "لسه ما اتولّدش: السماع هيستهلك طلب واحد من الحصة" else "Not made yet: listening costs one quota request"),
+                style = MaterialTheme.typography.bodySmall, color = status)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = { if (idle) run(false) else job?.cancel() }, enabled = !busy, modifier = Modifier.weight(1f).pressScale().testTag("dubbing.gemini.studio.play")) {
+                when (phase) {
+                    StudioPhase.WORKING -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = V2.Text)
+                    StudioPhase.PLAYING -> EqualizerBars(true, Modifier.size(width = 20.dp, height = 16.dp), color = V2.Text)
+                    StudioPhase.IDLE -> Icon(Icons.Filled.PlayArrow, contentDescription = null, Modifier.size(18.dp))
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(when (phase) {
+                    StudioPhase.IDLE -> if (ar) "اسمع السطر" else "Listen"
+                    StudioPhase.WORKING -> if (ar) "بيتولّد… (إلغاء)" else "Making… (cancel)"
+                    StudioPhase.PLAYING -> if (ar) "بيشتغل… (إيقاف)" else "Playing… (stop)"
+                })
+            }
+            OutlinedButton(onClick = { run(true) }, enabled = idle && !busy && saved && studio.canRegenerate(line),
+                modifier = Modifier.pressScale().testTag("dubbing.gemini.studio.redo")) {
+                Icon(Icons.Filled.Refresh, contentDescription = null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (ar) "ولّده تاني" else "Redo")
+            }
+        }
+        AnimatedVisibility(error != null) {
+            Text(error.orEmpty(), style = MaterialTheme.typography.bodySmall, color = V2.Danger)
+        }
+        Text(if (ar) "«ولّده تاني» بيستهلك طلب واحد بس للسطر ده. بعد ما ترضى عن الأسطر دوس «ابدأ الدبلجة» وهتستخدم الأسطر المحفوظة من غير ما تستهلك حصة."
+            else "“Redo” spends just one request on this line. When you're happy, press Start dubbing and the saved lines are reused at no quota cost.",
+            style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
     }
 }
