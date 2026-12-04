@@ -41,12 +41,10 @@ object AudioExtractor {
     private fun extractParts(input: File, outDir: File, maxPartUs: Long, maxPartBytes: Long, checkCancelled: () -> Unit,
                              fromUs: Long = 0L, toUs: Long = Long.MAX_VALUE): List<AudioPart> {
         outDir.mkdirs()
-        val isPlaylist = input.extension.equals("m3u8", ignoreCase = true)
-        val sources = if (isPlaylist) {
-            val names = SubtitleText.playlistSegments(input.readText())
-                ?: throw IllegalStateException("الفيديو ده أجزاؤه مشفرة، مش ممكن نستخرج صوته")
-            names.map { File(input.parentFile, it) }
-        } else listOf(input)
+        // Playlists are joined into one file by HlsAudioJoin before they get here; the platform must never open one itself.
+        if (input.extension.equals("m3u8", ignoreCase = true)) throw IllegalStateException("قائمة HLS لازم تتجمع في ملف صوت واحد الأول")
+        val isPlaylist = false
+        val sources = listOf(input)
 
         val parts = mutableListOf<AudioPart>()
         var muxer: MediaMuxer? = null

@@ -28,7 +28,8 @@ internal object AudioTranscode {
         output.parentFile?.mkdirs()
         val partial = File(output.path + ".part").also { it.delete() }
         try {
-            withContext(Dispatchers.Main) {
+            // Never wait forever on a container Media3 cannot finish: report a clear error after 30 minutes.
+            kotlinx.coroutines.withTimeoutOrNull(30 * 60_000L) { withContext(Dispatchers.Main) {
                 val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(input))).setRemoveVideo(true).build()
                 suspendCancellableCoroutine<Unit> { cont ->
                     val transformer = Transformer.Builder(context).setAudioMimeType(MimeTypes.AUDIO_AAC)
@@ -43,7 +44,7 @@ internal object AudioTranscode {
                     cont.invokeOnCancellation { Handler(Looper.getMainLooper()).post { transformer.cancel() } }
                     transformer.start(item, partial.absolutePath)
                 }
-            }
+            } } ?: throw IllegalStateException("تحويل الصوت أخد وقت أطول من اللازم وتوقف. جرّب ملف MP4 تاني.")
             if (!partial.renameTo(output) || output.length() <= 0) throw IllegalStateException("تحويل الصوت ما اكتملش")
             return output
         } finally { partial.delete() }
