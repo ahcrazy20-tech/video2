@@ -231,7 +231,7 @@ internal class EdgeTtsEngine(private val cacheDir: File, private val http: OkHtt
         repeat(EDGE_ATTEMPTS) { attempt ->
             currentCoroutineContext().ensureActive()
             try {
-                val mp3 = withTimeout(EDGE_TIMEOUT_MS) { fetchMp3(voice, text, language) }
+                val mp3 = withTimeout(EDGE_TIMEOUT_MS) { fetchMp3(voice, text, language, tone) }
                 val wav = withContext(Dispatchers.IO) { mp3ToWav(mp3, cacheDir) }
                 output.writeBytes(wav)
                 return
@@ -242,7 +242,7 @@ internal class EdgeTtsEngine(private val cacheDir: File, private val http: OkHtt
         throw DubFailure(DubIssue.SYNTHESIS, line).also { it.initCause(last) }
     }
 
-    private suspend fun fetchMp3(voice: EdgeVoice, text: String, language: String): ByteArray = suspendCancellableCoroutine { cont ->
+    private suspend fun fetchMp3(voice: EdgeVoice, text: String, language: String, tone: GeminiTone?): ByteArray = suspendCancellableCoroutine { cont ->
         val id = UUID.randomUUID().toString().replace("-", "")
         val url = "$EDGE_URL?TrustedClientToken=$EDGE_TOKEN&Sec-MS-GEC=${edgeSecMsGec(clock() + skewMs)}" +
             "&Sec-MS-GEC-Version=1-$EDGE_VERSION&ConnectionId=$id"
