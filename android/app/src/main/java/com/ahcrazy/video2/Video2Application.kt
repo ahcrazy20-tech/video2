@@ -13,8 +13,10 @@ import com.ahcrazy.video2.data.TranslationManager
 import com.ahcrazy.video2.data.backup.LibraryBackup
 import com.ahcrazy.video2.data.offline.OfflineModels
 import com.ahcrazy.video2.data.offline.OfflineWork
+import kotlinx.coroutines.launch
 
 /** Manual DI container (the iOS app injects the same stores as EnvironmentObjects). */
+
 class Video2Application : Application() {
     internal val downloadCooldowns = DownloadCooldowns(SmartServers::cooldownGroup)
     internal val externalResolver by lazy { ExternalResolver(cooldowns = downloadCooldowns) }
@@ -65,6 +67,18 @@ class Video2Application : Application() {
         translations = TranslationManager(this, library, settings, offlineModels, offlineWork)
         magic = MagicSearchRepository()
         videoNotes.start()
+        // Rich "finished" notifications for translations (when the app is in the background).
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch {
+            var seen = emptyMap<String, com.ahcrazy.video2.core.model.TranslationJob>()
+            translations.jobs.collect { list ->
+                val old = seen
+                seen = list.associateBy { it.id }
+                if (old.isNotEmpty()) list.forEach { job ->
+                    val thumb = library.videos.value.firstOrNull { it.id == job.videoId }?.thumbnailPath
+                    com.ahcrazy.video2.data.JobNotifier.translationChanged(this@Video2Application, old[job.id], job, thumb)
+                }
+            }
+        }
     }
 }
 fun android.app.Activity.app(): Video2Application = application as Video2Application
