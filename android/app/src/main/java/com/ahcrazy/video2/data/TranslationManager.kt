@@ -124,12 +124,16 @@ class TranslationManager internal constructor(
         }
     }
 
-    @Synchronized fun start(videoId: String, source: SubLang, target: SubLang,
+    @Synchronized internal fun start(videoId: String, source: SubLang, target: SubLang,
               sttP: STTProvider, refiner: RefinerProvider, translatorP: TranslatorProvider,
-              style: ArabicStyle = ArabicStyle.MSA): TranslationJob {
+              style: ArabicStyle = ArabicStyle.MSA, localSpeech: OfflineModel? = null, localFast: Boolean = false,
+              localPreset: OfflinePreset = OfflinePreset.CPU): TranslationJob {
         val video = library.byId(videoId) ?: throw IllegalStateException("الفيديو مش موجود")
+        val local = sttP == STTProvider.LOCAL && localSpeech != null
         val job = TranslationJob(UUID.randomUUID().toString(), videoId, video.title,
-            source.code, target.code, sttP.id, refiner.id, translatorP.id, arabicStyle = style.id)
+            source.code, target.code, sttP.id, refiner.id, translatorP.id, arabicStyle = style.id,
+            offlineSpeechModel = localSpeech?.id.takeIf { local }, offlineFastSpeech = local && localFast && localSpeech!!.supportsFastSpeech,
+            offlinePreset = if (local) localPreset else OfflinePreset.CPU)
         add(job)
         startCloud(job)
         return job
@@ -378,7 +382,8 @@ class TranslationManager internal constructor(
                     cues = CueJson.read(transcriptFile)
                     patch(job.id) { it.copy(phase = TranslationPhase.REFINING, progress = 0.45, cueCount = cues.size) }
                 } else {
-                    cues = transcribeCloud(job, File(video.localPath), dir)
+                    cues = if (STTProvider.of(job.sttProvider) == STTProvider.LOCAL) transcribeLocal(job, File(video.localPath), dir)
+                    else transcribeCloud(job, File(video.localPath), dir)
                     ensureActive()
                     CueJson.write(transcriptFile, cues)
                     File(dir, "audio").deleteRecursively()
@@ -466,6 +471,12 @@ class TranslationManager internal constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: OfflineFailure) {
+                DiagLog.log("translate", "local transcription failed", e)
+                synchronized(this@TranslationManager) {
+                    ensureActive()
+                    patch(job.id) { it.copy(phase = TranslationPhase.FAILED, offlineIssue = e.issue.name, message = e.issue.ar) }
+                }
             } catch (e: Exception) {
                 DiagLog.log("translate", "cloud job failed", e)
                 synchronized(this@TranslationManager) {
@@ -550,6 +561,44 @@ class TranslationManager internal constructor(
      * (about 15 minutes per request, rotating over every key and model); a part Gemini cannot do falls back to
      * the other speech engines.
      */
+    /**
+     * Hears the speech on the phone (Whisper, shared with the on-device flow's one-task-at-a-time slot) and leaves the transcript
+     * where the cloud flow expects it, so refining and translating go on with the cloud engines. Saved windows resume after a stop.
+     */
+    private suspend fun transcribeLocal(job: TranslationJob, saved: File, dir: File): List<SubCue> {
+        val speech = OfflineModel.speechForJob(job.offlineSpeechModel)?.takeIf { !it.isMoonshine }
+            ?: throw OfflineFailure(OfflineIssue.NOT_SUPPORTED)
+        if (!offlineModels.ready(speech)) throw OfflineFailure(OfflineIssue.MISSING_MODELS)
+        val source = SubLang.of(job.sourceLang)
+        val gate = job.offlineSilenceGate && supportsSilenceGate(source.code, speech)
+        val running = currentCoroutineContext()
+        patch(job.id) { it.copy(phase = TranslationPhase.EXTRACTING, progress = 0.03, message = "بفرّغ الصوت على الجهاز (${speech.label})") }
+        val input = if (!HlsAudioJoin.isPlaylist(saved)) saved else withContext(Dispatchers.IO) {
+            try { HlsAudioJoin.resolve(saved, dir) { running.ensureActive() } }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { throw OfflineFailure(OfflineIssue.AUDIO) }
+        }
+        kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
+            val accepted = try {
+                offlineWork.submit(OfflineWorkKind.SUBTITLES, job.id, onFinish = { error ->
+                    if (cont.isActive) when {
+                        error == null -> cont.resumeWith(Result.success(Unit))
+                        OfflineWork.cancelled(error) -> cont.resumeWith(Result.failure(IllegalStateException("التفريغ على الجهاز اتوقّف. ابدأ مهمة جديدة وهيكمّل من المحفوظ.")))
+                        else -> cont.resumeWith(Result.failure(error))
+                    }
+                }) { signal, notify ->
+                    offline.transcribeOnly(dir, input, source, speech, signal, job.offlineFastSpeech, job.offlinePreset, OfflineStats(), gate) { phase, progress, count, checkpoint ->
+                        patch(job.id, progressOnly = !checkpoint) { it.copy(phase = phase, progress = progress.coerceAtMost(0.5), cueCount = count) }
+                        notify(progress)
+                    }
+                }
+            } catch (e: Exception) { cont.resumeWith(Result.failure(e)); return@suspendCancellableCoroutine }
+            if (!accepted) cont.resumeWith(Result.failure(IllegalStateException("في مهمة تانية شغالة على الجهاز دلوقتي. استنّى تخلص وابدأ تاني.")))
+            cont.invokeOnCancellation { offlineWork.cancel(OfflineWorkKind.SUBTITLES, job.id) }
+        }
+        return CueJson.read(File(dir, "cues-original.json"))
+    }
+
     private suspend fun CoroutineScope.transcribeCloud(job: TranslationJob, saved: File, dir: File): List<SubCue> {
         patch(job.id) { it.copy(phase = TranslationPhase.EXTRACTING, progress = 0.05) }
         // A downloaded HLS folder is first joined into one audio file; the platform readers cannot open playlists.

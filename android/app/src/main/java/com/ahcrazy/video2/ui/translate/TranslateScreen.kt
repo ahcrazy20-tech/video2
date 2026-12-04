@@ -455,7 +455,20 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
                         color = V2.Gold, fontSize = 12.sp)
                 } else {
                     SectionTitle(if (ar) "المزودون" else "Providers")
-                    PickerRow(if (ar) "التفريغ الصوتي" else "Transcription", stt, STTProvider.entries.filter { it.supportedOnAndroid }, { if (ar) it.titleAr else it.titleEn }) { stt = it }
+                    PickerRow(if (ar) "التفريغ الصوتي" else "Transcription", stt, STTProvider.entries.filter { it.supportedOnAndroid } + STTProvider.LOCAL, { if (ar) it.titleAr else it.titleEn }) { stt = it }
+                    if (stt == STTProvider.LOCAL) {
+                        val choices = remember { OfflineModel.speechModels.filter { !it.isMoonshine } }
+                        PickerRow(if (ar) "موديل التفريغ على الجهاز" else "On-device speech model", speech.takeIf { it in choices } ?: choices.first(), choices,
+                            { it.label + if (app.offlineModels.ready(it)) "" else (if (ar) " (مش منزّل)" else " (not installed)") }) { speech = it }
+                        val picked = speech.takeIf { it in choices } ?: choices.first()
+                        Text(if (app.offlineModels.ready(picked)) {
+                            if (ar) "التفريغ هيشتغل على الجهاز، والمراجعة والترجمة على السحابة. أفضل توازن: Turbo أو Medium Q5."
+                            else "Speech is heard on the phone; proofreading and translation use the cloud. Best balance: Turbo or Medium Q5."
+                        } else {
+                            if (ar) "الموديل ده مش منزّل. نزّله من وضع «على الجهاز» الأول (الموديلات المحلية)."
+                            else "This model isn't installed. Download it first from On device mode (local models)."
+                        }, fontSize = 11.sp, color = if (app.offlineModels.ready(picked)) V2.TextDim else V2.Gold)
+                    }
                     PickerRow(if (ar) "مراجعة وتدقيق النصوص" else "Proofreading", refiner, RefinerProvider.entries, { if (ar) it.titleAr else it.titleEn }) { refiner = it }
                     PickerRow(if (ar) "الترجمة النصية" else "Translation", translator, TranslatorProvider.entries.filter { it.supportedOnAndroid }, { if (ar) it.titleAr else it.titleEn }) { translator = it }
                     if (target == SubLang.AR) PickerRow(if (ar) "أسلوب العربي" else "Arabic style", arabicStyle, ArabicStyle.entries,
@@ -478,10 +491,16 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
                     if (offline) {
                         if (app.translations.startOffline(video.id, source, target, speech, localTranslator, fastSpeech, effective, silenceGate)) onDismiss()
                     } else {
-                        app.translations.start(video.id, source, target, stt, refiner, translator, arabicStyle)
+                        val localStt = stt == STTProvider.LOCAL
+                        val cloudSpeech = speech.takeIf { !it.isMoonshine } ?: OfflineModel.WHISPER_MEDIUM_Q5
+                        app.translations.start(video.id, source, target, stt, refiner, translator, arabicStyle,
+                            localSpeech = cloudSpeech.takeIf { localStt }, localFast = fastSpeech,
+                            localPreset = if (vulkan && preset != OfflinePreset.OVERLAP) effective else OfflinePreset.CPU)
                         onDismiss()
                     }
-                }, modifier = Modifier.fillMaxWidth(), enabled = !offline || (ready && work == null && !manifest && compatible && pairSupported)) {
+                }, modifier = Modifier.fillMaxWidth(), enabled = if (offline) (ready && work == null && !manifest && compatible && pairSupported)
+                        else (stt != STTProvider.LOCAL || (work == null && !manifest && (speech.takeIf { !it.isMoonshine } ?: OfflineModel.WHISPER_MEDIUM_Q5).let {
+                            app.offlineModels.ready(it) && app.offlineModels.compatible(it) }))) {
                     Text(if (offline) { if (ar) "ابدأ على الجهاز" else "Start on device" } else { if (ar) "ابدأ بالسحابة" else "Start in cloud" })
                 }
             }

@@ -102,6 +102,53 @@ internal class OfflinePipeline(
         return TranslatorSession(dir, target, translator, signal, stats).use { it.advance(cues, true, progress) }
     }
 
+    /**
+     * Transcription only, for a cloud job that wants its speech heard on the phone. Writes the same saved transcript
+     * (cues-original.json) the cloud flow already resumes from, then stops: no translation model is loaded.
+     */
+    fun transcribeOnly(
+        dir: File, input: File, source: SubLang, speechModel: OfflineModel, signal: CancellationSignal,
+        fastSpeech: Boolean = false, preset: OfflinePreset = OfflinePreset.CPU, stats: OfflineStats = OfflineStats(),
+        silenceGate: Boolean = false, progress: (TranslationPhase, Double, Int, Boolean) -> Unit
+    ): List<SubCue> {
+        require(speechModel in OfflineModel.speechModels && (!fastSpeech || speechModel.supportsFastSpeech))
+        require(!silenceGate || supportsSilenceGate(source.code, speechModel))
+        signal.throwIfCanceled()
+        val title = stamp(input)
+        val fingerprint = File(dir, "offline-source.json")
+        if (hasCheckpoint(fingerprint)) {
+            if (readCheckpoint(fingerprint) != title) throw OfflineFailure(OfflineIssue.VIDEO)
+        } else atomicText(fingerprint, title)
+        val original = File(dir, "cues-original.json")
+        val langFile = File(dir, "offline-language.txt")
+        val pcm = File(dir, "audio-16k.pcm")
+        if (!hasCheckpoint(original)) {
+            engines.checkSpeechCompatibility(speechModel)
+            if (!pcm.exists()) {
+                progress(TranslationPhase.EXTRACTING, 0.02, 0, false)
+                val temp = File(dir, "audio-16k.pcm.tmp")
+                try {
+                    stage(OfflineIssue.AUDIO) {
+                        stats.measure(OfflineStats.Stage.EXTRACT) {
+                            pcmDecoder(input, temp, signal) { progress(TranslationPhase.EXTRACTING, 0.02 + 0.12 * it, 0, false) }
+                        }
+                    }
+                    signal.throwIfCanceled()
+                    if (!temp.renameTo(pcm)) throw OfflineFailure(OfflineIssue.SAVE)
+                } finally { temp.delete() }
+            }
+            // Overlap needs a translator running beside the speech engine; here there is none.
+            val speechPreset = if (preset == OfflinePreset.OVERLAP) OfflinePreset.VULKAN else preset
+            transcribeAndStream(dir, pcm, original, langFile, source, SubLang.AR, speechModel, OfflineModel.HYMT_LITE,
+                fastSpeech, speechPreset, stats, silenceGate, signal, progress)
+        }
+        signal.throwIfCanceled()
+        val cues = CueJson.read(original)
+        pcm.delete()
+        speechCheckpoint(dir, speechModel, silenceGate).deleteRecursively()
+        return cues
+    }
+
     /** A new translation job can reuse only the original timed transcript, never previous translated text. */
     fun reuseTranscript(
         from: File, to: File, input: File, signal: CancellationSignal,
