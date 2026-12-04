@@ -503,7 +503,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                     maybePartial(chosen, 15) // lines saved by an earlier run are playable right away
                     speechPrefetch(chosen)
                     // Dubbing director: bad lines (silent, cut off, too short) are redone within a small request budget.
-                    try { withContext(Dispatchers.IO) { chosen.session.directorReview(chosen.api, chosen.options, DIRECTOR_REDO_BUDGET) } }
+                    try { withContext(Dispatchers.IO) { chosen.session.directorReview(chosen.api, chosen.options, DIRECTOR_REDO_BUDGET, DIRECTOR_TONE_BUDGET) } }
                     catch (e: CancellationException) { throw e }
                     catch (e: Exception) { com.ahcrazy.video2.data.DiagLog.log("dub", "director review failed", e) }
                     partialState.last = 0
@@ -755,3 +755,5 @@ internal fun Throwable.dubMessage(ar: Boolean): String {
 
 /** Most lines the dubbing director redoes per run, so a review never burns the free daily quota. */
 private const val DIRECTOR_REDO_BUDGET = 4
+/** Tone checks per run: each is one small analysis request, so only the hardest-delivery lines are listened to. */
+private const val DIRECTOR_TONE_BUDGET = 6
