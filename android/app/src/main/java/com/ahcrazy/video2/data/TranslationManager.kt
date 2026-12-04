@@ -434,7 +434,7 @@ class TranslationManager internal constructor(
                 val batches = cues.indices.chunked(TranslationPrompts.BATCH_LINES).filter { range -> range.any { !done.containsKey(cues[it].index) } }
                 if (batches.isNotEmpty()) {
                     val base = TranslationContext(title = job.videoTitle,
-                        notes = translationNotes(job, cues, target, File(dir, "notes-${target.code}.txt")),
+                        notes = translationNotes(job, cues, target, File(dir, "notes-${target.code}.txt"), sceneBrief(job, File(video.localPath), dir)),
                         style = if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else "",
                         glossary = Glossary.forPrompt(glossaryText, target.code))
                     ensureActive()
@@ -778,7 +778,7 @@ class TranslationManager internal constructor(
      * One short summary and name glossary for the whole video, so batches translated side by side
      * still agree. Optional: a failure only means translating without it.
      */
-    private fun translationNotes(job: TranslationJob, cues: List<SubCue>, target: SubLang, saved: File): String {
+    private fun translationNotes(job: TranslationJob, cues: List<SubCue>, target: SubLang, saved: File, scene: String = ""): String {
         val memory = com.ahcrazy.video2.core.util.SeriesMemory(File(root, "series"))
         val own = if (saved.exists()) saved.readText() else {
             val (id, key) = chatProvider(job.translatorProvider) ?: return ""
@@ -792,7 +792,28 @@ class TranslationManager internal constructor(
         if (own.isNotBlank()) memory.remember(job.videoTitle, own)
         // Wording the user fixed by hand in earlier videos is offered as a preference.
         val learned = learnedEdits.notes()
-        return if (learned.isBlank()) combined else if (combined.isBlank()) learned else "$combined\n\n$learned"
+        return listOf(combined, scene, learned).filter { it.isNotBlank() }.joinToString("\n\n")
+    }
+
+    /**
+     * Scene-aware translation: a few stills sampled across the video go to Gemini once, and its short brief (who is talking to
+     * whom, setting, things on screen) becomes translator context. Kept in the job folder; any failure only means no brief.
+     * Needs a Gemini key and a plain video file (a saved HLS folder is skipped).
+     */
+    private fun sceneBrief(job: TranslationJob, file: File, dir: File): String {
+        val saved = File(dir, "scene-brief.txt")
+        if (saved.isFile) return runCatching { saved.readText() }.getOrDefault("")
+        return try {
+            val router = translator.geminiRouter(geminiHealth, stage = UsageStage.REVIEW)
+            if (!router.hasKeys || !file.isFile) return ""
+            val duration = VideoFrames.durationSec(file)
+            val frames = VideoFrames.sampleAt(file, VideoFrames.timesFor(duration, SceneBrief.FRAMES))
+            if (frames.size < 3) return ""
+            val notes = SceneBrief.asNotes(GeminiVision.ask(router, SceneBrief.prompt(job.videoTitle, frames), frames))
+            if (notes.isNotBlank()) atomicText(saved, notes)
+            notes
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { "" }
     }
 
     /** Gemini goes through the key-rotating router (when it has keys); every other provider uses the plain chat client. */
