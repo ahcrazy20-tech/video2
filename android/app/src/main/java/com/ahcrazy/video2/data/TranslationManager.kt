@@ -441,6 +441,7 @@ class TranslationManager internal constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                DiagLog.log("translate", "cloud job failed", e)
                 synchronized(this@TranslationManager) {
                     ensureActive()
                     patch(job.id) { it.copy(phase = TranslationPhase.FAILED, message = e.message ?: "فشلت المهمة") }

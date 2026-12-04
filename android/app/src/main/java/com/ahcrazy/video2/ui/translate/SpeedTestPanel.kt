@@ -16,7 +16,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +38,7 @@ import com.ahcrazy.video2.ui.components.GlassCard
 import com.ahcrazy.video2.ui.components.PickerRow
 import com.ahcrazy.video2.ui.theme.V2
 import java.util.Locale
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 private const val EXAMPLE_MINUTES = 10
 
@@ -55,9 +55,9 @@ private fun modeName(run: SpeechRun, ar: Boolean): String {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SpeedTestSheet(app: Video2Application, ar: Boolean, videos: List<SavedVideo>, onDismiss: () -> Unit) {
-    val state by app.speedTest.state.collectAsState()
-    val work by app.offlineWork.status.collectAsState()
-    val installed by app.offlineModels.models.collectAsState()
+    val state by app.speedTest.state.collectAsStateWithLifecycle()
+    val work by app.offlineWork.status.collectAsStateWithLifecycle()
+    val installed by app.offlineModels.models.collectAsStateWithLifecycle()
     val usable = videos.filter { it.kind != MediaKind.HLS && it.kind != MediaKind.DASH }
     val speechModels = remember(installed) {
         OfflineModel.speechModels.filter { !it.isMoonshine && app.offlineModels.ready(it) && app.offlineModels.compatible(it) }

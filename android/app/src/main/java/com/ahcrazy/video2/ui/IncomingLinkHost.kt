@@ -21,7 +21,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +39,7 @@ import com.ahcrazy.video2.core.util.IncomingLink
 import com.ahcrazy.video2.data.SmartDownloadRequest
 import com.ahcrazy.video2.ui.browser.SmartDownloadDialog
 import com.ahcrazy.video2.ui.theme.V2
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /**
  * Handles links that arrive from outside the app: the Share menu, the widget / quick tile, and a
@@ -54,10 +54,10 @@ internal fun BoxScope.IncomingLinkHost(
 ) {
     val activity = LocalContext.current as Activity
     val app = activity.app()
-    val pending by IncomingLink.pending.collectAsState()
-    val pasteWanted by IncomingLink.pasteWanted.collectAsState()
+    val pending by IncomingLink.pending.collectAsStateWithLifecycle()
+    val pasteWanted by IncomingLink.pasteWanted.collectAsStateWithLifecycle()
     val focused = LocalWindowInfo.current.isWindowFocused
-    val maxHeight by app.settings.downloadMaxHeight.collectAsState(0)
+    val maxHeight by app.settings.downloadMaxHeight.collectAsStateWithLifecycle(0)
     val seen = remember { activity.getSharedPreferences("clipboard-banner", Context.MODE_PRIVATE) }
     var smart by remember { mutableStateOf<SmartDownloadRequest?>(null) }
     var offered by remember { mutableStateOf<String?>(null) }

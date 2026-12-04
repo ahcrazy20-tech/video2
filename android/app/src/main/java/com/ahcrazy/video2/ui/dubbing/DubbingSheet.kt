@@ -402,6 +402,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     }
 
     fun errorNotice(error: Exception): DubNotice {
+        com.ahcrazy.video2.data.DiagLog.log("dub", "stopped", error)
         val stage = geminiStage?.label(ar) ?: when ((error as? GeminiHttpFailure)?.model) {
             GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE, GeminiDubModel.SPEAK_31, GeminiDubModel.SPEAK_25 -> GeminiTask.SPEECH.label(ar)
             else -> null

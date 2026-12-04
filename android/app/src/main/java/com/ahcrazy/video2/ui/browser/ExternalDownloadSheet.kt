@@ -40,6 +40,7 @@ import com.ahcrazy.video2.ui.theme.V2
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl
 import java.io.IOException
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 internal data class ExternalVideoChoice(val video: YouTubeVideo?, val title: String? = null, val type: ResolverType = ResolverType.COBALT)
 
@@ -48,7 +49,7 @@ internal data class ExternalVideoChoice(val video: YouTubeVideo?, val title: Str
 internal fun ExternalDownloadSheet(ar: Boolean, choice: ExternalVideoChoice, preferredHeight: Int,
                                    onClose: () -> Unit, onDownload: (DetectedMedia) -> Unit) {
     val app = (LocalContext.current as Activity).app()
-    val endpoints by app.settings.resolverEndpoints.collectAsState(initial = emptyMap())
+    val endpoints by app.settings.resolverEndpoints.collectAsStateWithLifecycle(initialValue = emptyMap())
     ModalBottomSheet(onDismissRequest = onClose, containerColor = V2.Card, contentColor = V2.Text) {
         ExternalDownloadForm(ar, choice, endpoints, onClose,
             resolve = { provider, endpoint, video, key ->

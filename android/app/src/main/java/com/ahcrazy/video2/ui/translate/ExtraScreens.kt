@@ -15,7 +15,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,12 +35,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /** Format conversion screen — local HLS→single-file first (like iOS), cloud only as fallback. */
 @Composable
 fun ConversionScreen(ar: Boolean, onBack: () -> Unit) {
     val app = (LocalContext.current as android.app.Activity).app()
-    val videos by app.library.videos.collectAsState()
+    val videos by app.library.videos.collectAsStateWithLifecycle()
     val hls = videos.filter { it.kind == com.ahcrazy.video2.core.model.MediaKind.HLS }
     var converting by remember { mutableStateOf<String?>(null) }
     var msg by remember { mutableStateOf<String?>(null) }

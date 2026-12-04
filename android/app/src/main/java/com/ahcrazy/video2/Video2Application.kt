@@ -42,8 +42,15 @@ class Video2Application : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.ahcrazy.video2.data.DiagLog.init(this)
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching { com.ahcrazy.video2.data.DiagLog.log("crash", "uncaught on ${thread.name}", error) }
+            previous?.uncaughtException(thread, error)
+        }
         settings = AppSettings(this)
-        runCatching { settings.purgeRetiredKeys() }
+        // Opening the encrypted key store takes a noticeable moment: keep it off the main thread so the app opens faster.
+        Thread { runCatching { settings.purgeRetiredKeys() } }.start()
         com.ahcrazy.video2.core.net.UsageLedgers.shared = com.ahcrazy.video2.core.net.UsageLedger(
             getSharedPreferences("gemini-usage", MODE_PRIVATE)).also { ledger ->
             // Keys a key test found in the same Google project share one quota, so a spent model is spent for all of them.

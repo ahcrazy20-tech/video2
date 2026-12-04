@@ -76,6 +76,7 @@ jobs:
         working-directory: .
         run: |
           cp android/app/build/outputs/apk/debug/*.apk Video2-android.apk
+          SHA=$(sha256sum Video2-android.apk | cut -d' ' -f1)
           gh release create "android-v${{ github.run_number }}" Video2-android.apk \
             --title "Android build ${{ github.run_number }}" \
-            --notes "Automatic build of ${{ github.sha }}" --latest=false
+            --notes "$(printf 'Automatic build of %s\n\nsha256: %s' '${{ github.sha }}' "$SHA")" --latest=false

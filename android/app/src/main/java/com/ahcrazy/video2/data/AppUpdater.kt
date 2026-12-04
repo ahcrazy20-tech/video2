@@ -12,7 +12,22 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-data class UpdateInfo(val versionCode: Long, val versionName: String, val notes: String, val apkUrl: String, val sizeBytes: Long)
+data class UpdateInfo(val versionCode: Long, val versionName: String, val notes: String, val apkUrl: String, val sizeBytes: Long,
+                      /** SHA-256 the build published in its release notes (older releases have none). The download is checked against it. */
+                      val sha256: String? = null)
+
+/** The `sha256: <64 hex>` line a build adds to its release notes, or null. */
+internal fun parseReleaseSha256(notes: String): String? =
+    Regex("(?im)^\\s*sha-?256\\s*[:=]\\s*([0-9a-f]{64})\\s*$").find(notes)?.groupValues?.get(1)?.lowercase()
+
+internal fun sha256Hex(file: File): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buf = ByteArray(64 * 1024)
+        while (true) { val n = input.read(buf); if (n < 0) break; digest.update(buf, 0, n) }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
 
 /**
  * In-app updater: asks GitHub Releases for the newest published APK, downloads it with progress and hands it to
@@ -46,7 +61,8 @@ class AppUpdater(private val ctx: Context) {
             for (j in 0 until assets.length()) {
                 val a = assets.getJSONObject(j)
                 if (a.optString("name").endsWith(".apk") && (best == null || code > best.versionCode))
-                    best = UpdateInfo(code, "build $code", r.optString("body"), a.getString("browser_download_url"), a.optLong("size"))
+                    best = UpdateInfo(code, "build $code", r.optString("body"), a.getString("browser_download_url"), a.optLong("size"),
+                        parseReleaseSha256(r.optString("body")))
             }
         }
         return best?.takeIf { it.versionCode > currentVersionCode() }
@@ -64,6 +80,11 @@ class AppUpdater(private val ctx: Context) {
                 while (true) { val n = input.read(buf); if (n < 0) break; o.write(buf, 0, n); done += n
                     if (total > 0) onProgress((done.toFloat() / total).coerceIn(0f, 1f)) }
             } }
+            // A cut-off download must never reach the installer: the length has to match what the server announced.
+            if (total > 0 && done != total) { out.delete(); throw IllegalStateException("التحديث اتقطع في النص، حاول تاني") }
+        }
+        info.sha256?.let { expected ->
+            if (sha256Hex(out) != expected) { out.delete(); throw IllegalStateException("الملف اللي اتنزل مش مطابق للنسخة المنشورة (SHA-256)، حاول تاني") }
         }
         return out
     }
