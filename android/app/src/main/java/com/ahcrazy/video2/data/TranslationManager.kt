@@ -14,6 +14,7 @@ import com.ahcrazy.video2.core.model.TranslationMode
 import com.ahcrazy.video2.core.model.TranslatorProvider
 import com.ahcrazy.video2.core.net.AlignmentException
 import com.ahcrazy.video2.core.net.ChatClient
+import com.ahcrazy.video2.data.dubbing.GeminiKeyPool
 import com.ahcrazy.video2.core.net.UsageStage
 import com.ahcrazy.video2.core.net.ModelUsage
 import com.ahcrazy.video2.core.net.SttClient
@@ -97,7 +98,7 @@ class TranslationManager internal constructor(
     private val cloudWorkers = mutableMapOf<String, Job>()
 
     private val choices = ctx.getSharedPreferences("translate-choices", Context.MODE_PRIVATE)
-    private val geminiHealth = ctx.getSharedPreferences("gemini-translate-key-health", Context.MODE_PRIVATE)
+    private val geminiHealth = ctx.getSharedPreferences(GeminiKeyPool.HEALTH_PREFS, Context.MODE_PRIVATE)
     /** The user's names and terms, used by every cloud translation. */
     var glossaryText: String
         get() = choices.getString("glossary", "").orEmpty()
