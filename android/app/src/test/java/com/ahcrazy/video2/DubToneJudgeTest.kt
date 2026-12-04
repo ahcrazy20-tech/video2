@@ -19,3 +19,17 @@ class DubToneJudgeTest {
         assertFalse(DubReview.toneNeedsRedo(3)); assertFalse(DubReview.toneNeedsRedo(null))
     }
 }
+
+class MapOrderedTest {
+    @org.junit.Test fun keepsInputOrderWhateverTheFinishOrder() = kotlinx.coroutines.runBlocking {
+        val out = com.ahcrazy.video2.data.dubbing.mapOrdered((1..6).toList(), 3) { n ->
+            kotlinx.coroutines.delay((7 - n) * 5L); n * 10
+        }
+        org.junit.Assert.assertEquals(listOf(10, 20, 30, 40, 50, 60), out)
+    }
+    @org.junit.Test fun singleWorkerRunsOneByOne() = kotlinx.coroutines.runBlocking {
+        val seen = mutableListOf<Int>()
+        com.ahcrazy.video2.data.dubbing.mapOrdered(listOf(1, 2, 3), 1) { seen += it }
+        org.junit.Assert.assertEquals(listOf(1, 2, 3), seen)
+    }
+}
