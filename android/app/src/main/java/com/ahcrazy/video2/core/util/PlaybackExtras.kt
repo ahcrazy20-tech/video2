@@ -25,6 +25,14 @@ data class CaptionStyle(
     val position: CaptionPosition = CaptionPosition.BOTTOM
 )
 
+/** One-tap looks for the on-screen captions: text size plus colour, background and position. */
+enum class CaptionTemplate(val ar: String, val en: String, val size: Int, val style: CaptionStyle) {
+    CLASSIC("ذهبي كلاسيك", "Classic gold", 18, CaptionStyle(CaptionColor.GOLD, CaptionBackground.SOLID, CaptionPosition.BOTTOM)),
+    CINEMA("سينمائي", "Cinema", 23, CaptionStyle(CaptionColor.WHITE, CaptionBackground.LIGHT, CaptionPosition.BOTTOM)),
+    CLEAN("نظيف بدون خلفية", "Clean, no box", 18, CaptionStyle(CaptionColor.WHITE, CaptionBackground.NONE, CaptionPosition.BOTTOM)),
+    BOLD("واضح جداً", "Extra clear", 28, CaptionStyle(CaptionColor.YELLOW, CaptionBackground.SOLID, CaptionPosition.BOTTOM)),
+}
+
 /** Positive offsets show subtitles later, negative ones earlier. */
 object SubtitleOffset {
     private const val LIMIT_MS = 60_000L

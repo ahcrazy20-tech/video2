@@ -33,6 +33,7 @@ internal class AzureSpeechFallback(
     private val engine: AzureDubEngine,
     private val pause: suspend (Long) -> Unit = { delay(it) },
     private val now: () -> Long = System::currentTimeMillis,
+    private val usage: AzureCharCounter? = null,
     private val onSwitch: suspend () -> Unit = {},
 ) : GeminiSpeechFallback {
     override var active: Boolean = false
@@ -48,13 +49,15 @@ internal class AzureSpeechFallback(
 
     override suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint {
         if (now() < restUntil) throw DubFailure(DubIssue.AZURE_LIMIT, line.number)
+        // The free month is nearly spent: let the next engine (Edge) speak instead of burning requests that will be refused.
+        if (usage?.exhausted() == true) throw DubFailure(DubIssue.AZURE_LIMIT, line.number)
         val ssml = azureFallbackSsml(direction, line)
         var attempt = 0
         while (true) {
             val wait = AZURE_PACE_MS - (now() - lastAt)
             if (wait > 0) pause(wait)
             lastAt = now()
-            try { return engine.synthesizeSsml(ssml, line.number, output) }
+            try { return engine.synthesizeSsml(ssml, line.number, output).also { usage?.add(groqSpeechText(line.text).length) } }
             catch (e: DubFailure) {
                 when (e.issue) {
                     DubIssue.AZURE_AUTH -> { restUntil = now() + AZURE_REST_MS; throw e }

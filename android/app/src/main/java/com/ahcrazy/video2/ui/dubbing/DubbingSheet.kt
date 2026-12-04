@@ -346,7 +346,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             GoogleCloudSpeechFallback(google) { withContext(Dispatchers.Main.immediate) { usingGroq = true } }
         }
         val azureFallback = loadAzureSpeechFallbackConfig(app.settings)?.let { azure ->
-            AzureSpeechFallback(AzureDubEngine(azure)) { withContext(Dispatchers.Main.immediate) { usingGroq = true } }
+            AzureSpeechFallback(AzureDubEngine(azure), usage = com.ahcrazy.video2.data.dubbing.AzureCharCounter(ctx.getSharedPreferences("azure-usage", Context.MODE_PRIVATE))) { withContext(Dispatchers.Main.immediate) { usingGroq = true } }
         }
         // Backup order when Gemini's quota is spent: Azure (official Egyptian Arabic male/female voices, 0.5M free characters a
         // month) first, then Groq, then Google Cloud TTS, then Edge (no key) and last the phone's own voice. A speaker keeps
