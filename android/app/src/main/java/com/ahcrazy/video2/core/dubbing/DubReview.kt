@@ -52,4 +52,21 @@ internal object DubReview {
     /** Which flagged lines to redo: those with a fixable defect, worst first (shortest/silent), at most [budget]. */
     fun pickRedo(flags: Map<Int, Set<DubFlag>>, budget: Int): List<Int> = flags.filter { (_, f) -> f.any { it.redo } }
         .entries.sortedBy { (_, f) -> f.minOf { it.ordinal } }.take(budget.coerceAtLeast(0)).map { it.key }
+
+    /** Tones that are hardest to get right and most noticeable when flat; earlier = judged first. */
+    private val toneRank = listOf("whispered", "tense and angry", "excited, lively emphasis", "subdued and sad", "anxious and hesitant",
+        "audibly surprised", "dry and sarcastic", "urgent and brisk", "cheerful and smiling")
+
+    /**
+     * The few lines worth a tone check (it costs a request): lines with a non-neutral delivery, hardest tones first,
+     * longer lines first within a tone, at most [budget].
+     */
+    fun toneCandidates(styles: Map<Int, String>, textLength: (Int) -> Int, budget: Int): List<Int> =
+        styles.filter { (_, style) -> style.isNotBlank() }
+            .entries.sortedWith(compareBy<Map.Entry<Int, String>> { e -> toneRank.indexOf(e.value).let { if (it < 0) toneRank.size else it } }
+                .thenByDescending { textLength(it.key) })
+            .take(budget.coerceAtLeast(0)).map { it.key }
+
+    /** A line is redone for tone only when the judge is clearly unhappy. */
+    fun toneNeedsRedo(score: Int?): Boolean = score != null && score <= 2
 }

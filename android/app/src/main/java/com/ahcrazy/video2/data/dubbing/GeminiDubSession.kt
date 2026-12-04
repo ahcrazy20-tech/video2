@@ -360,7 +360,7 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
      * short, distortion) and redoes up to [budget] of the worst ones. A redone line is judged again and, if it is still bad,
      * the better-sounding of the two is not guessed: the new take stays and is only counted as not fixed.
      */
-    suspend fun directorReview(api: GeminiDubApi, options: GeminiOptions, budget: Int): DirectorReport {
+    suspend fun directorReview(api: GeminiDubApi, options: GeminiOptions, budget: Int, toneBudget: Int = 0): DirectorReport {
         val ctx = currentCoroutineContext()
         val lines = plan(options, preview = false)
         val flags = mutableMapOf<Int, Set<DubFlag>>()
@@ -391,7 +391,34 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { break } // quota or network: stop spending, the normal render fills any missing line
             }
-            return DirectorReport(lines.lines.size, flags.size, redone, fixed, flags.count { (_, f) -> DubFlag.TOO_FAST in f })
+            // Tone judging (quota-aware): only the hardest-delivery lines, a handful of requests, and it stops at the first refusal.
+            var toneChecked = 0
+            var toneRedone = 0
+            if (toneBudget > 0) {
+                val styles = lines.lines.indices.filter { canRegenerate(lines.lines[it]) && it !in flags }
+                    .mapNotNull { i -> takeFor(lines.lines[i], options)?.style?.takeIf { it.isNotBlank() }?.let { i to it } }.toMap()
+                var redoLeft = (toneBudget + 1) / 2
+                for (i in DubReview.toneCandidates(styles, { lines.lines[it].text.length }, toneBudget)) {
+                    ctx.ensureActive()
+                    val line = lines.lines[i]
+                    try {
+                        if (storedSpeech(options, line, tmp) == null) continue
+                        val score = kotlinx.coroutines.withTimeoutOrNull(60_000L) {
+                            api.judgeTone(tmp.readBytes(), line.text, styles.getValue(i), line.number)
+                        }
+                        toneChecked++
+                        if (DubReview.toneNeedsRedo(score) && redoLeft > 0) {
+                            redoLeft--
+                            forgetSpeech(options, line)
+                            studioSpeak(api, options, line, tmp)
+                            toneRedone++
+                        }
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { break } // quota or network: stop judging, the normal render carries on
+                }
+            }
+            return DirectorReport(lines.lines.size, flags.size, redone, fixed, flags.count { (_, f) -> DubFlag.TOO_FAST in f },
+                toneChecked, toneRedone)
         } finally { tmp.delete() }
     }
 
@@ -683,4 +710,5 @@ internal fun batchJobs(jobs: List<TtsJob>, order: List<Int>): List<TtsJob> {
 }
 
 /** Outcome of the dubbing director's review: lines checked, lines flagged, redone, redone and now clean, reported as too fast. */
-internal data class DirectorReport(val checked: Int, val flagged: Int, val redone: Int, val fixed: Int, val tooFast: Int)
+internal data class DirectorReport(val checked: Int, val flagged: Int, val redone: Int, val fixed: Int, val tooFast: Int,
+                                   val toneChecked: Int = 0, val toneRedone: Int = 0)
