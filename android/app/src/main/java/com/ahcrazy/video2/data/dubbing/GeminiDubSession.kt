@@ -112,6 +112,7 @@ private class GeminiTakeCache {
     private val takes = LinkedHashMap<GeminiTake, ByteArray>(16, 0.75f, true)
     private var bytes = 0
     operator fun get(take: GeminiTake) = takes[take]
+    fun remove(take: GeminiTake) { takes.remove(take)?.let { bytes -= it.size } }
     fun put(take: GeminiTake, wav: ByteArray) {
         val max = 8 * 1024 * 1024
         if (wav.size > max) return
@@ -296,6 +297,24 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         val take = takeFor(line, options) ?: return false
         return resume?.has(take) == true
     }
+
+    /** Whether this line has speech saved right now (this session or the checkpoint). */
+    fun speechSaved(options: GeminiOptions, line: DubLine): Boolean {
+        return runCatching { takeFor(line, options)?.let(::storedAny) == true }.getOrDefault(false)
+    }
+
+    /** A speaker moved to a backup voice can't be redone with Gemini alone: its lines belong to the backup engine. */
+    fun canRegenerate(line: DubLine): Boolean = speakerOf(line) !in moved
+
+    /** Drops this line's saved speech (memory and disk) so that the next request makes it again. Other lines are untouched. */
+    fun forgetSpeech(options: GeminiOptions, line: DubLine) {
+        val take = takeFor(line, options) ?: return
+        synchronized(storeLock) { cache.remove(take); resume?.delete(take) }
+    }
+
+    /** Review studio: speaks one line with Gemini only (no backup voice, no waiting) and saves it like a normal line. */
+    suspend fun studioSpeak(api: GeminiDubApi, options: GeminiOptions, line: DubLine, output: File): SpeechPcmHint =
+        speak(api, options, line, output, null, null)
 
     /** Writes the saved speech of a line to [output], or null when it isn't finished yet. Reads only the on-disk checkpoint. */
     fun storedSpeech(options: GeminiOptions, line: DubLine, output: File): SpeechPcmHint? {

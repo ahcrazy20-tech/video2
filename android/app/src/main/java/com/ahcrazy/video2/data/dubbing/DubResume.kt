@@ -84,6 +84,9 @@ internal class DubResume(private val dir: File, private val now: () -> Long = Sy
         }
     }
 
+    /** Removes one saved line, so a review can make it again. */
+    fun delete(take: GeminiTake) { runCatching { takeFile(take).delete() } }
+
     fun saveDirection(signature: String, direction: GeminiDirection) {
         runCatching {
             dir.mkdirs()

@@ -557,13 +557,32 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         }
     }
 
+    // Review studio: hear or redo a single line (costs one speech request only when that line isn't saved yet).
+    val studio = geminiSession?.let { session ->
+        LineStudio(
+            saved = { options, line -> session.speechSaved(options, line) },
+            canRegenerate = session::canRegenerate,
+            play = { options, line, regenerate, onPlaying ->
+                if (!options.consented) throw DubFailure(DubIssue.GEMINI_CONSENT)
+                val api = geminiApiFor(options)
+                val out = File(ctx.cacheDir, "kadr-line-${UUID.randomUUID()}.wav")
+                try {
+                    withContext(Dispatchers.IO) {
+                        if (regenerate) session.forgetSpeech(options, line)
+                        if (session.storedSpeech(options, line, out) == null) session.studioSpeak(api, options, line, out)
+                    }
+                    onPlaying()
+                    playPreview(ctx, out)
+                } finally { withContext(NonCancellable + Dispatchers.IO) { out.delete() }; withContext(NonCancellable) { refreshSaved() } }
+            })
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = V2.Card,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         DubbingPanel(video.title, ar, DubbingPanelState(source, catalog, loading, listOfNotNull(sourceError),
             preview, progress, notice, azureConfigured, androidError,
             GeminiPanelState(geminiConfigured, geminiInputError, geminiSession?.direction, geminiStage, geminiKeyError, alternates, waiting,
                 route, keyNote, usingGroq, groqWait, resumed, analysisRestored, geminiKeyCount, groqReady, savedSteps, overloaded,
-                attempts, lastRun != null && notice?.failed == true, lanePanel, keyInfos)),
+                attempts, lastRun != null && notice?.failed == true, lanePanel, keyInfos, studio)),
             onPreview = { voice ->
                 val engine = catalog?.preferredEngine
                 startPreview { selection(voice, engine) }
