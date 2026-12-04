@@ -13,7 +13,9 @@ import com.ahcrazy.video2.core.dubbing.DubPlan
 import kotlinx.coroutines.CancellationException
 import com.ahcrazy.video2.core.dubbing.DubProvider
 import com.ahcrazy.video2.core.dubbing.DubVoice
+import com.ahcrazy.video2.core.dubbing.CinematicFx
 import com.ahcrazy.video2.core.dubbing.GeminiOptions
+import com.ahcrazy.video2.core.dubbing.LineFx
 import com.ahcrazy.video2.core.dubbing.SpeechPcm
 import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
 import com.ahcrazy.video2.core.dubbing.TimedDubWav
@@ -146,6 +148,7 @@ internal fun checkDubSpace(directory: File, plan: DubPlan) {
 internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                                synthesize: suspend (DubLine, File) -> SpeechPcmHint,
                                preferNaturalPacing: Boolean = false,
+                               cinematic: Map<Int, LineFx> = emptyMap(),
                                onUnfittable: suspend (Int) -> Boolean = { false },
                                progress: suspend (Int, Int) -> Unit = { _, _ -> }): DubRenderReport {
     val context = currentCoroutineContext()
@@ -173,18 +176,27 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                 } else line.end
                 val gapFrames = (endWithGap - line.start).toInt()
                 // Natural voices can use the same bounded silence first to avoid squeezing their pace.
-                val fitted = if (preferNaturalPacing) tryFitSpeech(speech, gapFrames, check) else
-                    tryFitSpeech(speech, line.frames, check)
-                        ?: if (endWithGap > line.end) tryFitSpeech(speech, gapFrames, check) else null
+                val fx = cinematic[line.number]
+                // Lip-sync nudge: start where the original mouth really starts, only if the speech still fits.
+                var shift = (fx?.shiftFrames ?: 0).coerceAtLeast(0)
+                fun fit(room: Int): ShortArray? = if (preferNaturalPacing) tryFitSpeech(speech, room, check) else
+                    tryFitSpeech(speech, minOf(line.frames, room), check)
+                        ?: if (endWithGap > line.end) tryFitSpeech(speech, room, check) else null
+                var fitted = if (shift > 0) fit(gapFrames - shift) else null
+                if (fitted == null) { shift = 0; fitted = fit(gapFrames) }
                 if (fitted == null) {
                     if (!onUnfittable(line.number)) throw DubFailure(DubIssue.CUE_TOO_LONG, line.number)
                     check()
                     skipped += line.number
                 } else {
-                    timeline.add(line.start, fitted)
-                    if (line.start + fitted.size > line.end) fittedInGap++
+                    val at = line.start + shift
+                    val styled = if (fx == null) fitted else try {
+                        CinematicFx.apply(fitted, fx, (plan.frames - at - fitted.size).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
+                    } catch (e: Exception) { fitted }
+                    timeline.add(at, styled)
+                    if (at + fitted.size > line.end) fittedInGap++
                 }
-                reservedEnd = maxOf(reservedEnd, line.end, line.start + (fitted?.size ?: 0))
+                reservedEnd = maxOf(reservedEnd, line.end, line.start + shift + (fitted?.size ?: 0))
                 progress(i + 1, plan.lines.size)
             }
             if (unspoken.size == plan.lines.size) throw DubFailure(DubIssue.SYNTHESIS, unspoken.firstOrNull())
@@ -207,12 +219,13 @@ internal sealed interface DubSelection {
 }
 
 private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection: DubSelection, output: File,
+                                     cinematic: Map<Int, LineFx> = emptyMap(),
                                      onUnfittable: suspend (Int) -> Boolean = { false },
                                      progress: suspend (Int, Int) -> Unit = { _, _ -> }): DubRenderReport = withContext(Dispatchers.IO) {
     suspend fun render(synthesize: suspend (DubLine, File) -> SpeechPcmHint): DubRenderReport {
         val scratch = File.createTempFile("kadr-cue-", ".wav", context.cacheDir)
         return renderDub(plan, output, scratch, synthesize, preferNaturalPacing = selection !is DubSelection.Device,
-            onUnfittable = onUnfittable, progress = progress)
+            cinematic = cinematic, onUnfittable = onUnfittable, progress = progress)
     }
     when (selection) {
         is DubSelection.Device -> AndroidDubEngine.use(context) { engine ->
@@ -260,11 +273,13 @@ private suspend fun auditionDubOnce(context: Context, source: DubSource, selecti
 }
 
 internal suspend fun saveDub(context: Context, library: LibraryStore, video: SavedVideo, source: DubSource, selection: DubSelection,
-                             onUnfittable: suspend (Int) -> Boolean, progress: suspend (Int, Int) -> Unit): DubRenderReport =
-    retryOnReassign { saveDubOnce(context, library, video, source, selection, onUnfittable, progress) }
+                             onUnfittable: suspend (Int) -> Boolean, progress: suspend (Int, Int) -> Unit,
+                             cinematic: Boolean = false): DubRenderReport =
+    retryOnReassign { saveDubOnce(context, library, video, source, selection, onUnfittable, progress, cinematic) }
 
 private suspend fun saveDubOnce(context: Context, library: LibraryStore, video: SavedVideo, source: DubSource, selection: DubSelection,
-                                onUnfittable: suspend (Int) -> Boolean, progress: suspend (Int, Int) -> Unit): DubRenderReport {
+                                onUnfittable: suspend (Int) -> Boolean, progress: suspend (Int, Int) -> Unit,
+                                cinematic: Boolean): DubRenderReport {
     val duration = source.plan.frames.toDouble() / DUB_SAMPLE_RATE
     fun info(voice: DubVoice) = DubbedInfo(voice.provider.id, voice.id, voice.tag, System.currentTimeMillis(), duration)
     val metadata = when (selection) {
@@ -285,7 +300,8 @@ private suspend fun saveDubOnce(context: Context, library: LibraryStore, video: 
             selection.session.plan(selection.options, preview = false)
         } else source.plan
         rendered = plan
-        renderWithEngine(context, plan, selection, staged, onUnfittable, progress).also {
+        val fx = if (cinematic) CinematicAnalysis.profile(context, video, plan) else emptyMap()
+        renderWithEngine(context, plan, selection, staged, fx, onUnfittable, progress).also {
             if (selection is DubSelection.Gemini) selection.session.checkSource(source)
         }
     }

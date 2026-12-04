@@ -85,6 +85,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
         confirmButton = { TextButton(onClick = { confirmSmart = false; setSmartServers(true) }) { Text(if (ar) "فعّل" else "Enable") } },
         dismissButton = { TextButton(onClick = { confirmSmart = false }) { Text(if (ar) "إلغاء" else "Cancel") } })
     val backgroundPlayback by app.settings.backgroundPlayback.collectAsStateWithLifecycle(true)
+    val cinematic by app.settings.cinematicEffects.collectAsStateWithLifecycle(true)
     val autoPip by app.settings.autoPip.collectAsStateWithLifecycle(true)
     val adOn by app.settings.adBlockEnabled.collectAsStateWithLifecycle(true)
     val adMode by app.settings.adBlockMode.collectAsStateWithLifecycle("balanced")
@@ -230,6 +231,10 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                     ToggleRow(if (ar) "التشغيل في الخلفية" else "Background playback", backgroundPlayback) { scope.launch { app.settings.setBackgroundPlayback(it) } }
                     Text(if (ar) "الصوت يكمل لما تخرج من التطبيق أو تقفل الشاشة، مع إشعار فيه أزرار التحكم (وعلى شاشة القفل)."
                         else "Sound keeps playing when you leave the app or lock the screen, with a notification and lock-screen controls.",
+                        fontSize = 11.sp, color = V2.TextDim)
+                    ToggleRow(if (ar) "مؤثرات الدبلجة السينمائية" else "Cinematic dubbing effects", cinematic) { scope.launch { app.settings.setCinematicEffects(it) } }
+                    Text(if (ar) "صدى الغرفة وبُعد الميكروفون وضبط بداية الجملة على حركة الفم وشدة الصوت (همس/صريخ). لو قفلتها الدبلجة تطلع زي ما هي من غير المؤثرات دي، وموسيقى الفيديو الأصلية والمؤثرات والنبرات ما بتتغيرش في الحالتين. بتتطبق في الدبلجات الجديدة."
+                        else "Room echo, microphone distance, lip-sync start nudge and loudness (whisper/shout). Off renders the dub without these; the original music, sound effects and line tones are never changed either way. Applies to new dubs.",
                         fontSize = 11.sp, color = V2.TextDim)
                     ToggleRow(if (ar) "صورة داخل صورة تلقائيًا" else "Automatic picture-in-picture", autoPip) { scope.launch { app.settings.setAutoPip(it) } }
                     Text(if (ar) "لما تخرج من التطبيق والفيديو شغّال، الفيديو يصغر في نافذة عايمة ويكمل."

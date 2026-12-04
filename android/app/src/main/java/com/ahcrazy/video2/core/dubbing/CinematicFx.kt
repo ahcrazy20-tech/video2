@@ -1,0 +1,174 @@
+package com.ahcrazy.video2.core.dubbing
+
+import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sqrt
+import kotlin.math.tanh
+
+/**
+ * Cinematic touches for a dubbed line, derived from the ORIGINAL sound: the room's echo, how far the microphone was,
+ * how loud or soft the actor spoke, and when the mouth really started moving. It never touches the original's
+ * music/effects (those play from the original track) and never alters the words, pitch or pace of the line itself.
+ */
+internal data class LineFx(
+    /** 0..1 share of room echo mixed under the voice. */
+    val wet: Float = 0f, val decaySec: Float = 0.3f,
+    /** Low-pass cutoff in Hz for a distant microphone, 0 = untouched. */
+    val lowpassHz: Int = 0,
+    /** Level change in dB (whisper quieter, shout louder). */
+    val gainDb: Float = 0f,
+    /** Soft saturation for shouting, 0..1. */
+    val drive: Float = 0f,
+    /** Start the speech this many dub frames after the cue start so it lines up with the mouth. */
+    val shiftFrames: Int = 0) {
+    val isNeutral: Boolean get() = wet <= 0.01f && lowpassHz == 0 && abs(gainDb) < 0.3f && drive <= 0f && shiftFrames == 0
+}
+
+/** Per-10ms features of the original audio (RMS and RMS of the sample-to-sample difference, a brightness measure). */
+internal class OriginalFeatures(val rms: FloatArray, val bright: FloatArray) {
+    companion object { const val FRAME_MS = 10 }
+}
+
+internal object CinematicFx {
+    private const val DB_FLOOR = -90f
+    private fun db(x: Float) = if (x <= 1e-6f) DB_FLOOR else 20f * log10(x)
+    private fun median(v: List<Float>): Float = if (v.isEmpty()) 0f else v.sorted().let { it[it.size / 2] }
+
+    private fun frameOf(frames: Long) = (frames * 1000L / DUB_SAMPLE_RATE / OriginalFeatures.FRAME_MS).toInt()
+    private fun mean(from: Int, to: Int, a: FloatArray): Float {
+        val lo = from.coerceAtLeast(0); val hi = to.coerceAtMost(a.size)
+        if (hi <= lo) return 0f
+        var s = 0.0
+        for (i in lo until hi) s += a[i].toDouble() * a[i]
+        return sqrt(s / (hi - lo)).toFloat()
+    }
+
+    /** Works out the effect for every line from the original's features. Returns an empty map when it cannot tell. */
+    fun analyse(features: OriginalFeatures, plan: DubPlan): Map<Int, LineFx> {
+        val lines = plan.lines
+        if (lines.isEmpty() || features.rms.size < 50) return emptyMap()
+        val rms = features.rms
+        // Room echo: how much of the voice is still ringing 150-400 ms after a line stops, when nobody speaks next.
+        val decays = HashMap<Int, Float>()
+        lines.forEachIndexed { i, l ->
+            val e = frameOf(l.end)
+            val next = lines.getOrNull(i + 1)?.let { frameOf(it.start) } ?: Int.MAX_VALUE
+            if (next - e < 50) return@forEachIndexed
+            val last = mean(e - 20, e, rms)
+            val early = mean(e + 2, e + 17, rms)
+            val late = mean(e + 17, e + 40, rms)
+            if (last < 0.004f || early <= 1e-6f) return@forEachIndexed
+            decays[i] = (late / early).coerceIn(0f, 1.2f)
+        }
+        val noiseFloor = median(rms.filter { it > 0f }.sorted().let { s -> if (s.isEmpty()) listOf(0f) else s.take(max(1, s.size / 10)) })
+        val lineLevel = lines.map { l -> mean(frameOf(l.start), frameOf(l.end), rms) }
+        val speakingLevels = lineLevel.filter { it > noiseFloor * 2f && it > 0.003f }
+        val refDb = db(median(speakingLevels))
+        val brightRatio = lines.mapIndexed { i, l ->
+            val lvl = lineLevel[i]
+            if (lvl <= 0.003f) null else mean(frameOf(l.start), frameOf(l.end), features.bright) / lvl
+        }
+        val refBright = median(brightRatio.filterNotNull())
+        val out = LinkedHashMap<Int, LineFx>()
+        lines.forEachIndexed { i, l ->
+            // Neighbouring lines share a room, so average a few for steadiness.
+            val near = (i - 5..i + 5).mapNotNull { decays[it] }
+            val d = if (near.size >= 2) median(near) else decays.values.toList().let { if (it.size >= 3) median(it) else null }
+            var wet = 0f; var decay = 0.3f
+            if (d != null) {
+                val room = ((d - 0.30f) / 0.55f).coerceIn(0f, 1f)
+                wet = room * 0.28f
+                decay = 0.25f + room * 0.9f
+            }
+            // Mic distance: a duller line than usual was far from the microphone.
+            var lowpass = 0; var distGain = 0f
+            val b = brightRatio[i]
+            if (b != null && refBright > 0f) {
+                val far = ((1f - b / refBright - 0.12f) / 0.45f).coerceIn(0f, 1f)
+                if (far > 0.05f) { lowpass = (7000 - far * 3800f).toInt(); distGain = -2.5f * far; wet = min(0.35f, wet + far * 0.08f) }
+            }
+            // Intensity: follow how much louder or softer than usual the actor spoke.
+            var gain = 0f; var drive = 0f
+            val lvl = lineLevel[i]
+            if (lvl > 0.003f && speakingLevels.size >= 4) {
+                val rel = db(lvl) - refDb
+                if (abs(rel) > 2.5f) gain = (0.6f * rel).coerceIn(-7f, 5f)
+                if (rel > 6f) drive = ((rel - 6f) / 8f).coerceIn(0f, 0.6f)
+            }
+            // Lip-sync: where the voice really starts in the original, near the cue start.
+            var shift = 0
+            val s = frameOf(l.start)
+            val windowFloor = max(noiseFloor * 1.5f, 0.004f)
+            val thr = max(windowFloor * 2f, mean(s, frameOf(l.end), rms) * 0.35f)
+            val limit = min(s + 45, frameOf(l.end))
+            for (f in s.coerceAtLeast(0)..limit) {
+                if (f + 2 < rms.size && rms[f] > thr && rms[f + 1] > thr && rms[f + 2] > thr) {
+                    shift = ((f - s) * OriginalFeatures.FRAME_MS * DUB_SAMPLE_RATE / 1000)
+                    break
+                }
+            }
+            if (shift < DUB_SAMPLE_RATE / 20) shift = 0 // under 50 ms is not worth moving
+            val fx = LineFx(wet, decay, lowpass, gain + distGain, drive, shift)
+            if (!fx.isNeutral) out[l.number] = fx
+        }
+        return out
+    }
+
+    fun apply(speech: ShortArray, fx: LineFx, maxTail: Int): ShortArray {
+        if (fx.wet <= 0.01f && fx.lowpassHz == 0 && abs(fx.gainDb) < 0.3f && fx.drive <= 0f) return speech
+        val tail = if (fx.wet > 0.01f) min(maxTail.coerceAtLeast(0), (fx.decaySec * DUB_SAMPLE_RATE * 0.8f).toInt()) else 0
+        val n = speech.size + tail
+        val x = FloatArray(n) { if (it < speech.size) speech[it] / 32768f else 0f }
+        if (fx.lowpassHz > 0) {
+            val a = (1f - kotlin.math.exp(-2.0 * Math.PI * fx.lowpassHz / DUB_SAMPLE_RATE)).toFloat()
+            var y1 = 0f; var y2 = 0f
+            for (i in x.indices) { y1 += a * (x[i] - y1); y2 += a * (y1 - y2); x[i] = y2 }
+        }
+        if (fx.wet > 0.01f) {
+            val wetSig = reverb(x, fx.decaySec)
+            val dry = 1f - fx.wet * 0.5f
+            for (i in x.indices) x[i] = x[i] * dry + wetSig[i] * fx.wet
+        }
+        val g = 10f.pow(fx.gainDb / 20f)
+        for (i in x.indices) {
+            var v = x[i] * g
+            if (fx.drive > 0f) v = (1f - fx.drive) * v + fx.drive * tanh(v * 1.8f) / 1.1f
+            x[i] = v
+        }
+        return ShortArray(n) { (x[it] * 32767f).coerceIn(-32768f, 32767f).toInt().toShort() }
+    }
+
+    /** Small Schroeder room: four combs and two all-passes, scaled so the tail dies in about [decaySec] seconds. */
+    private fun reverb(input: FloatArray, decaySec: Float): FloatArray {
+        val delaysMs = floatArrayOf(29.7f, 37.1f, 41.1f, 43.7f)
+        val out = FloatArray(input.size)
+        for (ms in delaysMs) {
+            val d = (ms * DUB_SAMPLE_RATE / 1000f).toInt()
+            val fb = 10f.pow(-3f * ms / 1000f / decaySec.coerceAtLeast(0.1f)).coerceIn(0f, 0.93f)
+            val buf = FloatArray(d)
+            var p = 0
+            for (i in input.indices) {
+                val y = buf[p]
+                buf[p] = input[i] + y * fb
+                p = (p + 1) % d
+                out[i] += y * 0.25f
+            }
+        }
+        for ((ms, g) in listOf(5.0f to 0.7f, 1.7f to 0.7f)) {
+            val d = (ms * DUB_SAMPLE_RATE / 1000f).toInt().coerceAtLeast(1)
+            val buf = FloatArray(d)
+            var p = 0
+            for (i in out.indices) {
+                val bufOut = buf[p]
+                val v = out[i] + bufOut * g
+                buf[p] = v
+                out[i] = bufOut - g * v
+                p = (p + 1) % d
+            }
+        }
+        return out
+    }
+}
