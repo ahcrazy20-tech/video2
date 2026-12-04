@@ -519,6 +519,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 }, cinematic = cinematicOn)
                 withContext(Dispatchers.IO) { log?.recordState(DubRunState.DONE, skipped = report.skipped + report.unspoken) }
                 com.ahcrazy.video2.data.dubbing.DubReminder.cancel(ctx, video.id)
+                com.ahcrazy.video2.data.JobNotifier.dubFinished(ctx, video, report.skipped.size + report.unspoken.size)
                 notice = DubNotice(report.savedMessage(ar))
                 if (gemini && extraPick != null && extraLangs.isNotEmpty()) {
                     val main = loadedCaptions.language ?: "main"

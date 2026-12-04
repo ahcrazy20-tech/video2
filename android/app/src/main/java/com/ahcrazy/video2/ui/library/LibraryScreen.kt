@@ -79,13 +79,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 fun LibraryScreen(
     ar: Boolean, onPlay: (SavedVideo) -> Unit, onTranslate: (SavedVideo) -> Unit,
     onReview: (SavedVideo) -> Unit, onDub: (SavedVideo) -> Unit, onConvert: () -> Unit,
-    onPlayAt: (SavedVideo, Double) -> Unit = { video, _ -> onPlay(video) }, onDubControl: () -> Unit = {}
+    onPlayAt: (SavedVideo, Double) -> Unit = { video, _ -> onPlay(video) }, onDubControl: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val app = (ctx as android.app.Activity).app()
     val library = app.library
     val videos by library.videos.collectAsStateWithLifecycle()
     val folders by library.folders.collectAsStateWithLifecycle()
+    val liveDownloads by app.downloads.jobs.collectAsStateWithLifecycle()
+    val liveTranslations by app.translations.jobs.collectAsStateWithLifecycle()
     val digests by app.videoNotes.notes.collectAsStateWithLifecycle()
     val digestBusy by app.videoNotes.busy.collectAsStateWithLifecycle()
     val digestError by app.videoNotes.error.collectAsStateWithLifecycle()
@@ -249,6 +252,9 @@ fun LibraryScreen(
                         LibraryChip(folder.name, folderFilter == folder.id) { folderFilter = folder.id; audioOnly = false }
                     }
                 }
+            }
+            if (term.isEmpty() && folderFilter == null && !audioOnly) item("home-live") {
+                HomeLive(ar, videos, onPlay, onTranslate, onOpenDownloads, liveDownloads, liveTranslations)
             }
             if (featured != null) item("resume") {
                 Text(L10n.t(lang, "lib.continue"), style = MaterialTheme.typography.titleLarge,

@@ -142,6 +142,7 @@ fun Video2Root() {
                             },
                             onDub = { dubPreferGemini = false; dubTarget = it },
                             onDubControl = { showDubControl = true },
+                            onOpenDownloads = { tab = AppTab.DOWNLOADS },
                             onConvert = { showConvert = true })
                         AppTab.TRANSLATE -> TranslateScreen(ar, translatePreselect, { translatePreselect = null }, onReviewJob = { reviewJob = it })
                         AppTab.DOWNLOADS -> DownloadsScreen(ar, onOpenSource = { job -> browserRecovery = job; tab = AppTab.BROWSER },
