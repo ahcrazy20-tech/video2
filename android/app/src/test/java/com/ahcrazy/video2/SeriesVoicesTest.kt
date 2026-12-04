@@ -14,8 +14,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class SeriesVoicesTest {
     @Test fun episodesOfOneShowShareAKey() {
         assertEquals(SeriesKey.of("Money Heist S01E03 1080p"), SeriesKey.of("Money Heist - Episode 12 [WEB-DL]"))
