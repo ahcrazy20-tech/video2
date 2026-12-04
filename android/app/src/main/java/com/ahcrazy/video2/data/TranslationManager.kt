@@ -816,6 +816,29 @@ class TranslationManager internal constructor(
         catch (e: Exception) { "" }
     }
 
+    /**
+     * On-screen text translation: reads signs, messages and titles in stills of the video with Gemini and returns them,
+     * translated, as subtitle cues. Throws a readable error when there is no Gemini key or no plain video file.
+     */
+    internal suspend fun onScreenTextCues(video: SavedVideo, target: SubLang, onStep: (Int, Int) -> Unit = { _, _ -> }): List<SubCue> =
+        withContext(Dispatchers.IO) {
+            val file = File(video.localPath)
+            if (!file.isFile) throw IllegalStateException("الميزة دي بتشتغل على ملف فيديو عادي (مش مجلد HLS)")
+            val router = translator.geminiRouter(geminiHealth, check = { ensureActive() }, stage = UsageStage.REVIEW)
+            if (!router.hasKeys) throw IllegalStateException("محتاج مفتاح Gemini من الإعدادات")
+            val duration = VideoFrames.durationSec(file).takeIf { it > 0 } ?: video.durationSec ?: 0.0
+            val times = OnScreenText.frameTimes(duration)
+            val frames = VideoFrames.sampleAt(file, times)
+            if (frames.isEmpty()) throw IllegalStateException("مقدرتش أخد لقطات من الفيديو")
+            val batches = frames.chunked(OnScreenText.BATCH)
+            val seen = batches.flatMapIndexed { i, batch ->
+                ensureActive()
+                onStep(i + 1, batches.size)
+                OnScreenText.parse(GeminiVision.ask(router, OnScreenText.prompt(batch, target.englishName), batch, OnScreenText.schema()), batch)
+            }
+            OnScreenText.cues(seen, duration)
+        }
+
     /** Gemini goes through the key-rotating router (when it has keys); every other provider uses the plain chat client. */
     private fun chatVia(id: String, key: String, system: String, user: String,
                         router: GeminiTranslateRouter? = null): String {

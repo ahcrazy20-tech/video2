@@ -96,6 +96,23 @@ internal fun SubtitleTracksSheet(videoId: String, ar: Boolean, onClose: () -> Un
                     else "Tracks saved from the page. Dubbing uses the Translation track if set, otherwise the Original, with no transcribing or translating.",
                     color = V2.TextDim, style = MaterialTheme.typography.bodySmall)
                 note?.let { Text(it, color = V2.Mint, style = MaterialTheme.typography.bodySmall) }
+                OutlinedButton(enabled = !busy, modifier = Modifier.padding(top = 8.dp), onClick = {
+                    busy = true
+                    note = if (ar) "بقرا النص اللي على الشاشة…" else "Reading text on screen…"
+                    scope.launch {
+                        try {
+                            val target = if (ar) com.ahcrazy.video2.core.model.SubLang.AR else com.ahcrazy.video2.core.model.SubLang.EN
+                            val cues = app.translations.onScreenTextCues(video, target) { part, total ->
+                                note = if (ar) "بقرا النص اللي على الشاشة… جزء $part من $total" else "Reading text on screen… part $part of $total"
+                            }
+                            val key = withContext(Dispatchers.IO) { SubtitleTrackStore.add(app.library, video, "onscreen-${target.code}", cues) }
+                            note = if (key != null) (if (ar) "اتضافت ترجمة النص المكتوب على الشاشة كمسار جديد" else "On-screen text track added")
+                                else if (ar) "ملقيتش نص مقروء على الشاشة" else "No readable text found on screen"
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { note = (if (ar) "فشلت القراءة: " else "Failed: ") + (e.message ?: e.javaClass.simpleName) }
+                        finally { busy = false }
+                    }
+                }) { Text(if (ar) "ترجم النص المكتوب على الشاشة (Gemini)" else "Translate text on screen (Gemini)", fontSize = 12.sp) }
             }
             if (video.subtitleTracks.isEmpty()) item {
                 Text(if (ar) "مفيش ترجمات محفوظة مع الفيديو ده. لما تحمّل فيديو من صفحة فيها ترجمات، علّم اللغات اللي عايزها في نافذة التحميل."
