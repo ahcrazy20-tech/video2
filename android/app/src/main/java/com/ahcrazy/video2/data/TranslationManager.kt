@@ -306,9 +306,18 @@ class TranslationManager internal constructor(
                 val stats = OfflineStats().apply { resumed = job.phase != TranslationPhase.QUEUED && job.progress > 0 }
                 val dir = File(root, job.id).apply { mkdirs() }
                 val video = library.byId(job.videoId) ?: throw OfflineFailure(OfflineIssue.VIDEO)
-                val input = File(video.localPath)
-                if (video.kind == MediaKind.HLS || video.kind == MediaKind.DASH || input.extension.lowercase() in setOf("m3u8", "mpd")) {
-                    throw OfflineFailure(OfflineIssue.AUDIO)
+                val saved = File(video.localPath)
+                if (video.kind == MediaKind.DASH || saved.extension.lowercase() == "mpd") throw OfflineFailure(OfflineIssue.AUDIO)
+                // A downloaded HLS folder is joined into one audio file first (kept in the job folder so a resume sees the same file).
+                val input = if (!HlsAudioJoin.isPlaylist(saved)) saved else {
+                    patch(job.id) { it.copy(phase = TranslationPhase.EXTRACTING, message = "بجهّز صوت قائمة HLS…") }
+                    try { HlsAudioJoin.resolve(saved, dir) { signal.throwIfCanceled() } }
+                    catch (e: OfflineFailure) { throw e }
+                    catch (e: android.os.OperationCanceledException) { throw e }
+                    catch (e: Exception) {
+                        DiagLog.log("offline", "hls join failed", e)
+                        throw OfflineFailure(OfflineIssue.AUDIO)
+                    }.also { patch(job.id) { j -> j.copy(message = null) } }
                 }
                 val source = SubLang.of(job.sourceLang)
                 val original = File(dir, "cues-original.json")
@@ -379,7 +388,7 @@ class TranslationManager internal constructor(
                 if (!emotionMark.exists() && settings.hasKey(EmotionTagger.KEY_ID)) {
                     patch(job.id, progressOnly = true) { it.copy(message = "بحلّل نبرة المشاعر من الصوت") }
                     val tagged = runCatching {
-                        EmotionTagger.annotate(File(video.localPath), cues, settings.getKeys(EmotionTagger.KEY_ID), appContext.cacheDir) { done, total ->
+                        EmotionTagger.annotate(HlsAudioJoin.resolve(File(video.localPath), dir) { }, cues, settings.getKeys(EmotionTagger.KEY_ID), appContext.cacheDir) { done, total ->
                             patch(job.id, progressOnly = true) { it.copy(message = "بحلّل نبرة المشاعر ($done/$total)") }
                         }
                     }.onFailure { if (it is CancellationException) throw it }.getOrNull()
@@ -451,6 +460,7 @@ class TranslationManager internal constructor(
                     ensureActive()
                     patch(job.id) { it.copy(phase = TranslationPhase.SAVING, progress = 0.97) }
                     exportSubtitles(job, video.localPath, cues, target)
+                    dir.listFiles { f -> f.name.startsWith("hls-audio.") }?.forEach { it.delete() }
                     patch(job.id) { it.copy(phase = TranslationPhase.DONE, progress = 1.0, cueCount = cues.size, message = usage.summary()) }
                     choices.edit().remove("autoresume-${job.id}").apply()
                 }
@@ -540,8 +550,15 @@ class TranslationManager internal constructor(
      * (about 15 minutes per request, rotating over every key and model); a part Gemini cannot do falls back to
      * the other speech engines.
      */
-    private suspend fun CoroutineScope.transcribeCloud(job: TranslationJob, video: File, dir: File): List<SubCue> {
+    private suspend fun CoroutineScope.transcribeCloud(job: TranslationJob, saved: File, dir: File): List<SubCue> {
         patch(job.id) { it.copy(phase = TranslationPhase.EXTRACTING, progress = 0.05) }
+        // A downloaded HLS folder is first joined into one audio file; the platform readers cannot open playlists.
+        val video = if (!HlsAudioJoin.isPlaylist(saved)) saved else {
+            patch(job.id, progressOnly = true) { it.copy(message = "بجهّز صوت قائمة HLS…") }
+            try { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { HlsAudioJoin.resolve(saved, dir) { ensureActive() } } }
+            catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
+            catch (e: Exception) { throw IllegalStateException(e.message ?: "ما قدرناش نجهّز صوت قائمة HLS. نزّل الفيديو تاني.") }
+        }
         // Some containers (Matroska, WebM, TS...) are not opened by the platform extractor: convert the audio with Media3 and go on.
         var audioFile = video
         val parts = try {
@@ -607,7 +624,10 @@ class TranslationManager internal constructor(
                     speaker = if (c.speaker.isBlank()) "" else "p$partIndex:${c.speaker}")
             }
         }
-        val all: List<SubCue> = if (first.isEmpty()) first else fillGaps(job, audioSource, dir, first, parts, router, source)
+        // The second pass is a bonus: never let it hold the job (a stuck request would freeze the bar at 40%).
+        patch(job.id, progressOnly = true) { it.copy(message = "بدوّر على الفجوات في التفريغ…") }
+        val all: List<SubCue> = if (first.isEmpty()) first else
+            kotlinx.coroutines.withTimeoutOrNull(20 * 60_000L) { fillGaps(job, audioSource, dir, first, parts, router, source) } ?: first
         if (all.isEmpty()) throw IllegalStateException("التفريغ رجع فاضي — راجع المفتاح أو جرّب فيديو تاني")
         patch(job.id) { it.copy(message = null) }
         // Long utterances become several short cues so each subtitle fits the screen and is translated on its own.

@@ -327,7 +327,7 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
                 SectionTitle(if (ar) "اللغات" else "Languages")
                 PickerRow(if (ar) "لغة المصدر" else "Source", source, SubLang.entries, { if (ar) it.nameAr else it.englishName }) { source = it }
                 PickerRow(if (ar) "لغة الهدف" else "Target", target, SubLang.entries.filter { it != SubLang.AUTO }, { if (ar) it.nameAr else it.englishName }) { target = it }
-                val manifest = video.kind in setOf(MediaKind.HLS, MediaKind.DASH)
+                val manifest = video.kind == MediaKind.DASH || video.localPath.endsWith(".mpd", ignoreCase = true)
                 val pairSupported = supportsLocalPair(source.code, target.code, speech, localTranslator)
                 if (offline) {
                     SectionTitle(if (ar) "اختصارات السرعة" else "Speed presets")
@@ -451,7 +451,7 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
                     if (vulkan && !overlap) Text(if (ar) "التداخل متاح مع Small أو Medium Q5 أو Turbo + مترجم 1.8B وعلى جهاز برام كافية." else
                         "Overlap requires Small, Medium Q5 or Turbo, the 1.8B translator, and sufficient device RAM.", color = V2.TextDim, fontSize = 11.sp)
                     if (!pairSupported) Text(OfflineIssue.FAST_PAIR.text(ar), color = V2.Gold, fontSize = 12.sp)
-                    if (manifest) Text(if (ar) "اختار ملف فيديو أو صوت محفوظ واحد، مش قائمة HLS أو DASH." else "Choose a single saved video or audio file, not an HLS or DASH playlist.",
+                    if (manifest) Text(if (ar) "قوائم DASH للتشغيل بس. اختار فيديو أو صوت محفوظ." else "DASH playlists are playback only. Choose a saved video or audio file.",
                         color = V2.Gold, fontSize = 12.sp)
                 } else {
                     SectionTitle(if (ar) "المزودون" else "Providers")
