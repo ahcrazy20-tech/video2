@@ -48,6 +48,7 @@ class Video2Application : Application() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching { com.ahcrazy.video2.data.DiagLog.log("crash", "uncaught on ${thread.name}", error) }
+            runCatching { com.ahcrazy.video2.data.CrashReports.record(this, thread.name, error) }
             previous?.uncaughtException(thread, error)
         }
         settings = AppSettings(this)
@@ -67,6 +68,7 @@ class Video2Application : Application() {
         translations = TranslationManager(this, library, settings, offlineModels, offlineWork)
         magic = MagicSearchRepository()
         videoNotes.start()
+        Thread { runCatching { com.ahcrazy.video2.data.CrashReports.uploadPending(this, settings) } }.start()
         // Rich "finished" notifications for translations (when the app is in the background).
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch {
             var seen = emptyMap<String, com.ahcrazy.video2.core.model.TranslationJob>()

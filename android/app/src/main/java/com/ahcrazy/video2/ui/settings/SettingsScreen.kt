@@ -4,6 +4,7 @@ import com.ahcrazy.video2.BuildConfig
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -402,6 +403,37 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                         }) { Text(if (ar) "امسح السجل" else "Clear log", fontSize = 12.sp) }
                     }
                     diagMsg?.let { Text(it, fontSize = 12.sp, color = V2.Mint, modifier = Modifier.padding(top = 6.dp)) }
+                }
+            }
+
+            SectionTitle("📮 " + if (ar) "تقارير الأعطال التلقائية" else "Automatic crash reports")
+            GlassCard(Modifier.fillMaxWidth()) {
+                val crashOn by app.settings.crashReports.collectAsStateWithLifecycle(false)
+                var accountText by remember { mutableStateOf("") }
+                var crashMsg by remember { mutableStateOf<String?>(null) }
+                var hasAccount by remember { mutableStateOf(app.settings.crashAccount() != null) }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(if (ar) "اختياري ومقفول افتراضيًا. بعد أي توقف مفاجئ، التطبيق يبعت سطر واحد (نوع الخطأ وأول سطور المكان + إصدار التطبيق وموديل الموبايل، من غير مفاتيح ولا أي حاجة عن الفيديوهات) على مشروع Google بتاعك أنت. محتاج ملف حساب خدمة (Service account JSON) من مشروعك مع تفعيل Firestore."
+                        else "Optional and off by default. After a crash the app sends one short record (error type, first stack frames, app version, phone model; no keys, nothing about your videos) to your own Google project. Needs a service-account JSON from your project with Firestore enabled.",
+                        fontSize = 11.sp, color = V2.TextDim)
+                    ToggleRow(if (ar) "إرسال تقارير الأعطال" else "Send crash reports", crashOn) { scope.launch { app.settings.setCrashReports(it) } }
+                    OutlinedTextField(accountText, { accountText = it }, Modifier.fillMaxWidth(), minLines = 2, maxLines = 4,
+                        label = { Text(if (hasAccount) (if (ar) "حساب الخدمة محفوظ ✓ (الصق جديد للتغيير)" else "Service account saved ✓ (paste new to replace)")
+                            else (if (ar) "الصق محتوى ملف Service account JSON" else "Paste the service-account JSON")) })
+                    Row {
+                        OutlinedButton(onClick = {
+                            val ok = com.ahcrazy.video2.core.util.ServiceAccountJwt.parse(accountText) != null
+                            if (ok) { app.settings.setCrashAccount(accountText); accountText = ""; hasAccount = true
+                                crashMsg = if (ar) "اتحفظ في التخزين المشفّر" else "Saved in encrypted storage" }
+                            else crashMsg = if (ar) "ده مش ملف Service account صالح" else "That is not a valid service-account file"
+                        }, enabled = accountText.isNotBlank()) { Text(if (ar) "احفظ" else "Save", fontSize = 12.sp) }
+                        if (hasAccount) {
+                            Spacer(Modifier.padding(horizontal = 4.dp))
+                            OutlinedButton(onClick = { app.settings.setCrashAccount(null); hasAccount = false
+                                crashMsg = if (ar) "اتمسح" else "Removed" }) { Text(if (ar) "امسح الحساب" else "Remove", fontSize = 12.sp) }
+                        }
+                    }
+                    crashMsg?.let { Text(it, fontSize = 12.sp, color = V2.Mint) }
                 }
             }
 
