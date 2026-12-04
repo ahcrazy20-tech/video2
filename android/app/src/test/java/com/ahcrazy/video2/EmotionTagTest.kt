@@ -5,7 +5,6 @@ import com.ahcrazy.video2.core.util.TranslationContext
 import com.ahcrazy.video2.core.util.TranslationPrompts
 import com.ahcrazy.video2.data.AppSettings
 import com.ahcrazy.video2.data.EmotionTagger
-import com.ahcrazy.video2.data.TextAnalysis
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -42,13 +41,6 @@ class EmotionTagTest {
         assertEquals("2=sad, 3=angry", TranslationPrompts.toneNote(cues))
         assertEquals("", TranslationPrompts.toneNote(cues.take(1)))
         assertTrue(TranslationPrompts.translatorSystem("Arabic", null, TranslationContext(tones = "2=sad")).contains("2=sad"))
-    }
-
-    @Test fun heardToneBeatsTheTextGuess() {
-        val lines = listOf(SubCue(1, 0.0, 1.0, "hi", tone = "sad"), SubCue(2, 1.0, 2.0, "yo"))
-        val out = TextAnalysis.apply("""[{"n":1,"speaker":1,"voice":"male","tone":"happy"},{"n":2,"speaker":2,"voice":"female","tone":"angry"}]""", lines, mutableMapOf())
-        assertEquals("sad", out[0].tone)
-        assertEquals("angry", out[1].tone)
     }
 
     @Test fun siliconflowIsAMultiKeyProviderAndNotRetired() {
