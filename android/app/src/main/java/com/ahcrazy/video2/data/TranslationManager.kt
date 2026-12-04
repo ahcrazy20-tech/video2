@@ -124,7 +124,7 @@ class TranslationManager internal constructor(
         }
     }
 
-    @Synchronized fun start(videoId: String, source: SubLang, target: SubLang,
+    @Synchronized internal fun start(videoId: String, source: SubLang, target: SubLang,
               sttP: STTProvider, refiner: RefinerProvider, translatorP: TranslatorProvider,
               style: ArabicStyle = ArabicStyle.MSA, localSpeech: OfflineModel? = null, localFast: Boolean = false,
               localPreset: OfflinePreset = OfflinePreset.CPU): TranslationJob {
