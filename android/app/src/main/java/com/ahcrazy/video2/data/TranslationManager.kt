@@ -434,7 +434,7 @@ class TranslationManager internal constructor(
                 val batches = cues.indices.chunked(TranslationPrompts.BATCH_LINES).filter { range -> range.any { !done.containsKey(cues[it].index) } }
                 if (batches.isNotEmpty()) {
                     val base = TranslationContext(title = job.videoTitle,
-                        notes = translationNotes(job, cues, target, File(dir, "notes-${target.code}.txt"), sceneBrief(job, File(video.localPath), dir)),
+                        notes = translationNotes(job, cues, target, File(dir, "notes-${target.code}.txt"), sceneBrief(job, video, dir)),
                         style = if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else "",
                         glossary = Glossary.forPrompt(glossaryText, target.code))
                     ensureActive()
@@ -798,12 +798,13 @@ class TranslationManager internal constructor(
     /**
      * Scene-aware translation: a few stills sampled across the video go to Gemini once, and its short brief (who is talking to
      * whom, setting, things on screen) becomes translator context. Kept in the job folder; any failure only means no brief.
-     * Needs a Gemini key and a plain video file (a saved HLS folder is skipped).
+     * Needs a Gemini key. A saved HLS folder has its picture segments joined first.
      */
-    private fun sceneBrief(job: TranslationJob, file: File, dir: File): String {
+    private fun sceneBrief(job: TranslationJob, video: SavedVideo, dir: File): String {
         val saved = File(dir, "scene-brief.txt")
         if (saved.isFile) return runCatching { saved.readText() }.getOrDefault("")
         return try {
+            val file = framesSource(video, dir)
             val router = translator.geminiRouter(geminiHealth, stage = UsageStage.REVIEW)
             if (!router.hasKeys || !file.isFile) return ""
             val duration = VideoFrames.durationSec(file)
@@ -816,14 +817,23 @@ class TranslationManager internal constructor(
         catch (e: Exception) { "" }
     }
 
+    /** A file the platform can take pictures from: the video itself, or for a saved HLS folder its picture segments joined into one file. */
+    private fun framesSource(video: SavedVideo, dir: File, check: () -> Unit = {}): File {
+        val saved = File(video.localPath)
+        if (!HlsAudioJoin.isPlaylist(saved)) return saved
+        return HlsAudioJoin.resolve(saved, File(dir, "hls-frames").apply { mkdirs() }, true, check)
+    }
+
     /**
      * On-screen text translation: reads signs, messages and titles in stills of the video with Gemini and returns them,
      * translated, as subtitle cues. Throws a readable error when there is no Gemini key or no plain video file.
      */
     internal suspend fun onScreenTextCues(video: SavedVideo, target: SubLang, onStep: (Int, Int) -> Unit = { _, _ -> }): List<SubCue> =
         withContext(Dispatchers.IO) {
-            val file = File(video.localPath)
-            if (!file.isFile) throw IllegalStateException("الميزة دي بتشتغل على ملف فيديو عادي (مش مجلد HLS)")
+            val file = try { framesSource(video, File(root, "frames-" + video.id)) { ensureActive() } }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { throw IllegalStateException(e.message ?: "مقدرتش أجهّز لقطات من الفيديو ده") }
+            if (!file.isFile) throw IllegalStateException("ملف الفيديو مش موجود. نزّله تاني.")
             val router = translator.geminiRouter(geminiHealth, check = { ensureActive() }, stage = UsageStage.REVIEW)
             if (!router.hasKeys) throw IllegalStateException("محتاج مفتاح Gemini من الإعدادات")
             val duration = VideoFrames.durationSec(file).takeIf { it > 0 } ?: video.durationSec ?: 0.0
