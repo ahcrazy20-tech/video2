@@ -769,12 +769,18 @@ class TranslationManager internal constructor(
      * still agree. Optional: a failure only means translating without it.
      */
     private fun translationNotes(job: TranslationJob, cues: List<SubCue>, target: SubLang, saved: File): String {
-        if (saved.exists()) return saved.readText()
-        val (id, key) = chatProvider(job.translatorProvider) ?: return ""
-        return runCatching {
-            TranslationPrompts.cleanNotes(chatVia(id, key, TranslationPrompts.briefSystem(target.englishName),
-                TranslationPrompts.briefSample(job.videoTitle, cues))).also { atomicText(saved, it) }
-        }.getOrDefault("")
+        val memory = com.ahcrazy.video2.core.util.SeriesMemory(File(root, "series"))
+        val own = if (saved.exists()) saved.readText() else {
+            val (id, key) = chatProvider(job.translatorProvider) ?: return ""
+            runCatching {
+                TranslationPrompts.cleanNotes(chatVia(id, key, TranslationPrompts.briefSystem(target.englishName),
+                    TranslationPrompts.briefSample(job.videoTitle, cues))).also { atomicText(saved, it) }
+            }.getOrDefault("")
+        }
+        // Each episode's notes join the series memory, and earlier episodes' names and terms go into this episode's context.
+        val combined = memory.withMemory(job.videoTitle, own)
+        if (own.isNotBlank()) memory.remember(job.videoTitle, own)
+        return combined
     }
 
     /** Gemini goes through the key-rotating router (when it has keys); every other provider uses the plain chat client. */
