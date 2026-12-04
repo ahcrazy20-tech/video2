@@ -88,6 +88,16 @@ class TranslationManager internal constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val root = File(ctx.filesDir, "Translations").apply { mkdirs() }
+    private val learnedEdits = com.ahcrazy.video2.core.util.LearnedEditsStore(File(root, "learned-edits.txt"))
+
+    /** Called when the user saved subtitle edits: a small word-choice fix on exactly one line is remembered for later videos. */
+    fun learnFromEdit(before: List<SubCue>, after: List<SubCue>) {
+        if (before.size != after.size) return
+        val changed = before.indices.filter { before[it].translated != after[it].translated }
+        if (changed.size != 1) return
+        val i = changed.single()
+        com.ahcrazy.video2.core.util.LearnedEdits.diff(before[i].translated, after[i].translated)?.let(learnedEdits::learn)
+    }
     private val jobsFile = File(root, "jobs.json")
     private val chat by lazy { ChatClient() }
     private val translator by lazy { TranslateClient(settings, chat) }
@@ -780,7 +790,9 @@ class TranslationManager internal constructor(
         // Each episode's notes join the series memory, and earlier episodes' names and terms go into this episode's context.
         val combined = memory.withMemory(job.videoTitle, own)
         if (own.isNotBlank()) memory.remember(job.videoTitle, own)
-        return combined
+        // Wording the user fixed by hand in earlier videos is offered as a preference.
+        val learned = learnedEdits.notes()
+        return if (learned.isBlank()) combined else if (combined.isBlank()) learned else "$combined\n\n$learned"
     }
 
     /** Gemini goes through the key-rotating router (when it has keys); every other provider uses the plain chat client. */
