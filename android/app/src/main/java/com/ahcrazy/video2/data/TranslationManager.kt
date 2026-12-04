@@ -775,17 +775,22 @@ class TranslationManager internal constructor(
      * Translates one saved subtitle track of a video into [target] with the usual contextual batches and returns the
      * translated lines (same timing). Nothing is saved here; the caller stores them as a new track.
      */
-    internal suspend fun translateTrack(video: SavedVideo, trackKey: String, target: SubLang): List<SubCue> =
+    internal suspend fun translateTrack(video: SavedVideo, trackKey: String, target: SubLang): List<SubCue> {
+        val file = video.subtitleTracks[trackKey]?.let(::File)?.takeIf { it.isFile } ?: throw IllegalStateException("المسار مش موجود")
+        val cues = withContext(Dispatchers.IO) { SrtCodec.parse(file) }
+        return translateCuesFor(video, cues, SubLang.of(trackKey.substringBefore('-')), target)
+    }
+
+    /** The same contextual batch translation for cues the caller already has (any saved track, or the original captions). */
+    internal suspend fun translateCuesFor(video: SavedVideo, lines: List<SubCue>, source: SubLang, target: SubLang): List<SubCue> =
         withContext(Dispatchers.IO) {
-            val file = video.subtitleTracks[trackKey]?.let(::File)?.takeIf { it.isFile } ?: throw IllegalStateException("المسار مش موجود")
-            val cues = SrtCodec.parse(file).filter { it.original.isNotBlank() }.mapIndexed { i, c -> c.copy(index = i) }
+            val cues = lines.filter { it.original.isNotBlank() }.mapIndexed { i, c -> c.copy(index = i) }
             if (cues.isEmpty()) throw IllegalStateException("المسار فاضي")
             if (chatProvider() == null) throw IllegalStateException("محتاج مفتاح مزود ترجمة من الإعدادات")
             val base = TranslationContext(title = video.title,
                 style = if (target == SubLang.AR) ArabicStyle.of(null).instruction else "",
                 glossary = Glossary.forPrompt(glossaryText, target.code))
             val router = translator.geminiRouter(geminiHealth)
-            val source = SubLang.of(trackKey.substringBefore('-'))
             val out = ArrayList<SubCue>(cues.size)
             coroutineScope {
                 for (from in cues.indices step TranslationPrompts.BATCH_LINES) {
