@@ -729,6 +729,7 @@ fun SubtitleReviewScreen(job: TranslationJob, ar: Boolean, onBack: () -> Unit) {
     }
     editing?.takeIf { it in cues.indices }?.let { position ->
         CueEditDialog(app.translations, job, cues, position, ar, onSave = {
+            app.translations.learnFromEdit(cues, it)
             cues = it
             app.translations.saveCues(job.id, it)
             editing = null
