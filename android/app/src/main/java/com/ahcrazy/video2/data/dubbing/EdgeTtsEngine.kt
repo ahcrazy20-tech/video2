@@ -8,6 +8,7 @@ import com.ahcrazy.video2.core.dubbing.DubFailure
 import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.dubbing.DubLine
 import com.ahcrazy.video2.core.dubbing.GeminiDirection
+import com.ahcrazy.video2.core.dubbing.GeminiTone
 import com.ahcrazy.video2.core.dubbing.GeminiRegister
 import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
 import com.ahcrazy.video2.core.dubbing.groqSpeechText
@@ -176,11 +177,34 @@ internal fun xmlEscape(text: String) = buildString {
     for (c in text) when (c) { '&' -> append("&amp;"); '<' -> append("&lt;"); '>' -> append("&gt;"); '"' -> append("&quot;"); '\'' -> append("&apos;"); else -> append(c) }
 }
 
-internal fun edgeSsml(voice: EdgeVoice, text: String, language: String): String {
-    val pitch = (if (voice.pitchHz >= 0) "+" else "") + "${voice.pitchHz}Hz"
+/** How a delivery tone changes a voice, as relative SSML prosody: pitch in Hz, speed and loudness in percent. */
+internal data class ToneProsody(val pitchHz: Int, val ratePct: Int, val volumePct: Int)
+
+internal fun GeminiTone.prosody(): ToneProsody? = when (this) {
+    GeminiTone.NATURAL -> null
+    GeminiTone.QUESTIONING -> ToneProsody(8, 0, 0)
+    GeminiTone.WARM -> ToneProsody(-4, -5, 0)
+    GeminiTone.HAPPY -> ToneProsody(10, 6, 5)
+    GeminiTone.EXCITED -> ToneProsody(14, 10, 10)
+    GeminiTone.SURPRISED -> ToneProsody(16, 4, 5)
+    GeminiTone.SAD -> ToneProsody(-12, -14, -12)
+    GeminiTone.ANGRY -> ToneProsody(6, 6, 15)
+    GeminiTone.AFRAID -> ToneProsody(8, 8, -8)
+    GeminiTone.WHISPERED -> ToneProsody(0, -8, -40)
+    GeminiTone.URGENT -> ToneProsody(4, 16, 8)
+    GeminiTone.SARCASTIC -> ToneProsody(-6, -6, 0)
+}
+
+internal fun signedPct(v: Int) = (if (v >= 0) "+" else "") + "$v%"
+
+internal fun edgeSsml(voice: EdgeVoice, text: String, language: String, tone: GeminiTone? = null): String {
+    val delta = tone?.prosody()
+    val pitch = (voice.pitchHz + (delta?.pitchHz ?: 0)).let { (if (it >= 0) "+" else "") + "${it}Hz" }
+    val rate = signedPct(delta?.ratePct ?: 0)
+    val volume = signedPct(delta?.volumePct ?: 0)
     return "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$language'>" +
         "<voice name='Microsoft Server Speech Text to Speech Voice (${voice.name.substringBeforeLast('-')}, ${voice.name.substringAfterLast('-')})'>" +
-        "<prosody pitch='$pitch' rate='+0%' volume='+0%'>${xmlEscape(text)}</prosody></voice></speak>"
+        "<prosody pitch='$pitch' rate='$rate' volume='$volume'>${xmlEscape(text)}</prosody></voice></speak>"
 }
 
 private fun edgeTimestamp(): String = SimpleDateFormat("EEE MMM dd yyyy HH:mm:ss 'GMT+0000 (Coordinated Universal Time)'", Locale.US)
@@ -201,13 +225,13 @@ internal class EdgeTtsEngine(private val cacheDir: File, private val http: OkHtt
     private var skewMs = 0L
 
     /** Writes one 24 kHz mono WAV for [text]. */
-    suspend fun synthesize(voice: EdgeVoice, text: String, language: String, line: Int, output: File) {
+    suspend fun synthesize(voice: EdgeVoice, text: String, language: String, line: Int, output: File, tone: GeminiTone? = null) {
         if (text.isBlank()) throw DubFailure(DubIssue.SYNTHESIS, line)
         var last: Throwable? = null
         repeat(EDGE_ATTEMPTS) { attempt ->
             currentCoroutineContext().ensureActive()
             try {
-                val mp3 = withTimeout(EDGE_TIMEOUT_MS) { fetchMp3(voice, text, language) }
+                val mp3 = withTimeout(EDGE_TIMEOUT_MS) { fetchMp3(voice, text, language, tone) }
                 val wav = withContext(Dispatchers.IO) { mp3ToWav(mp3, cacheDir) }
                 output.writeBytes(wav)
                 return
@@ -218,7 +242,7 @@ internal class EdgeTtsEngine(private val cacheDir: File, private val http: OkHtt
         throw DubFailure(DubIssue.SYNTHESIS, line).also { it.initCause(last) }
     }
 
-    private suspend fun fetchMp3(voice: EdgeVoice, text: String, language: String): ByteArray = suspendCancellableCoroutine { cont ->
+    private suspend fun fetchMp3(voice: EdgeVoice, text: String, language: String, tone: GeminiTone?): ByteArray = suspendCancellableCoroutine { cont ->
         val id = UUID.randomUUID().toString().replace("-", "")
         val url = "$EDGE_URL?TrustedClientToken=$EDGE_TOKEN&Sec-MS-GEC=${edgeSecMsGec(clock() + skewMs)}" +
             "&Sec-MS-GEC-Version=1-$EDGE_VERSION&ConnectionId=$id"
@@ -238,7 +262,7 @@ internal class EdgeTtsEngine(private val cacheDir: File, private val http: OkHtt
                 webSocket.send("X-Timestamp:$ts\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n" +
                     "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"}," +
                     "\"outputFormat\":\"$EDGE_FORMAT\"}}}}\r\n")
-                webSocket.send("X-RequestId:$id\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${ts}Z\r\nPath:ssml\r\n\r\n" + edgeSsml(voice, text, language))
+                webSocket.send("X-RequestId:$id\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${ts}Z\r\nPath:ssml\r\n\r\n" + edgeSsml(voice, text, language, tone))
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (text.contains("Path:turn.end")) {
@@ -349,15 +373,18 @@ internal class EdgeSpeechFallback(private val engine: EdgeTtsEngine, private val
         val code = edgeLanguageOf(text)
         val other = edgeLanguages[code]
         when {
-            other != null -> engine.synthesize(edgeVoiceForLanguage(direction, line.number, other), text, other.locale, line.number, output)
+            other != null -> engine.synthesize(edgeVoiceForLanguage(direction, line.number, other), text, other.locale, line.number, output, toneOf(direction, line))
             else -> {
                 val arabic = code == "ar"
-                engine.synthesize(edgeVoiceFor(direction, line.number, arabic), text, if (arabic) "ar-EG" else "en-US", line.number, output)
+                engine.synthesize(edgeVoiceFor(direction, line.number, arabic), text, if (arabic) "ar-EG" else "en-US", line.number, output, toneOf(direction, line))
             }
         }
         return SpeechPcmHint.HEADER
     }
 }
+
+/** The delivery tone the analysis heard for this line (null when unknown), so the backup voice can follow it. */
+internal fun toneOf(direction: GeminiDirection, line: DubLine): GeminiTone? = direction.performance[line.number]?.tone
 
 /** Why an engine could not speak a line, in a few words: the issue name, or the root cause (e.g. "ProtocolException: ... 403"). */
 internal fun describeEngineFailure(e: Throwable): String {

@@ -84,7 +84,9 @@ internal fun azureFallbackSsml(direction: GeminiDirection, line: DubLine): Strin
             edgeVoiceFor(direction, line.number, arabic) to if (arabic) "ar-EG" else "en-US"
         }
     }
-    val pitch = (if (voice.pitchHz >= 0) "+" else "") + "${voice.pitchHz}Hz"
+    val delta = toneOf(direction, line)?.prosody()
+    val pitch = (voice.pitchHz + (delta?.pitchHz ?: 0)).let { (if (it >= 0) "+" else "") + "${it}Hz" }
+    val extra = if (delta == null) "" else " rate='${signedPct(delta.ratePct)}' volume='${signedPct(delta.volumePct)}'"
     return "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$locale'>" +
-        "<voice name='${voice.name}'><prosody pitch='$pitch'>${xmlEscape(text)}</prosody></voice></speak>"
+        "<voice name='${voice.name}'><prosody pitch='$pitch'$extra>${xmlEscape(text)}</prosody></voice></speak>"
 }
