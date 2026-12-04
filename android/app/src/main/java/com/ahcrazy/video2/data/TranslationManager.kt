@@ -699,6 +699,25 @@ class TranslationManager internal constructor(
         return if (r != null && r.hasKeys) r.run(system, user).text else chat.chatKeys(id, settings.getKeys(id).ifEmpty { listOf(key) }, system, user)
     }
 
+    /**
+     * One text request to the first language model that answers (the user's usual order, then every other saved key).
+     * Null when no key is saved or every provider failed, so callers can simply keep their original text.
+     */
+    internal suspend fun askAnyChat(system: String, user: String): String? = withContext(Dispatchers.IO) {
+        val ctx = currentCoroutineContext()
+        val order = listOf("gemini", "groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter")
+        val ids = ChatClient.endpoints.keys.filter { settings.hasKey(it) }.sortedBy { order.indexOf(it) }
+        for (id in ids) {
+            ctx.ensureActive()
+            val key = settings.getKey(id) ?: continue
+            val router = if (id == "gemini") translator.geminiRouter(geminiHealth, check = { ctx.ensureActive() }, stage = UsageStage.REVIEW) else null
+            val reply = runCatching { chatVia(id, key, system, user, router) }
+                .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }.getOrNull()
+            if (!reply.isNullOrBlank()) return@withContext reply
+        }
+        null
+    }
+
     private suspend fun refine(cues: List<SubCue>, job: TranslationJob): List<SubCue> {
         val p = RefinerProvider.of(job.refinerProvider)
         val (providerId, key) = when (p) {

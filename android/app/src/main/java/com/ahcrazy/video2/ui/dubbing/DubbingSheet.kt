@@ -460,12 +460,12 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
 
     fun startSave(gemini: Boolean = false, pick: suspend (DubSource) -> DubSelection) {
         val snapshot = sourceVideo ?: return
-        val captions = source ?: return
+        val loadedCaptions = source ?: return
         if (loading || progress != null || (gemini && preview != DubPreview.IDLE)) return
         val pending = previewJob
         pending?.cancel()
         notice = null
-        progress = DubProgress(0, captions.plan.lines.size)
+        progress = DubProgress(0, loadedCaptions.plan.lines.size)
         geminiRendering = gemini
         val log = if (gemini) DubResume.forVideo(ctx, video.id) else null
         val keepKey = "dub:${video.id}"
@@ -473,6 +473,9 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         renderJob = scope.launch {
             try {
                 pending?.join()
+                // Lines that cannot be spoken in their slot are reworded shorter first (the subtitles are untouched).
+                val captions = loadedCaptions.copy(plan = com.ahcrazy.video2.data.dubbing.DubShorten.apply(
+                    ctx, app.translations, video.id, loadedCaptions, loadedCaptions.plan))
                 // Fail before spending analysis quota if the complete output would not fit.
                 withContext(Dispatchers.IO) { checkDubSpace(library.dubsDir, captions.plan) }
                 val chosen = pick(captions)
