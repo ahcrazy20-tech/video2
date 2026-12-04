@@ -94,9 +94,17 @@ internal class GeminiDubMedia private constructor(val file: File, private val si
     }
 
     companion object {
-        fun from(video: SavedVideo, source: DubSource): GeminiDubMedia {
-            val file = File(video.localPath)
-            if (video.kind in setOf(MediaKind.HLS, MediaKind.DASH) || !file.isAbsolute || !file.isFile ||
+        /**
+         * [hlsDir]: where a downloaded HLS folder is joined into one audio file (reused by later calls). Without it
+         * HLS is refused, as before. A real remote URL is never a file here, so it is still refused with the clear message.
+         */
+        fun from(video: SavedVideo, source: DubSource, hlsDir: File? = null): GeminiDubMedia {
+            var file = File(video.localPath)
+            val playlist = file.isAbsolute && file.isFile && com.ahcrazy.video2.data.HlsAudioJoin.isPlaylist(file)
+            if (playlist && hlsDir != null && video.kind != MediaKind.DASH) {
+                file = try { com.ahcrazy.video2.data.HlsAudioJoin.resolve(file, hlsDir) { } }
+                catch (e: Exception) { throw DubFailure(DubIssue.GEMINI_AUDIO) }
+            } else if (video.kind in setOf(MediaKind.HLS, MediaKind.DASH) || !file.isAbsolute || !file.isFile ||
                 file.extension.lowercase() in setOf("m3u", "m3u8", "mpd")) throw DubFailure(DubIssue.GEMINI_LOCAL)
             validateGeminiPlan(source.plan)
             return GeminiDubMedia(file, file.length(), file.lastModified())

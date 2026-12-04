@@ -52,8 +52,19 @@ internal object DubExport {
      * effects of a finished dub, they are mixed in under the new voices instead of being lost.
      */
     suspend fun video(ctx: Context, video: SavedVideo, music: File? = null, onProgress: (Int) -> Unit): File {
-        val source = File(video.localPath)
-        if (!source.isFile || video.kind == MediaKind.HLS) throw IllegalStateException("التصدير بيشتغل على ملف فيديو واحد (مش HLS)")
+        val saved = File(video.localPath)
+        if (!saved.isFile) throw IllegalStateException("ملف الفيديو مش موجود. نزّله تاني.")
+        // A downloaded HLS folder is joined into one file first (kept in the cache, reused by the next export).
+        val hlsDir = File(ctx.cacheDir, "dub-hls/${video.id}")
+        val isHls = com.ahcrazy.video2.data.HlsAudioJoin.isPlaylist(saved)
+        if (video.kind == MediaKind.DASH || saved.extension.equals("mpd", true)) throw IllegalStateException("التصدير بيشتغل على ملف فيديو واحد (مش DASH)")
+        val source = if (!isHls) saved else withContext(Dispatchers.IO) {
+            try { com.ahcrazy.video2.data.HlsAudioJoin.resolve(saved, hlsDir, true) { } }
+            catch (e: Exception) { throw IllegalStateException("ما قدرناش نجهّز فيديو HLS للتصدير: ${e.message}") }
+        }
+        val originalSound = if (!isHls) saved else withContext(Dispatchers.IO) {
+            runCatching { com.ahcrazy.video2.data.HlsAudioJoin.resolve(saved, hlsDir, false) { } }.getOrDefault(source)
+        }
         val track = video.dubbedAudioPath?.let(::File)?.takeIf { it.isFile } ?: throw IllegalStateException("مفيش دبلجة محفوظة")
         val mix = video.dubbedInfo?.partial == true
         val out = File(dir(ctx), exportStem(video.title, "video") + "-dubbed.mp4")
@@ -65,7 +76,7 @@ internal object DubExport {
                 val dub = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(track))).build()
                 val sequences = mutableListOf(EditedMediaItemSequence(picture), EditedMediaItemSequence(dub))
                 if (mix) sequences += EditedMediaItemSequence(
-                    EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(source))).setRemoveVideo(true).build())
+                    EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(originalSound))).setRemoveVideo(true).build())
                 if (!mix && music != null && music.isFile && music.length() > 44) sequences += EditedMediaItemSequence(
                     EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(music))).build())
                 val composition = Composition.Builder(sequences).build()

@@ -43,6 +43,19 @@ class HlsAudioJoinTest {
         assertArrayEquals(byteArrayOf(9, 1, 2), out.readBytes())
     }
 
+    @Test fun videoModeJoinsThePictureRenditionAndKeepsItApartFromTheSound() {
+        val folder = tmp.newFolder("v")
+        java.io.File(folder, "index.m3u8").writeText("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvideo.m3u8\n")
+        java.io.File(folder, "video.m3u8").writeText("#EXTM3U\n#EXTINF:4,\nv0.ts\n")
+        java.io.File(folder, "audio.m3u8").writeText("#EXTM3U\n#EXTINF:4,\na0.ts\n")
+        java.io.File(folder, "v0.ts").writeBytes(byteArrayOf(7))
+        java.io.File(folder, "a0.ts").writeBytes(byteArrayOf(1))
+        val work = tmp.newFolder("w")
+        val index = java.io.File(folder, "index.m3u8")
+        assertArrayEquals(byteArrayOf(7), HlsAudioJoin.resolve(index, work, true) {}.readBytes())
+        assertArrayEquals(byteArrayOf(1), HlsAudioJoin.resolve(index, work, false) {}.readBytes())
+    }
+
     @Test fun decryptsAes128Segments() {
         val folder = tmp.newFolder("e")
         val key = ByteArray(16) { it.toByte() }
