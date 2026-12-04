@@ -1,6 +1,9 @@
 package com.ahcrazy.video2.data.dubbing
 
 import com.ahcrazy.video2.core.dubbing.DUB_SAMPLE_RATE
+import com.ahcrazy.video2.core.dubbing.DubFlag
+import com.ahcrazy.video2.core.dubbing.DubReview
+import com.ahcrazy.video2.core.dubbing.DubFit
 import com.ahcrazy.video2.core.dubbing.DubFailure
 import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.dubbing.DubLine
@@ -352,6 +355,46 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
     suspend fun studioSpeak(api: GeminiDubApi, options: GeminiOptions, line: DubLine, output: File): SpeechPcmHint =
         speak(api, options, line, output, null, null)
 
+    /**
+     * Dubbing director: listens (locally, no quota) to every saved Gemini line, flags real defects (silence, cut-off, far too
+     * short, distortion) and redoes up to [budget] of the worst ones. A redone line is judged again and, if it is still bad,
+     * the better-sounding of the two is not guessed: the new take stays and is only counted as not fixed.
+     */
+    suspend fun directorReview(api: GeminiDubApi, options: GeminiOptions, budget: Int): DirectorReport {
+        val ctx = currentCoroutineContext()
+        val lines = plan(options, preview = false)
+        val flags = mutableMapOf<Int, Set<DubFlag>>()
+        val tmp = File.createTempFile("kadr-review", ".wav")
+        try {
+            suspend fun judge(index: Int): Set<DubFlag>? {
+                val line = lines.lines[index]
+                val hint = storedSpeech(options, line, tmp) ?: return null
+                return runCatching {
+                    val pcm = readSpeechWav(tmp, hint)
+                    DubReview.assess(pcm.samples, pcm.rate, line.text, DubFit.allowedSeconds(lines, index))
+                }.getOrNull()
+            }
+            lines.lines.forEachIndexed { i, line ->
+                ctx.ensureActive()
+                if (canRegenerate(line)) judge(i)?.takeIf { it.isNotEmpty() }?.let { flags[i] = it }
+            }
+            var redone = 0
+            var fixed = 0
+            for (i in DubReview.pickRedo(flags, budget)) {
+                ctx.ensureActive()
+                val line = lines.lines[i]
+                try {
+                    forgetSpeech(options, line)
+                    studioSpeak(api, options, line, tmp)
+                    redone++
+                    if (judge(i)?.none { it.redo } != false) fixed++
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { break } // quota or network: stop spending, the normal render fills any missing line
+            }
+            return DirectorReport(lines.lines.size, flags.size, redone, fixed, flags.count { (_, f) -> DubFlag.TOO_FAST in f })
+        } finally { tmp.delete() }
+    }
+
     /** Writes the saved speech of a line to [output], or null when it isn't finished yet. Reads only the on-disk checkpoint. */
     fun storedSpeech(options: GeminiOptions, line: DubLine, output: File): SpeechPcmHint? {
         val take = takeFor(line, options) ?: return null
@@ -638,3 +681,6 @@ internal fun batchJobs(jobs: List<TtsJob>, order: List<Int>): List<TtsJob> {
     flush()
     return out
 }
+
+/** Outcome of the dubbing director's review: lines checked, lines flagged, redone, redone and now clean, reported as too fast. */
+internal data class DirectorReport(val checked: Int, val flagged: Int, val redone: Int, val fixed: Int, val tooFast: Int)
