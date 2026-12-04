@@ -34,6 +34,7 @@ import com.ahcrazy.video2.core.util.CaptionBackground
 import com.ahcrazy.video2.core.util.CaptionColor
 import com.ahcrazy.video2.core.util.CaptionPosition
 import com.ahcrazy.video2.core.util.CaptionStyle
+import com.ahcrazy.video2.core.util.CaptionTemplate
 import com.ahcrazy.video2.core.util.MagicDuration
 import com.ahcrazy.video2.core.util.SubtitleOffset
 import com.ahcrazy.video2.ui.theme.V2
@@ -102,6 +103,12 @@ internal fun PlayerCaptionsSettings(ar: Boolean, modes: List<SubMode>, mode: Sub
             Text(if (ar) "− لو الترجمة متأخرة عن الكلام، + لو سابقاه." else "− if subtitles lag behind speech, + if they run ahead.",
                 color = V2.TextDim, style = MaterialTheme.typography.labelSmall)
             Spacer(Modifier.height(12.dp))
+            Text(if (ar) "قوالب جاهزة" else "Ready-made looks", style = MaterialTheme.typography.titleSmall)
+            CaptionTemplate.entries.forEach { t ->
+                TextButton(onClick = { onSize(t.size); onStyle(t.style) }) {
+                    Text(if (ar) t.ar else t.en, color = if (t.size == size && t.style == style) V2.Mint else V2.Text)
+                }
+            }
             Text(if (ar) "لون الترجمة" else "Translation colour", style = MaterialTheme.typography.titleSmall)
             ChoiceList(CaptionColor.entries, style.color, { if (ar) it.ar else it.en }) { onStyle(style.copy(color = it)) }
             Text(if (ar) "خلفية السطر" else "Line background", style = MaterialTheme.typography.titleSmall)
