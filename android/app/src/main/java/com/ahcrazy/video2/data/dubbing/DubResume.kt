@@ -9,6 +9,7 @@ import com.ahcrazy.video2.core.dubbing.GeminiRegister
 import com.ahcrazy.video2.core.dubbing.GeminiSpeechWord
 import com.ahcrazy.video2.core.dubbing.GeminiTake
 import com.ahcrazy.video2.core.dubbing.GeminiTone
+import com.ahcrazy.video2.core.dubbing.GeminiTrait
 import com.ahcrazy.video2.core.dubbing.DubPlan
 import com.ahcrazy.video2.core.dubbing.GeminiOptions
 import com.ahcrazy.video2.core.dubbing.geminiPresets
@@ -264,6 +265,7 @@ internal class AnalysisCheckpoint(private val dir: File, private val signature: 
     fun saveScene(index: Int, start: Long, end: Long, notes: GeminiNotes) = write(file("scene", index),
         JSONObject().put("sig", signature).put("start", start).put("end", end)
             .put("voices", JSONArray(notes.voices.map { (id, r) -> JSONObject().put("id", id).put("register", r.name) }))
+            .put("traits", JSONArray(notes.traits.map { (id, t) -> JSONObject().put("id", id).put("trait", t.name) }))
             .put("cues", JSONArray(notes.cues.map { (cue, p) ->
                 JSONObject().put("cue", cue).put("tone", p.tone.name).put("reaction", p.reaction?.name ?: JSONObject.NULL).put("first", p.reactionFirst)
             })))
@@ -272,11 +274,14 @@ internal class AnalysisCheckpoint(private val dir: File, private val signature: 
         val o = read(file("scene", index), start, end) ?: return null
         val v = o.getJSONArray("voices")
         val c = o.getJSONArray("cues")
+        val tr = o.optJSONArray("traits")
         GeminiNotes(
             (0 until v.length()).associate { i -> v.getJSONObject(i).let { it.getInt("id") to GeminiRegister.valueOf(it.getString("register")) } },
             (0 until c.length()).associate { i -> c.getJSONObject(i).let {
                 it.getInt("cue") to GeminiPerformance(GeminiTone.valueOf(it.getString("tone")),
                     if (it.isNull("reaction")) null else GeminiReaction.valueOf(it.getString("reaction")), it.optBoolean("first"))
-            } })
+            } },
+            if (tr == null) emptyMap() else (0 until tr.length()).mapNotNull { i -> tr.getJSONObject(i).let { t ->
+                runCatching { t.getInt("id") to GeminiTrait.valueOf(t.getString("trait")) }.getOrNull() } }.toMap())
     }.getOrNull()
 }

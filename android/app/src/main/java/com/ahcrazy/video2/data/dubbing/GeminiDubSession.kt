@@ -19,6 +19,7 @@ import com.ahcrazy.video2.core.dubbing.GeminiRegister
 import com.ahcrazy.video2.core.dubbing.GeminiSpeakerTracker
 import com.ahcrazy.video2.core.dubbing.GeminiTake
 import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
+import com.ahcrazy.video2.core.dubbing.GeminiTrait
 import com.ahcrazy.video2.core.dubbing.directGeminiCast
 import com.ahcrazy.video2.core.dubbing.StoredCue
 import com.ahcrazy.video2.core.dubbing.storedDirection
@@ -528,6 +529,7 @@ internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubA
     val scenes = geminiScenes(plan, audioEnd)
     val votes = mutableMapOf<Int, MutableList<GeminiRegister>>()
     val cues = mutableMapOf<Int, GeminiPerformance>()
+    val traitVotes = mutableMapOf<Int, MutableList<GeminiTrait>>()
     val failed = mutableListOf<Int>()
     var lastSkip: DubFailure? = null
     suspend fun analyse(i: Int, scene: com.ahcrazy.video2.core.dubbing.GeminiScene): Boolean {
@@ -543,6 +545,7 @@ internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubA
         }
         if (saved == null) checkpoint?.saveScene(i, scene.start, scene.end, notes)
         notes.voices.forEach { (speaker, voice) -> votes.getOrPut(speaker) { mutableListOf() }.add(voice) }
+        notes.traits.forEach { (speaker, trait) -> traitVotes.getOrPut(speaker) { mutableListOf() }.add(trait) }
         cues.putAll(notes.cues)
         return true
     }
@@ -565,7 +568,9 @@ internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubA
     }
     // Nothing at all could be analysed (offline, bad key...): surface the real error instead of silently dubbing flat.
     if (scenes.isNotEmpty() && failed.size == scenes.size) throw lastSkip!!
-    return directGeminiCast(attribution, votes, cues).copy(skippedScenes = failed.size)
+    // The sound heard most often for a speaker wins; ties fall back to the neutral order.
+    val traits = traitVotes.mapValues { (_, list) -> list.groupingBy { it }.eachCount().maxByOrNull { it.value }!!.key }
+    return directGeminiCast(attribution, votes, cues, traits).copy(skippedScenes = failed.size)
 }
 
 private const val BATCH_MAX_LINES = 8
