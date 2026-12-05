@@ -18,7 +18,7 @@ internal fun isMostlyArabic(text: String): Boolean {
 
 private val htmlTag = Regex("</?[A-Za-z][^<>]*>")
 private val spaces = Regex("\\s+")
-internal fun groqSpeechText(text: String): String = text.replace(htmlTag, "").replace(spaces, " ").trim()
+internal fun groqSpeechText(text: String): String = Pronunciation.apply(text.replace(htmlTag, "").replace(spaces, " ").trim())
 
 /**
  * Split on sentence marks first, then commas, then spaces, so every piece fits one request and

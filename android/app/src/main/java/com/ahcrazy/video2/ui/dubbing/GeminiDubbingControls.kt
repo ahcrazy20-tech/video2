@@ -133,6 +133,7 @@ internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: D
         val enabled = !loading && !busy
         GeminiToggle("accent", if (ar) "نطق مصري للنص العربي" else "Egyptian pronunciation for Arabic text",
             options.egyptianArabic, enabled) { onOptions(options.copy(egyptianArabic = it)) }
+        PronunciationButton(ar, enabled)
         GeminiToggle("reactions", if (ar) "ردود الفعل المسموعة (ضحك، تنهيدة…)" else "Audible vocal reactions (laughs, sighs…)",
             options.reactions, enabled) { onOptions(options.copy(reactions = it)) }
         Text(if (ar) "المعاينة الأولى بتحلّل أجزاء الصوت حوالين السطور، وبتولّد عيّنة قصيرة بس. الدبلجة الكاملة ممكن تحتاج لحد ${plan.lines.size} طلب توليد، غير التحليل وإعادة المحاولة. الاستخدام حسب حصة وفوترة مشروعك، وجوجل ممكن تستخدم المدخلات لتحسين خدماتها في الحصة المجانية."

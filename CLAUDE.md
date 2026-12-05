@@ -36,6 +36,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #155 Pronunciation list for dubbing: "word = spelling" applied to every voice (Gemini and backups), whole words only
 - #154 Tap the "quota is back" reminder and the waiting dub carries on by itself from the last saved line
 - #153 Fix translation stuck at 95%: proofreading pass shows progress, can be stopped, gives up after a short wait or on quota, runs once (saved on resume)
 - #152 Translation: per-minute 429s no longer park keys for long, all-rested lanes wait up to 35 min; when Gemini runs out the job pauses and the card offers Resume (wait for Gemini) or Continue with Groq
