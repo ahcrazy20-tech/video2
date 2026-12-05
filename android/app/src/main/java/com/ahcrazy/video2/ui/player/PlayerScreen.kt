@@ -92,7 +92,7 @@ import java.io.File
 import kotlin.math.abs
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-private enum class Panel { TOOLS, SPEED, CAPTIONS, SEARCH, ASSISTANT, SLEEP }
+private enum class Panel { TOOLS, SPEED, CAPTIONS, SEARCH, ASSISTANT, SLEEP, MIXER }
 
 private data class Playback(
     val playing: Boolean, val active: Boolean, val buffering: Boolean, val ended: Boolean, val seekable: Boolean,
@@ -347,15 +347,17 @@ fun PlayerScreen(
     val inSpoken = isDubSpeaking(spokenRanges, position)
     val audibleDub = dubActive && playback.playing && dubPlayback?.playing == true && inSpoken
     val underDub by app.settings.originalUnderDub.collectAsStateWithLifecycle(12)
+    var dubGain by remember { mutableStateOf(captionPrefs.getFloat("dubGain", 1f).coerceIn(0.2f, 1f)) }
+    var musicGain by remember { mutableStateOf(captionPrefs.getFloat("musicGain", 1f).coerceIn(0f, 1f)) }
     // With a separated music track under a finished dub, the original (voices included) is only needed where a caption is
     // on screen but no dubbed line covers it (a line the dub skipped). Otherwise smart ducking of the original is used.
     val musicMode = music != null && musicEnabled && musicPlayback?.error == null && dubActive && video?.dubbedInfo?.partial != true
     val undubbed = musicMode && !inSpoken && cues.any { position >= (it.startSec * 1000).toLong() && position < (it.endSec * 1000).toLong() }
-    LaunchedEffect(player, dub, music, muted, audibleDub, underDub, musicMode, undubbed, effectiveProfile) {
+    LaunchedEffect(player, dub, music, muted, audibleDub, underDub, musicMode, undubbed, effectiveProfile, dubGain, musicGain) {
         // If the dubbed file hasn't loaded, failed, or ended before the video, don't leave the original muted.
         // While the dub speaks the original can stay faintly audible (music and effects) at the chosen level.
         // Smooth ramp (about 0.25 s) so the music does not jump at every line boundary.
-        music?.volume = if (muted || !musicMode) 0f else 1f
+        music?.volume = if (muted || !musicMode) 0f else musicGain
         val target = if (muted) 0f else if (musicMode) (if (undubbed) 1f else 0f) else originalVolume(audibleDub, (underDub * effectiveProfile.underScale).toInt())
         val from = player.volume
         if (kotlin.math.abs(target - from) > 0.01f) for (step in 1..5) {
@@ -363,7 +365,7 @@ fun PlayerScreen(
             delay(50)
         }
         player.volume = target
-        dub?.volume = if (muted || !audibleDub) 0f else 1f
+        dub?.volume = if (muted || !audibleDub) 0f else dubGain
     }
     LaunchedEffect(player, music, musicMode, playback.playing, rate) {
         if (music == null) return@LaunchedEffect
@@ -642,6 +644,7 @@ fun PlayerScreen(
                         else -> separator.cancel(v.id)
                     }
                 }.takeIf { canDub && video != null },
+                PlayerTool(Icons.Filled.Tune, if (ar) "مازج الصوت (دبلجة / أصل / موسيقى)" else "Sound mixer (dub / original / music)") { panel = Panel.MIXER }.takeIf { canDub },
                 PlayerTool(Icons.Filled.VolumeDown, if (ar) "صوت الأصل أثناء الدبلجة" else "Original sound under the dub",
                     if (underDub == 0) (if (ar) "مكتوم" else "Muted") else "$underDub%") {
                     val next = UNDER_DUB_STEPS.firstOrNull { it > underDub } ?: UNDER_DUB_STEPS.first()
@@ -706,6 +709,9 @@ fun PlayerScreen(
             { if (it == 1f) { if (ar) "عادي · 1×" else "Normal · 1×" } else rateLabel(it) }, dismiss) { newRate ->
             player.setPlaybackSpeed(newRate); rate = newRate; dismiss()
         }
+        Panel.MIXER -> PlayerMixer(ar, dubGain, { dubGain = it; captionPrefs.edit().putFloat("dubGain", it).apply() },
+            underDub, { scope.launch { app.settings.setOriginalUnderDub(it) } },
+            musicGain.takeIf { musicMode }, { musicGain = it; captionPrefs.edit().putFloat("musicGain", it).apply() }, dismiss)
         Panel.SLEEP -> PlayerChoices(ar, if (ar) "مؤقت النوم" else "Sleep timer", listOf(0, 15, 30, 45, 60, 90), 0.takeIf { deadline == 0L },
             { if (it == 0) (if (ar) "إلغاء المؤقت" else "Turn timer off") else if (ar) "$it دقيقة" else "$it minutes" }, dismiss) { minutes ->
             deadline = if (minutes == 0) 0L else SystemClock.elapsedRealtime() + minutes * 60_000L
