@@ -26,6 +26,10 @@ private const val KEEP_PERSISTENT_MS = 30L * 24 * 60 * 60 * 1000
 private const val STORE_MAX_BYTES = 3L * 1024 * 1024 * 1024
 private const val STORE_PRUNE_EVERY_MS = 10L * 60 * 1000
 private const val MAX_TAKE_FILE = 8L * 1024 * 1024
+/** Short lines ("آه", "لا", "تمام") are the ones that repeat across episodes, so only they are shared between videos. */
+private const val SHARED_MAX_TEXT = 40
+private const val SHARED_KEEP_MS = 60L * 24 * 60 * 60 * 1000
+private const val SHARED_MAX_BYTES = 300L * 1024 * 1024
 
 private fun sha(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
     .joinToString("") { "%02x".format(it) }.take(40)
@@ -36,7 +40,7 @@ private fun sha(text: String) = MessageDigest.getInstance("SHA-256").digest(text
  * the saved dub itself is still produced by the normal render. No keys or account data are stored here.
  */
 internal class DubResume(private val dir: File, private val now: () -> Long = System::currentTimeMillis,
-                         private val keepMs: Long = KEEP_MS) {
+                         private val keepMs: Long = KEEP_MS, private val shared: File? = null) {
     init { prune() }
 
     private fun prune() {
@@ -44,7 +48,23 @@ internal class DubResume(private val dir: File, private val now: () -> Long = Sy
     }
 
     /** Whether a finished line is saved, without reading its audio. */
-    fun has(take: GeminiTake): Boolean = runCatching { takeFile(take).let { it.isFile && it.length() in 46..MAX_TAKE_FILE } }.getOrDefault(false)
+    fun has(take: GeminiTake): Boolean = runCatching { ownTake(take) || adoptShared(take) }.getOrDefault(false)
+
+    private fun ownTake(take: GeminiTake) = takeFile(take).let { it.isFile && it.length() in 46..MAX_TAKE_FILE }
+
+    private fun sharedFile(take: GeminiTake): File? =
+        shared?.takeIf { take.text.length <= SHARED_MAX_TEXT }?.let { File(it, takeFile(take).name) }
+
+    /** A short line another episode already voiced (same voice, language, tone and words) is reused instead of asking again. */
+    private fun adoptShared(take: GeminiTake): Boolean {
+        val source = sharedFile(take)?.takeIf { it.isFile && it.length() in 46..MAX_TAKE_FILE } ?: return false
+        return runCatching {
+            dir.mkdirs()
+            source.copyTo(takeFile(take), overwrite = true)
+            source.setLastModified(now())
+            true
+        }.getOrDefault(false)
+    }
 
     /**
      * Which speakers were moved to a backup voice (so all their lines use one engine) and which backup engine speaks each,
@@ -72,6 +92,7 @@ internal class DubResume(private val dir: File, private val now: () -> Long = Sy
     private fun takeFile(take: GeminiTake) = File(dir, "take-" + sha("${take.voice}\u0000${take.language}\u0000${take.style}\u0000${take.text}") + ".wav")
 
     fun takeOrNull(take: GeminiTake): ByteArray? = runCatching {
+        if (!ownTake(take)) adoptShared(take)
         takeFile(take).takeIf { it.isFile && it.length() in 46..MAX_TAKE_FILE }?.readBytes()
     }.getOrNull()
 
@@ -82,6 +103,7 @@ internal class DubResume(private val dir: File, private val now: () -> Long = Sy
             val tmp = File(dir, target.name + ".tmp")
             tmp.writeBytes(wav)
             if (!tmp.renameTo(target)) tmp.delete()
+            sharedFile(take)?.let { copy -> copy.parentFile?.mkdirs(); if (target.isFile) target.copyTo(copy, overwrite = true) }
         }
     }
 
@@ -171,7 +193,19 @@ internal class DubResume(private val dir: File, private val now: () -> Long = Sy
                 if (!legacy.renameTo(target)) { legacy.copyRecursively(target, overwrite = true); legacy.deleteRecursively() }
             }
             pruneStore(File(app.filesDir, "kadr-dub-resume"))
-            return DubResume(target, keepMs = KEEP_PERSISTENT_MS)
+            val shared = File(app.filesDir, "kadr-dub-shared")
+            pruneShared(shared)
+            return DubResume(target, keepMs = KEEP_PERSISTENT_MS, shared = shared)
+        }
+
+        /** Shared short takes: dropped after 60 days unused, and the oldest go first above 300 MB. */
+        internal fun pruneShared(dir: File, nowMs: Long = System.currentTimeMillis()) {
+            runCatching {
+                val files = dir.listFiles()?.filter { it.isFile }.orEmpty().sortedBy { it.lastModified() }.toMutableList()
+                files.removeAll { f -> (nowMs - f.lastModified() > SHARED_KEEP_MS).also { if (it) f.delete() } }
+                var total = files.sumOf { it.length() }
+                for (f in files) { if (total <= SHARED_MAX_BYTES) break; total -= f.length(); f.delete() }
+            }
         }
 
         /** Keeps the whole checkpoint store under a size limit by dropping the longest-untouched videos first. */

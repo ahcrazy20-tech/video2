@@ -329,12 +329,12 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                     var usage by remember { mutableStateOf<List<Long>?>(null) }
                     var confirmProgress by remember { mutableStateOf(false) }
                     // Saved dub progress and the translation cache are not "temporary": purging them costs real Gemini requests.
-                    val keepInCache = setOf("kadr-dub-resume", "translation-cache")
+                    val keepInCache = setOf("translation-cache")
                     var cleaning by remember { mutableStateOf(false) }
                     LaunchedEffect(storageTick) {
                         usage = withContext(Dispatchers.IO) {
                             listOf(app.library.videosDir, app.library.thumbsDir, app.library.subtitlesDir, app.library.dubsDir).map(::folderSize) + listOf(
-                                File(ctx.cacheDir, "kadr-dub-resume"), File(ctx.cacheDir, "translation-cache")).map(::folderSize) +
+                                File(ctx.filesDir, "kadr-dub-resume"), File(ctx.cacheDir, "translation-cache")).map(::folderSize) +
                                 (ctx.cacheDir.listFiles()?.filter { it.name !in keepInCache }?.sumOf { folderSize(it) } ?: 0L)
                         }
                     }
@@ -388,7 +388,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                             else "Unfinished dubs will start over and spend Gemini requests again. Dubs saved in the library are not affected.") },
                         confirmButton = { TextButton(onClick = {
                             confirmProgress = false
-                            clean { val dir = File(ctx.cacheDir, "kadr-dub-resume"); val n = folderSize(dir); dir.deleteRecursively(); n }
+                            clean { val dir = File(ctx.filesDir, "kadr-dub-resume"); val n = folderSize(dir); dir.deleteRecursively(); n }
                         }) { Text(if (ar) "امسح" else "Clear", color = V2.Danger) } },
                         dismissButton = { TextButton(onClick = { confirmProgress = false }) { Text(if (ar) "إلغاء" else "Cancel") } })
                 }
