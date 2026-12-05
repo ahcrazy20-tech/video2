@@ -488,6 +488,13 @@ class TranslationManager internal constructor(
                     ensureActive()
                     patch(job.id) { it.copy(phase = TranslationPhase.FAILED, offlineIssue = e.issue.name, message = e.issue.ar) }
                 }
+            } catch (e: GeminiExhaustedException) {
+                // Quota gone: keep every finished batch (checkpoint) and wait; pressing resume continues from the same line.
+                DiagLog.log("translate", "gemini quota exhausted, paused", e)
+                synchronized(this@TranslationManager) {
+                    ensureActive()
+                    patch(job.id) { it.copy(phase = TranslationPhase.PAUSED, message = (e.message ?: "حصة جمناي خلصت") + " — التقدم محفوظ، اضغط استئناف بعد ما الحصة ترجع") }
+                }
             } catch (e: Exception) {
                 DiagLog.log("translate", "cloud job failed", e)
                 synchronized(this@TranslationManager) {
