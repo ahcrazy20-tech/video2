@@ -34,6 +34,7 @@ class AppSettings(private val ctx: Context) {
         val ORIGINAL_UNDER_DUB = intPreferencesKey("player.originalUnderDubPercent")
         val MUSIC_TRACK = booleanPreferencesKey("player.useSeparatedMusic")
         val OUTPUT_PROFILE = stringPreferencesKey("player.outputProfile")
+        val USAGE_REPORT = booleanPreferencesKey("diag.dailyUsageReport")
         val CINEMATIC = booleanPreferencesKey("dub.cinematicEffects")
         val CRASH_REPORTS = booleanPreferencesKey("diag.crashReports")
         fun resolver(type: ResolverType) = stringPreferencesKey("dl.external.${type.name.lowercase()}")
@@ -73,6 +74,9 @@ class AppSettings(private val ctx: Context) {
     /** Loudness preset for the dub voice: auto (by connected output), headphones, phone speaker or TV. */
     val outputProfile: Flow<String> = ctx.dataStore.data.map { it[K.OUTPUT_PROFILE] ?: "auto" }
     suspend fun setOutputProfile(id: String) = ctx.dataStore.edit { it[K.OUTPUT_PROFILE] = id }
+    /** One notification a day with each Gemini key's requests and how many keys still have quota. On by default. */
+    val dailyUsageReport: Flow<Boolean> = ctx.dataStore.data.map { it[K.USAGE_REPORT] ?: true }
+    suspend fun setDailyUsageReport(v: Boolean) = ctx.dataStore.edit { it[K.USAGE_REPORT] = v }
     /** Cinematic dub touches (room echo, mic distance, lip-sync nudge, loudness). Off leaves music, effects and tones exactly as they are. */
     val cinematicEffects: Flow<Boolean> = ctx.dataStore.data.map { it[K.CINEMATIC] ?: true }
     suspend fun setCinematicEffects(v: Boolean) = ctx.dataStore.edit { it[K.CINEMATIC] = v }

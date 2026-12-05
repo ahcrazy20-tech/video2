@@ -13,6 +13,7 @@ import com.ahcrazy.video2.data.TranslationManager
 import com.ahcrazy.video2.data.backup.LibraryBackup
 import com.ahcrazy.video2.data.offline.OfflineModels
 import com.ahcrazy.video2.data.offline.OfflineWork
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** Manual DI container (the iOS app injects the same stores as EnvironmentObjects). */
@@ -62,6 +63,9 @@ class Video2Application : Application() {
                 val project = tests.load(slot)?.project
                 if (project == null) listOf(slot) else AppSettings.geminiSlots.filter { tests.load(it)?.project == project }
             }
+        }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            if (runCatching { settings.dailyUsageReport.first() }.getOrDefault(true)) com.ahcrazy.video2.data.UsageReportScheduler.schedule(this@Video2Application)
         }
         library = LibraryStore(this)
         downloads = DownloadManager(this, library, downloadCooldowns)
