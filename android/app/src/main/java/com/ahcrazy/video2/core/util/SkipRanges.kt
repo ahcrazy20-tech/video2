@@ -22,7 +22,7 @@ object SkipRanges {
         if (startMs < 0 || endMs - startMs < MIN_LENGTH_MS) return ranges
         val fresh = startMs..endMs
         val kept = ranges.filter { it.last < fresh.first || it.first > fresh.last }
-        return (kept + fresh).sortedBy { it.first }.takeLast(MAX_RANGES)
+        return (kept + listOf(fresh)).sortedBy { it.first }.takeLast(MAX_RANGES)
     }
 
     /** The saved part the player is inside, leaving the last half second so it does not flash at the very end. */
