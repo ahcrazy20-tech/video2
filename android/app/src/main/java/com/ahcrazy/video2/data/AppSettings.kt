@@ -33,6 +33,7 @@ class AppSettings(private val ctx: Context) {
         val AUTO_PIP = booleanPreferencesKey("player.autoPip")
         val ORIGINAL_UNDER_DUB = intPreferencesKey("player.originalUnderDubPercent")
         val MUSIC_TRACK = booleanPreferencesKey("player.useSeparatedMusic")
+        val OUTPUT_PROFILE = stringPreferencesKey("player.outputProfile")
         val CINEMATIC = booleanPreferencesKey("dub.cinematicEffects")
         val CRASH_REPORTS = booleanPreferencesKey("diag.crashReports")
         fun resolver(type: ResolverType) = stringPreferencesKey("dl.external.${type.name.lowercase()}")
@@ -69,6 +70,9 @@ class AppSettings(private val ctx: Context) {
     suspend fun setOriginalUnderDub(percent: Int) = ctx.dataStore.edit { it[K.ORIGINAL_UNDER_DUB] = percent.coerceIn(0, 60) }
     /** Play the separated music-and-effects track under a dub when one was prepared for the video. On by default. */
     val useSeparatedMusic: Flow<Boolean> = ctx.dataStore.data.map { it[K.MUSIC_TRACK] ?: true }
+    /** Loudness preset for the dub voice: auto (by connected output), headphones, phone speaker or TV. */
+    val outputProfile: Flow<String> = ctx.dataStore.data.map { it[K.OUTPUT_PROFILE] ?: "auto" }
+    suspend fun setOutputProfile(id: String) = ctx.dataStore.edit { it[K.OUTPUT_PROFILE] = id }
     /** Cinematic dub touches (room echo, mic distance, lip-sync nudge, loudness). Off leaves music, effects and tones exactly as they are. */
     val cinematicEffects: Flow<Boolean> = ctx.dataStore.data.map { it[K.CINEMATIC] ?: true }
     suspend fun setCinematicEffects(v: Boolean) = ctx.dataStore.edit { it[K.CINEMATIC] = v }
