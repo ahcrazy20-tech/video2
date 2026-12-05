@@ -95,7 +95,7 @@ class PipelineSmokeTest {
             }
             val gap = (6.9 * DUB_SAMPLE_RATE).toInt()..(7.9 * DUB_SAMPLE_RATE).toInt()
             assertTrue("gap should be quiet", gap.all { abs(pcm[it].toInt()) < 3000 })
-            assertTrue(pcm.all { abs(it.toInt()) <= 32767 * 0.97 + 20000 })
+            assertTrue(pcm.all { abs(it.toInt()) <= 32767 })
         } finally { dir.deleteRecursively() }
     }
 }
