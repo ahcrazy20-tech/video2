@@ -270,6 +270,18 @@ class TranslationManager internal constructor(
         File(root, id).deleteRecursively()
     }
 
+    /** Gemini ran out and the user chose to go on with Groq/other keyed providers now instead of waiting. */
+    @Synchronized fun resumeWithFallback(id: String) {
+        choices.edit().putBoolean("fallback-$id", true).apply()
+        resume(id)
+    }
+
+    /** Resume and wait for Gemini only. */
+    @Synchronized fun resumeWaitingForGemini(id: String) {
+        choices.edit().putBoolean("fallback-$id", false).apply()
+        resume(id)
+    }
+
     @Synchronized fun resume(id: String) {
         val job = _jobs.value.firstOrNull { it.id == id && it.phase in RESUMABLE } ?: return
         moonshineRetryIssue(job)?.let { failOffline(id, it); return }
@@ -460,7 +472,8 @@ class TranslationManager internal constructor(
                         // Copies: other batches are being saved while this one is still being filled.
                         val pending = range.map { cues[it] }.filter { !done.containsKey(it.index) }.map { it.copy() }
                         translateCloud(pending, SubLang.of(job.sourceLang), target, TranslatorProvider.of(job.translatorProvider),
-                            TranslationPrompts.around(cues, range.first(), range.last(), base), usage = usage, gemini = router)
+                            TranslationPrompts.around(cues, range.first(), range.last(), base), usage = usage, gemini = router,
+                            fallbackAfterGemini = choices.getBoolean("fallback-${job.id}", false))
                         synchronized(lock) {
                             pending.forEach { done[it.index] = it }
                             CueJson.write(checkpoint, snapshot())
@@ -768,21 +781,21 @@ class TranslationManager internal constructor(
     /** Fills in translations; a reply that does not line up is retried in two smaller halves. */
     private fun CoroutineScope.translateCloud(cues: List<SubCue>, source: SubLang, target: SubLang, provider: TranslatorProvider,
                                               context: TranslationContext, allowKeyless: Boolean = true,
-                                              usage: ModelUsage? = null, gemini: GeminiTranslateRouter? = null) {
+                                              usage: ModelUsage? = null, gemini: GeminiTranslateRouter? = null,
+                                              fallbackAfterGemini: Boolean = true) {
         ensureActive()
         try {
-            val out = translator.translateBatch(cues, source, target, provider, context, allowKeyless, usage, gemini)
+            val out = translator.translateBatch(cues, source, target, provider, context, allowKeyless, usage, gemini, fallbackAfterGemini)
             cues.forEachIndexed { i, c -> c.translated = out[i] }
         } catch (e: AlignmentException) {
-            // One line Gemini keeps garbling must not kill a 2000-line job (no other model is used, to keep the style): keep it as heard.
-            if (cues.size == 1) { cues[0].translated = cues[0].original; return }
+            if (cues.size == 1) throw e
             val half = cues.size / 2
             val left = cues.subList(0, half)
             val right = cues.subList(half, cues.size)
             translateCloud(left, source, target, provider,
-                context.copy(after = right.take(3).map { it.original }), allowKeyless, usage, gemini)
+                context.copy(after = right.take(3).map { it.original }), allowKeyless, usage, gemini, fallbackAfterGemini)
             translateCloud(right, source, target, provider,
-                context.copy(before = (context.before + left.map { it.original }).takeLast(8)), allowKeyless, usage, gemini)
+                context.copy(before = (context.before + left.map { it.original }).takeLast(8)), allowKeyless, usage, gemini, fallbackAfterGemini)
         }
     }
 

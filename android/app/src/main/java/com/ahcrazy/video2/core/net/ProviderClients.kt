@@ -239,7 +239,8 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
 
     fun translateBatch(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider,
                        baseContext: TranslationContext = TranslationContext(), allowKeyless: Boolean = true,
-                       usage: ModelUsage? = null, gemini: GeminiTranslateRouter? = null): List<String> {
+                       usage: ModelUsage? = null, gemini: GeminiTranslateRouter? = null,
+                       fallbackAfterGemini: Boolean = true): List<String> {
         val context = baseContext.copy(tones = TranslationPrompts.toneNote(cues))
         // Same lines + same language pair + same instructions and context as an earlier run: reuse its result, no request.
         val cacheKey = cache?.let {
@@ -247,13 +248,13 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
                 source.takeUnless { s -> s == SubLang.AUTO }?.englishName, context), cues.map { it.original })
         }
         if (cacheKey != null) cache?.get(cacheKey, cues.size)?.let { return it }
-        return translateBatchUncached(cues, source, target, preferred, context, allowKeyless, usage, gemini)
+        return translateBatchUncached(cues, source, target, preferred, context, allowKeyless, usage, gemini, fallbackAfterGemini)
             .also { out -> if (cacheKey != null) cache?.put(cacheKey, out) }
     }
 
     private fun translateBatchUncached(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider,
                                        context: TranslationContext, allowKeyless: Boolean, usage: ModelUsage?,
-                                       gemini: GeminiTranslateRouter?): List<String> {
+                                       gemini: GeminiTranslateRouter?, fallbackAfterGemini: Boolean): List<String> {
         val order = if (preferred == TranslatorProvider.AUTO) TranslatorProvider.failoverOrder
             else listOf(preferred) + TranslatorProvider.failoverOrder.filter { it != preferred }
         var last: Exception? = null
@@ -261,12 +262,7 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
         // Gemini ran out of quota: keyed providers may still help, but MyMemory (5K words/day, per line) must never be the
         // reason a job fails; the job stops with Gemini's own message and resumes from its checkpoint later.
         var geminiOut: GeminiExhaustedException? = null
-        // With Gemini keys saved, translation stays on Gemini alone (other models would lose the shared context and style),
-        // unless the user explicitly picked another provider for this job.
-        val geminiOnly = gemini != null && gemini.hasKeys &&
-            (preferred == TranslatorProvider.AUTO || preferred == TranslatorProvider.GEMINI)
         val usable = order.filter { it.supportedOnAndroid &&
-            (!geminiOnly || it == TranslatorProvider.GEMINI) &&
             if (it.keyId == null) allowKeyless || it != TranslatorProvider.MYMEMORY else settings.hasKey(it.id) }
         for (p in usable) {
             if (p == TranslatorProvider.MYMEMORY && geminiOut != null) continue
@@ -279,7 +275,8 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
             catch (e: AlignmentException) { if (p == TranslatorProvider.GEMINI && gemini != null && cues.size > 1) throw e; misaligned = true; last = e }
             // Gemini is only overloaded/unreachable after many waits: stop here (progress is saved) instead of spilling to Groq.
             catch (e: GeminiUnavailableException) { throw e }
-            catch (e: GeminiExhaustedException) { geminiOut = e; last = e }
+            // The user chooses: wait for Gemini (stop here, progress saved) or continue with Groq/others (button on the job card).
+            catch (e: GeminiExhaustedException) { if (!fallbackAfterGemini) throw e; geminiOut = e; last = e }
             catch (e: Exception) { last = e }
         }
         // Lets the caller retry with a smaller batch.
