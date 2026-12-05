@@ -219,7 +219,10 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
                                 }
                             } else if (retryMoonshine == null && !retired && issue !in setOf(OfflineIssue.LANGUAGE, OfflineIssue.FAST_PAIR) &&
                                 job.phase in setOf(TranslationPhase.FAILED, TranslationPhase.PAUSED, TranslationPhase.CANCELLED)) {
-                                TextButton(enabled = !offline || localWork == null, onClick = { app.translations.resume(job.id) }) { Text(if (ar) "استئناف" else "Resume") }
+                                TextButton(enabled = !offline || localWork == null, onClick = { app.translations.resumeWaitingForGemini(job.id) }) { Text(if (ar) "استئناف" else "Resume") }
+                                // Gemini quota ran out: the choice is the user's (wait for Gemini, or go on now with Groq/other keyed providers).
+                                if (job.phase == TranslationPhase.PAUSED && job.mode == TranslationMode.CLOUD && job.message?.contains("جمناي") == true)
+                                    TextButton(onClick = { app.translations.resumeWithFallback(job.id) }) { Text(if (ar) "كمّل بـ Groq" else "Continue with Groq") }
                             }
                             if (running) TextButton(enabled = !stopping, onClick = { app.translations.cancel(job.id) }) { Text(if (ar) "إيقاف" else "Stop") }
                             Spacer(Modifier.weight(1f))

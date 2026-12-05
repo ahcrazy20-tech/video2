@@ -239,7 +239,8 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
 
     fun translateBatch(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider,
                        baseContext: TranslationContext = TranslationContext(), allowKeyless: Boolean = true,
-                       usage: ModelUsage? = null, gemini: GeminiTranslateRouter? = null): List<String> {
+                       usage: ModelUsage? = null, gemini: GeminiTranslateRouter? = null,
+                       fallbackAfterGemini: Boolean = true): List<String> {
         val context = baseContext.copy(tones = TranslationPrompts.toneNote(cues))
         // Same lines + same language pair + same instructions and context as an earlier run: reuse its result, no request.
         val cacheKey = cache?.let {
@@ -247,13 +248,13 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
                 source.takeUnless { s -> s == SubLang.AUTO }?.englishName, context), cues.map { it.original })
         }
         if (cacheKey != null) cache?.get(cacheKey, cues.size)?.let { return it }
-        return translateBatchUncached(cues, source, target, preferred, context, allowKeyless, usage, gemini)
+        return translateBatchUncached(cues, source, target, preferred, context, allowKeyless, usage, gemini, fallbackAfterGemini)
             .also { out -> if (cacheKey != null) cache?.put(cacheKey, out) }
     }
 
     private fun translateBatchUncached(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider,
                                        context: TranslationContext, allowKeyless: Boolean, usage: ModelUsage?,
-                                       gemini: GeminiTranslateRouter?): List<String> {
+                                       gemini: GeminiTranslateRouter?, fallbackAfterGemini: Boolean): List<String> {
         val order = if (preferred == TranslatorProvider.AUTO) TranslatorProvider.failoverOrder
             else listOf(preferred) + TranslatorProvider.failoverOrder.filter { it != preferred }
         var last: Exception? = null
@@ -274,7 +275,8 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
             catch (e: AlignmentException) { if (p == TranslatorProvider.GEMINI && gemini != null && cues.size > 1) throw e; misaligned = true; last = e }
             // Gemini is only overloaded/unreachable after many waits: stop here (progress is saved) instead of spilling to Groq.
             catch (e: GeminiUnavailableException) { throw e }
-            catch (e: GeminiExhaustedException) { geminiOut = e; last = e }
+            // The user chooses: wait for Gemini (stop here, progress saved) or continue with Groq/others (button on the job card).
+            catch (e: GeminiExhaustedException) { if (!fallbackAfterGemini) throw e; geminiOut = e; last = e }
             catch (e: Exception) { last = e }
         }
         // Lets the caller retry with a smaller batch.
