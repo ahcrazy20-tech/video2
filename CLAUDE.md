@@ -36,6 +36,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #147 Quota saving 5: text-only speaker/tone guess tries Groq/others before Gemini; (dub analysis from stored notes already existed)
 - #146 Quota saving 4: TTS batches up to 12 lines/1100 chars (was 8/800); identical takes were already reused per video
 - #145 Quota saving 3: Gemini translation batches 50 lines (was 20), review batches 80 (was 40)
 - #144 Quota saving 2: round-robin over Gemini keys, lite-first for text analysis, 6 parallel analysis parts
