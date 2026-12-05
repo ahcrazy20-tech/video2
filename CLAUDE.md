@@ -36,6 +36,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #152 Translation stays Gemini-only (no Groq/MyMemory spill); per-minute 429s no longer park keys for long, all-rested lanes wait up to 35 min; stuck single line kept as heard
 - #151 Fix translation: Gemini quota exhaustion no longer spills to MyMemory (job pauses, progress kept); Resume right after Stop now works
 - #150 Settings and pickers redesign: bottom-sheet pickers, animated groups, search with empty state, status chips, haptics
 - #149 Three new themes (Rose, Amber, Slate): 12 total

@@ -774,7 +774,8 @@ class TranslationManager internal constructor(
             val out = translator.translateBatch(cues, source, target, provider, context, allowKeyless, usage, gemini)
             cues.forEachIndexed { i, c -> c.translated = out[i] }
         } catch (e: AlignmentException) {
-            if (cues.size == 1) throw e
+            // One line Gemini keeps garbling must not kill a 2000-line job (no other model is used, to keep the style): keep it as heard.
+            if (cues.size == 1) { cues[0].translated = cues[0].original; return }
             val half = cues.size / 2
             val left = cues.subList(0, half)
             val right = cues.subList(half, cues.size)

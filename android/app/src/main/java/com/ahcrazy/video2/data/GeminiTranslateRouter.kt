@@ -42,6 +42,11 @@ private const val MARGIN_MS = 500L
 internal const val GEMINI_TRANSLATE_PACE_MS = 6_500L
 private const val MAX_TRANSIENT = 14
 private const val OTHER_REFUSAL_REST_MS = 10 * 60_000L
+// A bare "Resource exhausted" is usually a per-minute token/request limit hit by the parallel workers, not a spent day:
+// it needs a longer streak and only a short rest, and a run where every lane rests briefly waits instead of giving up.
+private const val BARE_STREAK = 6
+private const val BARE_REST_MS = 4 * 60_000L
+private const val MAX_WAIT_ALL_PARKED_MS = 35 * 60_000L
 
 /**
  * Blocking router for subtitle translation, shared by the parallel batch workers. It reuses the dubbing [GeminiKeyPool]:
@@ -143,7 +148,18 @@ class GeminiTranslateRouter internal constructor(
                 throw GeminiExhaustedException(null, "وصلت للحد اليومي اللي حددته لـ${stage.ar} (${it.stageLimit(stage)} طلب)")
             }
             val skip = failures.filterValues { it >= maxFailuresPerModel }.keys
-            val pick = pick(skip) ?: if (skip.isNotEmpty()) throw GeminiUnavailableException() else exhausted()
+            val pick = pick(skip) ?: if (skip.isNotEmpty()) throw GeminiUnavailableException() else {
+                // Every lane rests, but the soonest one comes back within minutes: wait for it (visible countdown) instead of stopping.
+                val back = pool.soonestLaneRetryMs(models)
+                if (back == null || back > MAX_WAIT_ALL_PARKED_MS) exhausted()
+                val until = wallClock() + back + MARGIN_MS
+                while (wallClock() < until) {
+                    check()
+                    onEvent(GeminiTranslateEvent.Waiting(((until - wallClock() + 999) / 1000).toInt().coerceAtLeast(1), 1, keyCount, models.first(), busy = false))
+                    sleep(1_000L)
+                }
+                continue
+            }
             waitUntil(pick)
             val lane = pick.key to pick.model
             // Reported on every request, so the card always shows the key and model that is working right now.
@@ -197,14 +213,16 @@ class GeminiTranslateRouter internal constructor(
                 r.status == 429 -> {
                     val q = geminiQuota(errorDetails(r.body), r.retryAfterMs)
                     val textDaily = r.body.contains("PerDay", true) || r.body.contains("limit: 0")
-                    if (q.projectWide || q.kind == GeminiQuotaKind.PROJECT || r.body.contains("billing", true)) {
+                    // A per-minute limit that Google words per project is still only a minute: park a whole day only when it is a day.
+                    val shortOnly = q.kind == GeminiQuotaKind.SHORT || q.kind == GeminiQuotaKind.UNKNOWN
+                    if ((q.projectWide && !shortOnly) || q.kind == GeminiQuotaKind.PROJECT || r.body.contains("billing", true)) {
                         parkKey(nextGeminiDailyReset(now)); Outcome.PARKED
                     } else if (q.kind == GeminiQuotaKind.DAILY || q.kind == GeminiQuotaKind.ZERO || textDaily) {
                         parkQuota(pick.key, pick.model, nextGeminiDailyReset(now)); Outcome.PARKED
-                    } else if (q.kind == GeminiQuotaKind.UNKNOWN && n >= GeminiRest.BARE_LIMIT_STREAK) {
+                    } else if (q.kind == GeminiQuotaKind.UNKNOWN && n >= BARE_STREAK) {
                         // Google's bare "Resource has been exhausted (e.g. check quota)" three times in a row on this key and
                         // model with no success between is a spent quota, not a busy minute: rest it so the others work.
-                        parkQuota(pick.key, pick.model, now + GeminiRest.BARE_LIMIT_MS); Outcome.PARKED
+                        parkQuota(pick.key, pick.model, now + BARE_REST_MS); Outcome.PARKED
                     } else {
                         // A per-minute limit, or a bare 429 that may be one: wait about a minute, a bit longer if it repeats.
                         val base = (q.waitMs ?: r.retryAfterMs ?: 60_000L).coerceAtLeast(1_000L) + MARGIN_MS
@@ -263,6 +281,6 @@ internal fun geminiStatusText(ev: GeminiTranslateEvent?, done: Int, total: Int):
             (if (ev.busy) "جمناي مشغول، هستنى ${ev.seconds} ثانية وأكمّل من نفس المكان" else
                 "وصلنا لحد الدقيقة، هستنى ${ev.seconds} ثانية وأكمّل من نفس المكان") + " · مفتاح ${ev.key} من ${ev.keyCount} · $lines"
         is GeminiTranslateEvent.Failed -> "جمناي · ${ev.model} فشل (${ev.note}) · $lines"
-        GeminiTranslateEvent.Exhausted -> "حصة جمناي اليومية خلصت على كل المفاتيح، بكمّل بـ Groq · $lines"
+        GeminiTranslateEvent.Exhausted -> "حصة جمناي خلصت على كل المفاتيح · الترجمة بتقف والتقدم محفوظ · $lines"
     }
 }

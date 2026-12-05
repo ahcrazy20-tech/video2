@@ -261,7 +261,12 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
         // Gemini ran out of quota: keyed providers may still help, but MyMemory (5K words/day, per line) must never be the
         // reason a job fails; the job stops with Gemini's own message and resumes from its checkpoint later.
         var geminiOut: GeminiExhaustedException? = null
+        // With Gemini keys saved, translation stays on Gemini alone (other models would lose the shared context and style),
+        // unless the user explicitly picked another provider for this job.
+        val geminiOnly = gemini != null && gemini.hasKeys &&
+            (preferred == TranslatorProvider.AUTO || preferred == TranslatorProvider.GEMINI)
         val usable = order.filter { it.supportedOnAndroid &&
+            (!geminiOnly || it == TranslatorProvider.GEMINI) &&
             if (it.keyId == null) allowKeyless || it != TranslatorProvider.MYMEMORY else settings.hasKey(it.id) }
         for (p in usable) {
             if (p == TranslatorProvider.MYMEMORY && geminiOut != null) continue
