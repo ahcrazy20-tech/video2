@@ -148,8 +148,22 @@ internal fun validateGeminiPlan(plan: DubPlan) {
     }
 }
 
+/**
+ * Sung lyrics (the transcriber starts them with ♪) and whole-line sound captions such as "[music]" are not speech: the
+ * dub leaves that slot empty so the original singing and sound stay, and no quota is spent on them.
+ * Reactions that have a vocal tag ("[laughs]") are still spoken as reactions.
+ */
+internal fun isSungOrSoundCaption(text: String): Boolean {
+    val t = text.replace(subtitleFormatting, "").trim()
+    if (t.isEmpty()) return false
+    if (t.first() == '♪' || t.last() == '♪' || t.startsWith("🎵") || t.first() == '♫' || t.last() == '♫') return true
+    if (t.startsWith('[') && t.endsWith(']') && standaloneReaction(t) == null) return true
+    return false
+}
+
 internal fun GeminiDirection.take(line: DubLine, options: GeminiOptions): GeminiTake? {
     if (!options.consented) throw DubFailure(DubIssue.GEMINI_CONSENT)
+    if (isSungOrSoundCaption(line.text)) return null
     val text = speechText(line.text)
     val caption = standaloneReaction(text)
     if (caption != null && !options.reactions) return null // Explicitly disabled, silent in this slot.

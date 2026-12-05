@@ -36,6 +36,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #158 Dubbing leaves sung (♪) lines and [sound] captions with the original sound: no TTS, no quota spent
 - #157 Storage: free space, saved dub progress and translation cache shown separately; "Purge temp" no longer wipes dub progress; clear dub progress with confirm
 - #156 Glossary: import from a text file (merged by word) and export/share the list
 - #155 Pronunciation list for dubbing: "word = spelling" applied to every voice (Gemini and backups), whole words only
