@@ -185,3 +185,22 @@ private fun PlayerDialog(ar: Boolean, title: String, dismiss: () -> Unit, conten
     AlertDialog(onDismissRequest = dismiss, title = { Text(title) }, text = content, containerColor = V2.Card,
         confirmButton = { TextButton(onClick = dismiss) { Text(if (ar) "تم" else "Done", color = V2.Mint) } })
 }
+
+/** Three sliders for a dubbed video: the dub, the original sound under it, and the separated music (when it is on). */
+@Composable
+internal fun PlayerMixer(ar: Boolean, dubGain: Float, onDub: (Float) -> Unit, underPercent: Int, onUnder: (Int) -> Unit,
+                         musicGain: Float?, onMusic: (Float) -> Unit, dismiss: () -> Unit) {
+    PlayerDialog(ar, if (ar) "مازج الصوت" else "Sound mixer", dismiss) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text((if (ar) "صوت الدبلجة: " else "Dub voice: ") + "${(dubGain * 100).toInt()}%", style = MaterialTheme.typography.titleSmall)
+            androidx.compose.material3.Slider(dubGain, onDub, valueRange = 0.2f..1f)
+            Text((if (ar) "الصوت الأصلي تحت الدبلجة: " else "Original under the dub: ") + "$underPercent%", style = MaterialTheme.typography.titleSmall)
+            androidx.compose.material3.Slider(underPercent.toFloat(), { onUnder(it.toInt()) }, valueRange = 0f..60f)
+            if (musicGain != null) {
+                Text((if (ar) "الموسيقى والمؤثرات: " else "Music and effects: ") + "${(musicGain * 100).toInt()}%", style = MaterialTheme.typography.titleSmall)
+                androidx.compose.material3.Slider(musicGain, onMusic, valueRange = 0f..1f)
+            }
+            Text(if (ar) "الأرقام بتتحفظ للتشغيل الجاي." else "Levels are remembered for next time.", color = V2.TextDim, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
