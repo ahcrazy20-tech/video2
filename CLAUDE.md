@@ -36,6 +36,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #163 Review cards: save the current caption line from the player, spaced-repetition review (Leitner boxes)
 - #162 Skip intro/recap: save an A-B part once per show, a Skip button appears at the same place in other episodes
 - #161 Player: optional word-by-word caption highlight (estimated from cue time and word length)
 - #160 Player sound mixer: sliders for dub voice, original under the dub and separated music (saved)

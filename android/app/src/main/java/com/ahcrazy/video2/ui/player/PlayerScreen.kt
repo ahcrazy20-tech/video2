@@ -350,6 +350,8 @@ fun PlayerScreen(
     val seriesKey = remember(video?.title) { video?.title?.let { com.ahcrazy.video2.core.dubbing.SeriesKey.of(it) } }
     val skipPrefs = remember(ctx) { ctx.getSharedPreferences("series-skip", Context.MODE_PRIVATE) }
     var skipRanges by remember(seriesKey) { mutableStateOf(com.ahcrazy.video2.core.util.SkipRanges.parse(seriesKey?.let { skipPrefs.getString(it, "") })) }
+    val flashStore = remember(ctx) { com.ahcrazy.video2.data.FlashcardStore(ctx) }
+    var showCards by remember { mutableStateOf(false) }
     var wordLight by remember { mutableStateOf(captionPrefs.getBoolean("wordLight", false)) }
     var dubGain by remember { mutableStateOf(captionPrefs.getFloat("dubGain", 1f).coerceIn(0.2f, 1f)) }
     var musicGain by remember { mutableStateOf(captionPrefs.getFloat("musicGain", 1f).coerceIn(0f, 1f)) }
@@ -649,6 +651,20 @@ fun PlayerScreen(
                 PlayerTool(Icons.Filled.ClosedCaption, if (ar) "تمييز الكلمة أثناء النطق (تقديري)" else "Word highlight while spoken (estimate)", if (wordLight) on else off) {
                     wordLight = !wordLight; captionPrefs.edit().putBoolean("wordLight", wordLight).apply(); dismiss()
                 }.takeIf { cues.isNotEmpty() },
+                PlayerTool(Icons.Filled.Add, if (ar) "احفظ السطر الحالي ككارت مراجعة" else "Save the current line as a review card") {
+                    val front = SrtCodec.cueAt(cues, at)
+                    val back = SrtCodec.cueAt(cues, at, translated = true)
+                    val before = flashStore.load()
+                    val after = if (front != null && back != null) com.ahcrazy.video2.core.util.Flashcards.add(before, front, back, video?.title.orEmpty()) else before
+                    if (after.size > before.size) flashStore.save(after)
+                    notice = when {
+                        front == null || back == null -> if (ar) "مفيش سطر مترجم دلوقتي" else "No translated line right now"
+                        after.size > before.size -> if (ar) "الكارت اتحفظ" else "Card saved"
+                        else -> if (ar) "الكارت ده محفوظ قبل كده" else "Already saved"
+                    }
+                    dismiss()
+                }.takeIf { cues.isNotEmpty() },
+                PlayerTool(Icons.Filled.School, if (ar) "راجع كروت المراجعة" else "Review cards") { showCards = true; dismiss() },
                 PlayerTool(Icons.Filled.Search, if (ar) "بحث في الترجمة" else "Search captions", enabled = playback.seekable) { panel = Panel.SEARCH }.takeIf { cues.isNotEmpty() },
                 PlayerTool(Icons.Filled.AutoAwesome, if (ar) "المساعد الذكي: ملخص وأسئلة" else "Smart assistant") { panel = Panel.ASSISTANT }
                     .takeIf { video != null && cues.isNotEmpty() },
@@ -771,6 +787,7 @@ fun PlayerScreen(
         }
         null -> Unit
     }
+    if (showCards) FlashcardReview(flashStore, ar) { showCards = false }
 }
 
 /** A short flash on the tapped side confirming a ten second jump. */
