@@ -36,6 +36,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #161 Player: optional word-by-word caption highlight (estimated from cue time and word length)
 - #160 Player sound mixer: sliders for dub voice, original under the dub and separated music (saved)
 - #159 Short dub lines (<=40 chars) are shared between episodes (same voice/tone/words): no new TTS request; storage screen now reads the real dub-progress folder
 - #158 Dubbing leaves sung (♪) lines and [sound] captions with the original sound: no TTS, no quota spent

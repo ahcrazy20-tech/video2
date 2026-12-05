@@ -147,20 +147,33 @@ internal fun PlayerCaptionSearch(ar: Boolean, cues: List<SubCue>, dismiss: () ->
 }
 
 @Composable
-internal fun PlayerCaptionLines(original: String?, translated: String?, size: Int, style: CaptionStyle = CaptionStyle()) {
+internal fun PlayerCaptionLines(original: String?, translated: String?, size: Int, style: CaptionStyle = CaptionStyle(),
+                                originalLit: Int = -1, translatedLit: Int = -1) {
     if (original == null && translated == null) return
     Column(Modifier.widthIn(max = 700.dp).padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        original?.let { PlayerCaptionLine(it, size, Color.White, style.background) }
-        translated?.let { PlayerCaptionLine(it, size, Color(style.color.argb), style.background) }
+        original?.let { PlayerCaptionLine(it, size, Color.White, style.background, originalLit) }
+        translated?.let { PlayerCaptionLine(it, size, Color(style.color.argb), style.background, translatedLit) }
     }
 }
 
 @Composable
-private fun PlayerCaptionLine(text: String, size: Int, color: Color, background: CaptionBackground) {
+private fun PlayerCaptionLine(text: String, size: Int, color: Color, background: CaptionBackground, lit: Int = -1) {
     // Without a box, a soft shadow keeps the text readable over bright pictures.
     val shadow = Shadow(Color.Black, Offset(0f, 2f), blurRadius = 6f).takeIf { background != CaptionBackground.SOLID }
-    Text(text, Modifier.clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = background.alpha))
+    // With word highlighting the words reached so far are bright and the rest dimmer (an estimate, see Karaoke).
+    val shown: androidx.compose.ui.text.AnnotatedString = if (lit < 0) androidx.compose.ui.text.AnnotatedString(text) else {
+        val words = text.split(' ').filter { it.isNotEmpty() }
+        androidx.compose.ui.text.buildAnnotatedString {
+            words.forEachIndexed { i, w ->
+                if (i > 0) append(' ')
+                pushStyle(androidx.compose.ui.text.SpanStyle(color = if (i < lit) color else color.copy(alpha = 0.45f)))
+                append(w)
+                pop()
+            }
+        }
+    }
+    Text(shown, Modifier.clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = background.alpha))
         .padding(horizontal = 10.dp, vertical = 3.dp), color = color, fontSize = size.sp, lineHeight = (size + 4).sp,
         maxLines = 3, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, style = TextStyle(shadow = shadow))
 }

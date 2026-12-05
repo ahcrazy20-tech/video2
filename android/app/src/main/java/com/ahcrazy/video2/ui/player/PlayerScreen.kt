@@ -347,6 +347,7 @@ fun PlayerScreen(
     val inSpoken = isDubSpeaking(spokenRanges, position)
     val audibleDub = dubActive && playback.playing && dubPlayback?.playing == true && inSpoken
     val underDub by app.settings.originalUnderDub.collectAsStateWithLifecycle(12)
+    var wordLight by remember { mutableStateOf(captionPrefs.getBoolean("wordLight", false)) }
     var dubGain by remember { mutableStateOf(captionPrefs.getFloat("dubGain", 1f).coerceIn(0.2f, 1f)) }
     var musicGain by remember { mutableStateOf(captionPrefs.getFloat("musicGain", 1f).coerceIn(0f, 1f)) }
     // With a separated music track under a finished dub, the original (voices included) is only needed where a caption is
@@ -603,9 +604,15 @@ fun PlayerScreen(
             }
         }
     }, captions = {
-        if (!pip && subMode != SubMode.OFF && playback.error == null) PlayerCaptionLines(
-            if (subMode != SubMode.TRANSLATED) SrtCodec.cueAt(cues, at) else null,
-            if (subMode != SubMode.ORIGINAL) SrtCodec.cueAt(cues, at, translated = true) else null, subSize, captionStyle)
+        if (!pip && subMode != SubMode.OFF && playback.error == null) {
+            if (wordLight) {
+                val o = if (subMode != SubMode.TRANSLATED) com.ahcrazy.video2.core.util.Karaoke.at(cues, at) else null
+                val t = if (subMode != SubMode.ORIGINAL) com.ahcrazy.video2.core.util.Karaoke.at(cues, at, translated = true) else null
+                PlayerCaptionLines(o?.text, t?.text, subSize, captionStyle, o?.lit ?: -1, t?.lit ?: -1)
+            } else PlayerCaptionLines(
+                if (subMode != SubMode.TRANSLATED) SrtCodec.cueAt(cues, at) else null,
+                if (subMode != SubMode.ORIGINAL) SrtCodec.cueAt(cues, at, translated = true) else null, subSize, captionStyle)
+        }
     }, deck = {
         PlayerDeck(ar, clock, playback.duration,
             if (playback.duration > 0) (buffered.toDouble() / playback.duration).toFloat() else 0f,
@@ -631,6 +638,9 @@ fun PlayerScreen(
                 PlayerTool(Icons.Filled.ClosedCaption, if (ar) "الترجمة" else "Captions",
                     if (cues.isNotEmpty()) (if (ar) subMode.ar else subMode.en) else (if (ar) "مفيش ترجمة محفوظة للملف ده" else "No saved captions for this file"),
                     cues.isNotEmpty()) { panel = Panel.CAPTIONS },
+                PlayerTool(Icons.Filled.ClosedCaption, if (ar) "تمييز الكلمة أثناء النطق (تقديري)" else "Word highlight while spoken (estimate)", if (wordLight) on else off) {
+                    wordLight = !wordLight; captionPrefs.edit().putBoolean("wordLight", wordLight).apply(); dismiss()
+                }.takeIf { cues.isNotEmpty() },
                 PlayerTool(Icons.Filled.Search, if (ar) "بحث في الترجمة" else "Search captions", enabled = playback.seekable) { panel = Panel.SEARCH }.takeIf { cues.isNotEmpty() },
                 PlayerTool(Icons.Filled.AutoAwesome, if (ar) "المساعد الذكي: ملخص وأسئلة" else "Smart assistant") { panel = Panel.ASSISTANT }
                     .takeIf { video != null && cues.isNotEmpty() },
