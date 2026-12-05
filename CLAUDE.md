@@ -36,6 +36,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #153 Fix translation stuck at 95%: proofreading pass shows progress, can be stopped, gives up after a short wait or on quota, runs once (saved on resume)
 - #152 Translation: per-minute 429s no longer park keys for long, all-rested lanes wait up to 35 min; when Gemini runs out the job pauses and the card offers Resume (wait for Gemini) or Continue with Groq
 - #151 Fix translation: Gemini quota exhaustion no longer spills to MyMemory (job pauses, progress kept); Resume right after Stop now works
 - #150 Settings and pickers redesign: bottom-sheet pickers, animated groups, search with empty state, status chips, haptics

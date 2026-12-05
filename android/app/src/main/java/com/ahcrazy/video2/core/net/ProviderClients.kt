@@ -226,6 +226,7 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
                               models: List<String>? = null,
                               paceMs: Long = com.ahcrazy.video2.data.GEMINI_TRANSLATE_PACE_MS,
                               stage: UsageStage = UsageStage.TRANSLATE,
+                              maxWaitMs: Long = Long.MAX_VALUE,
                               onEvent: (GeminiTranslateEvent) -> Unit = {}): GeminiTranslateRouter {
         val keys = AppSettings.geminiSlots.mapNotNull { slot -> settings.getKey(slot)?.let { slot to it } }.distinctBy { it.second }
         val slots = keys.map { (slot, key) -> GeminiKeyPool.label(slot, key) }
@@ -234,7 +235,7 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
         // best model's quota for translation. Keys are used round-robin so the nine projects' quotas wear evenly.
         val chain = models ?: if (stage == UsageStage.DUB_ANALYSIS) ModelChain.liteFirst("gemini") else ModelChain.modelsFor("gemini", "gemini-2.5-flash")
         return GeminiTranslateRouter(keys.map { it.second }, chain, pool, paceMs = paceMs,
-            check = check, onEvent = onEvent, stage = stage, spread = true, send = chat::geminiAttempt)
+            check = check, onEvent = onEvent, stage = stage, spread = true, send = chat::geminiAttempt, maxWaitMs = maxWaitMs)
     }
 
     fun translateBatch(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider,
