@@ -273,6 +273,14 @@ class TranslationManager internal constructor(
     @Synchronized fun resume(id: String) {
         val job = _jobs.value.firstOrNull { it.id == id && it.phase in RESUMABLE } ?: return
         moonshineRetryIssue(job)?.let { failOffline(id, it); return }
+        // Stopped a moment ago: the old worker may still be unwinding (blocked in a request or a wait). Starting now would be
+        // ignored silently, so wait for it to finish, then start again from the checkpoint.
+        val old = cloudWorkers[id]
+        if (job.mode == TranslationMode.CLOUD && old != null) {
+            patch(id, progressOnly = true) { it.copy(message = "بيوقف الشغل السابق وبعدها هيكمل…") }
+            scope.launch { old.join(); synchronized(this@TranslationManager) { cloudWorkers.remove(id, old) }; resume(id) }
+            return
+        }
         when (job.mode) {
             TranslationMode.ON_DEVICE -> if (job.offlineIssue !in setOf(OfflineIssue.LANGUAGE.name, OfflineIssue.FAST_PAIR.name)) startOffline(job) else Unit
             TranslationMode.CLOUD -> startCloud(job)
