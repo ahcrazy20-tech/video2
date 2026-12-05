@@ -22,6 +22,9 @@ data class TranslationContext(
 object TranslationPrompts {
     /** Lines translated per request; the lines on each side are read-only context. */
     const val BATCH_LINES = 20
+    /** Gemini has room for long answers and its free quota counts requests, so it gets bigger batches (a misaligned reply is halved by the caller). */
+    const val GEMINI_BATCH_LINES = 50
+    fun batchLines(geminiFirst: Boolean): Int = if (geminiFirst) GEMINI_BATCH_LINES else BATCH_LINES
     private const val BEFORE_LINES = 3
     private const val AFTER_LINES = 3
     private const val SAMPLE_CHARS = 6_000
