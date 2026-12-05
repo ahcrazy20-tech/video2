@@ -23,6 +23,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ahcrazy.video2.core.net.UsageLedger
 import com.ahcrazy.video2.core.net.UsageStage
+import com.ahcrazy.video2.core.net.usageKey
+import kotlinx.coroutines.withContext
 import com.ahcrazy.video2.ui.components.GlassCard
 import com.ahcrazy.video2.ui.theme.V2
 import com.ahcrazy.video2.ui.theme.glassSurface
@@ -83,6 +85,29 @@ internal fun UsageScreen(ar: Boolean, ledger: UsageLedger?, probe: (suspend () -
                         scope.launch { report = runCatching { probe() }.getOrElse { listOf("فشل الفحص: ${it.message}") }; running = false }
                     }, enabled = !running) { Text(if (running) (if (ar) "بيفحص…" else "Checking…") else (if (ar) "افحص دلوقتي" else "Check now")) }
                     report?.forEach { Text(it, fontSize = 12.sp) }
+                }
+            }
+        }
+        // Rough capacity of today's voice quota: every Google project gives about 10 requests per speech model per day.
+        val projects by produceState(0, tick > 0) {
+            value = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val settings = (ctx.applicationContext as com.ahcrazy.video2.Video2Application).settings
+                    com.ahcrazy.video2.data.AppSettings.geminiSlots.filter { settings.hasKey(it) }
+                        .map { slot -> ledger.peers(usageKey(slot)).minOrNull() ?: slot }.distinct().size
+                }.getOrDefault(0)
+            }
+        }
+        if (projects > 0) {
+            val speechModels = 4
+            val capacity = projects * speechModels * com.ahcrazy.video2.core.dubbing.GEMINI_REQUESTS_PER_LANE_PER_DAY
+            val used = rows.filter { it.stage == UsageStage.TTS }.sumOf { it.ok }
+            GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(if (ar) "طاقة الصوت النهاردة" else "Today's voice capacity", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(if (ar) "$projects مشروع × $speechModels موديل صوت × 10 طلبات = حوالي $capacity طلب. اتسخدم $used، فاضل حوالي ${(capacity - used).coerceAtLeast(0)} (الطلب الواحد لحد 12 سطر)."
+                        else "$projects projects × $speechModels speech models × 10 requests ≈ $capacity requests. Used $used, about ${(capacity - used).coerceAtLeast(0)} left (one request carries up to 12 lines).",
+                        fontSize = 12.sp, color = V2.TextDim)
                 }
             }
         }
