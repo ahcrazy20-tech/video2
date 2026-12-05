@@ -217,6 +217,13 @@ fun PlayerScreen(
     val dub = remember(player, dubPath) {
         dubPath?.let { path -> ExoPlayer.Builder(ctx).build().apply { setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))); prepare() } }
     }
+    val profilePref by app.settings.outputProfile.collectAsStateWithLifecycle("auto")
+    val outputProfile = remember(profilePref, dub) { OutputProfile.of(profilePref) }
+    val effectiveProfile = outputProfile.resolved(remember(outputProfile) { OutputProfile.current(ctx) })
+    DisposableEffect(dub, effectiveProfile) {
+        val fx = dub?.let { attachVoiceGain(it.audioSessionId, effectiveProfile) }
+        onDispose { runCatching { fx?.release() } }
+    }
     var dubOn by remember(player, dub) { mutableStateOf(dub != null) }
     var dubPlayback by remember(dub) { mutableStateOf(dub?.playback()) }
     val canDub = dub != null
@@ -344,12 +351,12 @@ fun PlayerScreen(
     // on screen but no dubbed line covers it (a line the dub skipped). Otherwise smart ducking of the original is used.
     val musicMode = music != null && musicEnabled && musicPlayback?.error == null && dubActive && video?.dubbedInfo?.partial != true
     val undubbed = musicMode && !inSpoken && cues.any { position >= (it.startSec * 1000).toLong() && position < (it.endSec * 1000).toLong() }
-    LaunchedEffect(player, dub, music, muted, audibleDub, underDub, musicMode, undubbed) {
+    LaunchedEffect(player, dub, music, muted, audibleDub, underDub, musicMode, undubbed, effectiveProfile) {
         // If the dubbed file hasn't loaded, failed, or ended before the video, don't leave the original muted.
         // While the dub speaks the original can stay faintly audible (music and effects) at the chosen level.
         // Smooth ramp (about 0.25 s) so the music does not jump at every line boundary.
         music?.volume = if (muted || !musicMode) 0f else 1f
-        val target = if (muted) 0f else if (musicMode) (if (undubbed) 1f else 0f) else originalVolume(audibleDub, underDub)
+        val target = if (muted) 0f else if (musicMode) (if (undubbed) 1f else 0f) else originalVolume(audibleDub, (underDub * effectiveProfile.underScale).toInt())
         val from = player.volume
         if (kotlin.math.abs(target - from) > 0.01f) for (step in 1..5) {
             player.volume = from + (target - from) * step / 5f
@@ -639,6 +646,12 @@ fun PlayerScreen(
                     if (underDub == 0) (if (ar) "مكتوم" else "Muted") else "$underDub%") {
                     val next = UNDER_DUB_STEPS.firstOrNull { it > underDub } ?: UNDER_DUB_STEPS.first()
                     scope.launch { app.settings.setOriginalUnderDub(next) }
+                }.takeIf { canDub },
+                PlayerTool(Icons.Filled.VolumeUp, if (ar) "ضبط الصوت للمخرج" else "Sound for this output",
+                    (if (ar) outputProfile.titleAr else outputProfile.titleEn) +
+                        if (outputProfile == OutputProfile.AUTO) " · " + (if (ar) effectiveProfile.titleAr else effectiveProfile.titleEn) else "") {
+                    val next = OutputProfile.entries[(outputProfile.ordinal + 1) % OutputProfile.entries.size]
+                    scope.launch { app.settings.setOutputProfile(next.id) }
                 }.takeIf { canDub },
                 PlayerTool(Icons.Filled.Repeat, if (ar) "تكرار الفيديو" else "Repeat video", if (loop) on else off) {
                     loop = !loop; player.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF; dismiss()
