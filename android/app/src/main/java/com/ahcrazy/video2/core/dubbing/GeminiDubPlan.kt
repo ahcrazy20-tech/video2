@@ -137,7 +137,7 @@ private fun standaloneReaction(text: String): GeminiReaction? {
     return GeminiReaction.entries.firstOrNull { note in it.caption }
 }
 
-private fun speechText(text: String): String = text.replace(subtitleFormatting, "").replace(whitespace, " ").trim()
+private fun speechText(text: String): String = Pronunciation.apply(text.replace(subtitleFormatting, "").replace(whitespace, " ").trim())
     // Only allow our own vocal tags and backchannel syntax in TTS. The saved SRT itself is untouched.
     .replace('<', '‹').replace('>', '›').replace('|', '｜')
 
