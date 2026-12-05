@@ -146,14 +146,16 @@ internal class TtsScheduler(
     private fun live(r: LaneRuntime) = r.state != LaneState.RETIRED
     private fun liveModels() = runtime.values.filter(::live).map { it.lane.model }.toSet()
 
-    private fun retire(lane: TtsLane, untilMs: Long, persist: Boolean = true, probe: Boolean = false, error: LaneError? = null) {
+    private fun retire(lane: TtsLane, untilMs: Long, persist: Boolean = true, probe: Boolean = false, error: LaneError? = null,
+                       /** For a limit Google named as daily/zero/project: no probe before this wall-clock time (the quota reset). */
+                       probeNotBeforeMs: Long = 0L) {
         val r = runtime.getValue(lane)
         r.state = LaneState.RETIRED
         r.until = untilMs
         r.suspect = false
         if (error != null) r.error = error
         if (probe) {
-            r.probeAt = wallClock() + r.probeGap
+            r.probeAt = maxOf(wallClock() + r.probeGap, probeNotBeforeMs)
             r.probeGap = (r.probeGap * 2).coerceAtMost(PROBE_MAX_MS)
         } else r.probeAt = 0L
         if (persist) park(lane, untilMs)
@@ -343,7 +345,8 @@ internal class TtsScheduler(
                             if (quota?.projectWide == true || quota?.kind == GeminiQuotaKind.PROJECT) sameProject(other, r.lane)
                             else other == r.lane || (other.model == r.lane.model && sameProject(other, r.lane))
                         }
-                        affected.forEach { retire(it, reset, probe = true, error = laneError) }
+                        // Google named this limit as a daily one: a probe before the reset would only spend a request on a refusal.
+                        affected.forEach { retire(it, reset, probe = true, error = laneError, probeNotBeforeMs = reset) }
                     }
                     else -> {
                         r.shortLimits++
