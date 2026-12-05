@@ -281,6 +281,6 @@ internal fun geminiStatusText(ev: GeminiTranslateEvent?, done: Int, total: Int):
             (if (ev.busy) "جمناي مشغول، هستنى ${ev.seconds} ثانية وأكمّل من نفس المكان" else
                 "وصلنا لحد الدقيقة، هستنى ${ev.seconds} ثانية وأكمّل من نفس المكان") + " · مفتاح ${ev.key} من ${ev.keyCount} · $lines"
         is GeminiTranslateEvent.Failed -> "جمناي · ${ev.model} فشل (${ev.note}) · $lines"
-        GeminiTranslateEvent.Exhausted -> "حصة جمناي خلصت على كل المفاتيح · الترجمة بتقف والتقدم محفوظ · $lines"
+        GeminiTranslateEvent.Exhausted -> "حصة جمناي خلصت على كل المفاتيح · التقدم محفوظ، استنى جمناي أو اختار «كمّل بـ Groq» · $lines"
     }
 }
