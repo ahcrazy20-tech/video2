@@ -485,7 +485,17 @@ class TranslationManager internal constructor(
                 ensureActive()
                 CueJson.write(checkpoint, snapshot())
                 cues = CueJson.read(checkpoint)
-                cues = reviewTranslation(job, cues, target)
+                // The proofreading pass is optional and runs once: a finished (or given-up) pass is saved so a resume skips it.
+                val reviewMark = File(dir, "review-${target.code}.done")
+                if (!reviewMark.exists()) {
+                    cues = reviewTranslation(job, cues, target, check = { ensureActive() }) { n, total ->
+                        patch(job.id, progressOnly = true) { it.copy(phase = TranslationPhase.TRANSLATING, progress = 0.95 + 0.02 * n / total.coerceAtLeast(1),
+                            message = "براجع الترجمة ($n/$total) — اختياري، ممكن توقفه وتاخد النتيجة") }
+                    }
+                    ensureActive()
+                    CueJson.write(checkpoint, cues)
+                    reviewMark.writeText("1")
+                }
                 // The speech was not heard by Gemini (a text-only engine, or Gemini ran out): estimate the notes from the dialogue.
                 if (cues.none { it.speaker.isNotBlank() }) {
                     patch(job.id, progressOnly = true) { it.copy(message = "بحلّل المتحدثين والنبرة من النص") }
@@ -554,19 +564,29 @@ class TranslationManager internal constructor(
      * Second pass over the finished translation by a language model (names, numbers, gender, tone across the whole video).
      * A batch that fails, comes back misaligned or changes numbers is left as it was: this step never fails the job.
      */
-    private fun reviewTranslation(job: TranslationJob, cues: List<SubCue>, target: SubLang): List<SubCue> {
+    private fun reviewTranslation(job: TranslationJob, cues: List<SubCue>, target: SubLang, check: () -> Unit = {},
+                                  onStep: (Int, Int) -> Unit = { _, _ -> }): List<SubCue> {
         if (cues.none { it.translated.isNotBlank() }) return cues
         val (id, key) = chatProvider(job.translatorProvider) ?: return cues
-        val router = if (id == "gemini") translator.geminiRouter(geminiHealth, stage = UsageStage.REVIEW) else null
+        val router = if (id == "gemini") translator.geminiRouter(geminiHealth, check = check, stage = UsageStage.REVIEW, maxWaitMs = 25_000L) else null
         val notesFile = File(File(root, job.id), "notes-${target.code}.txt")
         val system = TranslationReview.system(target.englishName, if (notesFile.isFile) notesFile.readText() else "",
             Glossary.forPrompt(glossaryText, target.code))
         val out = ArrayList<SubCue>(cues.size)
-        for (batch in cues.chunked(if (id == "gemini") TranslationReview.GEMINI_BATCH else TranslationReview.BATCH)) {
-            val revised = runCatching {
+        val batches = cues.chunked(if (id == "gemini") TranslationReview.GEMINI_BATCH else TranslationReview.BATCH)
+        var gaveUp = false
+        for ((n, batch) in batches.withIndex()) {
+            check()
+            onStep(n + 1, batches.size)
+            // Out of quota or Gemini unreachable: the rest of this optional pass is skipped, the translation is already complete.
+            val revised = if (gaveUp) null else try {
                 SubtitleText.parseNumbered(chatVia(id, key, system,
                     TranslationReview.user(batch.map { it.original }, batch.map { it.translated }), router), batch.size)
-            }.getOrNull()
+            } catch (e: CancellationException) { throw e
+            } catch (e: android.os.OperationCanceledException) { throw e
+            } catch (e: GeminiExhaustedException) { gaveUp = true; null
+            } catch (e: GeminiUnavailableException) { gaveUp = true; null
+            } catch (e: Exception) { null }
             out += if (revised == null) batch else batch.mapIndexed { i, c ->
                 if (TranslationReview.accept(c.original, c.translated, revised[i])) c.copy(translated = revised[i]) else c
             }

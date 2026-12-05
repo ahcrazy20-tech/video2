@@ -71,6 +71,8 @@ class GeminiTranslateRouter internal constructor(
     /** true: each request starts at the next key (round-robin), so every project's daily quota wears evenly and parallel workers use different projects. */
     private val spread: Boolean = false,
     private val send: (secret: String, model: String, system: String, user: String) -> GeminiAttempt,
+    /** An optional step (proofreading) must not sit in long waits: a wait longer than this gives up with [GeminiUnavailableException]. */
+    private val maxWaitMs: Long = Long.MAX_VALUE,
 ) {
     private val lock = Any()
     private val cooling = HashMap<Pair<Int, String>, Long>()
@@ -151,7 +153,7 @@ class GeminiTranslateRouter internal constructor(
             val pick = pick(skip) ?: if (skip.isNotEmpty()) throw GeminiUnavailableException() else {
                 // Every lane rests, but the soonest one comes back within minutes: wait for it (visible countdown) instead of stopping.
                 val back = pool.soonestLaneRetryMs(models)
-                if (back == null || back > MAX_WAIT_ALL_PARKED_MS) exhausted()
+                if (back == null || back > MAX_WAIT_ALL_PARKED_MS || back > maxWaitMs) exhausted()
                 val until = wallClock() + back + MARGIN_MS
                 while (wallClock() < until) {
                     check()
@@ -256,6 +258,7 @@ class GeminiTranslateRouter internal constructor(
         while (true) {
             val left = pick.readyAt - wallClock()
             if (left <= 0) return
+            if (left > maxWaitMs) throw GeminiUnavailableException()
             check()
             // Routine pacing stays silent; a real wait shows a countdown.
             if (left >= 3_000) onEvent(GeminiTranslateEvent.Waiting(((left + 999) / 1000).toInt(), pick.key + 1, keyCount, pick.model,
