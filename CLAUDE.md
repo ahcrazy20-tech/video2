@@ -1,0 +1,83 @@
+# CLAUDE.md — kader / Video2 (Android app + iOS twin)
+
+Read this first. Open only the files you need; do not scan the whole repo.
+The user (AHMED) writes Egyptian Arabic: reply in Arabic.
+
+## Standing rules (from the user)
+- Work on ONE PR at a time, built on the latest `main`. Never run parallel PRs touching the same code.
+- Merge each PR after CI is green, without asking again. Final APK is published by the main build.
+- Never shrink the APK (no R8/minify). Keep the signing key as is. Keep the iOS code (`Video2/`, `Video2.xcodeproj`).
+- Dubbing: no voice cloning. Male speakers get male voices, female get female. Never dub with a single voice unless it is the last resort.
+- Gemini free tier is tiny (about 10 TTS lines/day and 3/min per key per model); the user has 5 keys in 3 projects. Respect rotation/quota code.
+- Every PR appends ONE line to the changelog below (number + title + one short note).
+- Code is only compiled by CI (no local Android SDK in cloud sessions). Watch for `internal` visibility errors on public functions.
+
+## Where things live
+Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are relative to it). Tests: `android/app/src/test/java/com/ahcrazy/video2/`.
+- Transcription: `data/GeminiTranscriber.kt`, `data/offline/OfflinePipeline.kt` (local Whisper, `transcribeOnly`), `data/AudioExtractor.kt`, `data/AudioTranscode.kt`, `data/EmotionTagger.kt` (SenseVoice tone).
+- Translation: `data/TranslationManager.kt`, `core/net/TranslateClient` in `ProviderClients.kt`, `data/GeminiTranslateRouter.kt`, `core/net/TranslationCache.kt`, `core/util/TranslationContext.kt`, `Glossary.kt`, `SeriesMemory.kt`, `LearnedEdits.kt`, `data/GeminiVision.kt` (scene brief), `data/OnScreenText.kt`, `QualityScore.kt`.
+- Dubbing core: `core/dubbing/` (plan, fit, review/director, quota planner, series voices, cinematic fx, pitch gender, speaker unify); engines/orchestration in `data/dubbing/` (`GeminiDubApi`, `GeminiDubSession`, `DubRender`, `DubExport`, `DubResume`, `DubShorten`, `Azure*`, `EdgeTtsEngine`, `GroqDubEngine`, `GoogleCloudTts`, `CinematicAnalysis`).
+- TTS providers: Gemini (`GeminiDubApi`, `GeminiTtsScheduler`), Azure (`AzureDubEngine`, `AzureCharCounter` 480k/month then Edge), Edge (`EdgeTtsEngine`), Groq Orpheus (`GroqDubEngine`, needs terms accepted), Google Cloud, Android system TTS (`AndroidDubEngine`).
+- Key rotation / quota: `data/dubbing/GeminiKeyPool.kt`, `GeminiKeyMeta.kt`, `GeminiDubRouting.kt`, `core/dubbing/QuotaPlanner.kt`, `QuotaMode.kt`, `core/net/UsageLedger.kt`, `UsageReport.kt`, `data/UsageReportReceiver.kt`.
+- Cinematic fx: `core/dubbing/CinematicFx.kt`, `data/dubbing/CinematicAnalysis.kt` (applied in `DubRender`). Music/effects separation: `data/separation/`.
+- Player: `ui/player/` (`PlayerScreen`, `OutputProfile` loudness, `DubDucking`, `AssistantSheet` = video chat assistant, `PlaybackService`).
+- Library/home: `ui/library/` (`LibraryScreen`, `HomeLive` strip, `SubtitleTracksSheet`), `data/LibraryStore.kt`, `data/backup/`, `data/JobNotifier.kt`.
+- Downloads/HLS: `data/DownloadManager.kt`, `Hls.kt`, `HlsAudioJoin.kt` (joins HLS folders for analysis/export), `ui/browser/`, `ui/downloads/`.
+- Settings: `data/AppSettings.kt`, `ui/settings/` (keys in `ApiKeysScreen`, `UsageScreen`). Updater: `data/AppUpdater.kt`, `ui/UpdatePrompt.kt`. Crash reports (opt-in, needs user's service account): `data/CrashReports.kt`.
+- UI for dubbing/translate: `ui/dubbing/`, `ui/translate/`.
+- iOS twin: `Video2/`, README.md describes it.
+
+## CI and build gotchas
+- Workflow `.github/workflows/build-android.yml`: unit tests, then debug APK; on main it publishes release tag `android-vNNN` (about 10 min after merge). `build.yml` builds the iOS IPA.
+- Robolectric artifact download flakes in CI (infra): rerun failed jobs, do not skip tests: `gh api -X POST repos/ahcrazy20-tech/video2/actions/runs/{run_id}/rerun-failed-jobs`.
+- Unit tests touching `org.json` or `android.content.Intent` need `@RunWith(RobolectricTestRunner::class)` + `@Config(sdk=[34])`; prefer plain strings to avoid Robolectric.
+- `sumOf` on Int lambdas can be ambiguous: annotate the type.
+- `PipelineSmokeTest` is the end-to-end CI test with fakes.
+- Each CI run is about 8–12 min; re-run only what failed.
+
+## Changelog (newest first, one line per PR)
+- #141 Show on TV via system screen cast (mirroring only; real Chromecast needs muxed dubbed export) + PipelineSmokeTest
+- #140 Daily per-key Gemini usage report (8 PM notification)
+- #139 Translation cache (disk) so same lines are never translated twice
+- #138 Loudness presets for dub voice (auto/headphones/phone/tv)
+- #137 Cap cinematic fx strength with measured limits
+- #136 Fix finished dub shown as paused
+- #135 Long-video analysis split across keys in parallel
+- #134 Scene brief and on-screen text on HLS videos
+- #133 Opt-in crash reports (needs user's Firestore service account)
+- #132 Per-show voice memory (SeriesVoices)
+- #131 Director judges tone of hardest lines
+- #130 Home strip with live progress + rich finished notifications
+- #129 Cinematic dubbing: reverb, mic distance, lip-sync nudge, whisper/shout
+- #128 Translate on-screen text
+- #127 Scene-aware translation from video frames
+- #126 Automatic subtitle quality score
+- #125 Learn from subtitle edits
+- #124 Dubbing director: auto-redo bad lines
+- #123 Quota planner: important speakers keep Gemini
+- #122 Auto voice casting by sound trait
+- #121 Fix dubbing on downloaded HLS videos
+- #120 Per-series memory for names/terms
+- #119 Azure monthly counter + caption templates
+- #118 Backup voices follow analysed tone
+- #117 Per-stage engines (local transcribe, cloud translate)
+- #116 Dubbing review studio: hear/redo one line
+- #115 Fix HLS transcription (join folders)
+- #114 Optional SenseVoice emotion tone
+- #113 Unified Gemini key pool and quota parking
+- #112 Save YouTube captions with the video
+- #111 Dub one video in several languages
+- #110 Export dubbed video with separated music/effects
+- #109 Auto-shorten lines that cannot fit
+- #108 Lifecycle-aware UI, diagnostics log, update hash check
+- #107 Wait-or-switch on quota, one voice per speaker, durable checkpoint
+- #106 Clean providers, multi-key rotation, grouped key settings
+- #105 Visible subtitle capture, more sources
+- #104 Media3 audio conversion fallback
+- #103 Subtitle tracks sheet (edit/export/translate)
+- #102 Capture page subtitle tracks
+- #100 Pitch-based gender confirmation
+- #99 Export dubbed audio/video and bilingual SRT
+- #98 Share Gemini rest times across stages
+- #97 Azure neural voices as first fallback
+- Earlier: #42–#95 built the app base (browser, downloads, library, offline Whisper, translation, dubbing, in-app update). History may also be on branch `arena/kadr-smart-assistant`.
