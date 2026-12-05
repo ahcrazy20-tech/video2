@@ -347,6 +347,9 @@ fun PlayerScreen(
     val inSpoken = isDubSpeaking(spokenRanges, position)
     val audibleDub = dubActive && playback.playing && dubPlayback?.playing == true && inSpoken
     val underDub by app.settings.originalUnderDub.collectAsStateWithLifecycle(12)
+    val seriesKey = remember(video?.title) { video?.title?.let { com.ahcrazy.video2.core.dubbing.SeriesKey.of(it) } }
+    val skipPrefs = remember(ctx) { ctx.getSharedPreferences("series-skip", Context.MODE_PRIVATE) }
+    var skipRanges by remember(seriesKey) { mutableStateOf(com.ahcrazy.video2.core.util.SkipRanges.parse(seriesKey?.let { skipPrefs.getString(it, "") })) }
     var wordLight by remember { mutableStateOf(captionPrefs.getBoolean("wordLight", false)) }
     var dubGain by remember { mutableStateOf(captionPrefs.getFloat("dubGain", 1f).coerceIn(0.2f, 1f)) }
     var musicGain by remember { mutableStateOf(captionPrefs.getFloat("musicGain", 1f).coerceIn(0f, 1f)) }
@@ -589,6 +592,11 @@ fun PlayerScreen(
             }
             playback.buffering && !chrome -> CircularProgressIndicator(Modifier.size(36.dp), color = V2.Accent, strokeWidth = 2.dp)
         }
+        com.ahcrazy.video2.core.util.SkipRanges.activeAt(skipRanges, position)?.takeIf { !pip && !locked }?.let { part ->
+            AssistChip(onClick = { seek(part.last) }, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 110.dp),
+                label = { Text(if (ar) "تخطي ⏭" else "Skip ⏭", color = Color.White) },
+                colors = AssistChipDefaults.assistChipColors(containerColor = V2.Card))
+        }
         val marked = segment
         marked.startMs?.takeIf { chrome }?.let { start ->
             val from = MagicDuration.format(start / 1_000.0)
@@ -672,6 +680,23 @@ fun PlayerScreen(
                     if (!opened) android.widget.Toast.makeText(ctx, if (ar) "الموبايل ده مفيهوش شاشة إرسال. افتح Smart View من لوحة الإعدادات السريعة." else "No cast screen on this phone. Open Smart View from quick settings.", android.widget.Toast.LENGTH_LONG).show()
                     dismiss()
                 },
+                PlayerTool(Icons.Filled.SkipNext, if (ar) "احفظ مقطع A-B كمقدمة/ملخص للمسلسل" else "Save the A-B part as this show's intro/recap",
+                    if (skipRanges.isEmpty()) null else (if (ar) "محفوظ ${skipRanges.size} مقطع" else "${skipRanges.size} saved")) {
+                    val seg = segment
+                    val a = seg.startMs
+                    val b = seg.endMs
+                    if (seriesKey != null && seg.active && a != null && b != null) {
+                        skipRanges = com.ahcrazy.video2.core.util.SkipRanges.add(skipRanges, a, b)
+                        skipPrefs.edit().putString(seriesKey, com.ahcrazy.video2.core.util.SkipRanges.format(skipRanges)).apply()
+                        notice = if (ar) "هيظهر زرار «تخطي» في الحلقات التانية" else "A Skip button will show in other episodes"
+                    } else notice = if (ar) "حدد مقطع A-B الأول (تكرار مقطع)" else "Set an A-B part first (Repeat a part)"
+                    dismiss()
+                }.takeIf { seriesKey != null },
+                PlayerTool(Icons.Filled.Delete, if (ar) "امسح مقاطع التخطي المحفوظة للمسلسل" else "Clear saved skip parts for this show") {
+                    skipRanges = emptyList()
+                    seriesKey?.let { skipPrefs.edit().remove(it).apply() }
+                    dismiss()
+                }.takeIf { seriesKey != null && skipRanges.isNotEmpty() },
                 PlayerTool(Icons.Filled.Repeat, if (ar) "تكرار الفيديو" else "Repeat video", if (loop) on else off) {
                     loop = !loop; player.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF; dismiss()
                 },
