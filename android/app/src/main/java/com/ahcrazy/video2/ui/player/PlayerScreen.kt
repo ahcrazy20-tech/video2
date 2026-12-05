@@ -655,7 +655,7 @@ fun PlayerScreen(
                 }.takeIf { canDub },
                 PlayerTool(Icons.Filled.Cast, if (ar) "اعرض على التلفزيون" else "Show on TV",
                     if (ar) "يفتح شاشة الإرسال بتاعة الموبايل (Smart View / Cast)" else "Opens your phone's screen cast (Smart View / Cast)") {
-                    val opened = castScreenIntents().any { runCatching { ctx.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess }
+                    val opened = castScreenActions().any { runCatching { ctx.startActivity(Intent(it).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess }
                     if (!opened) android.widget.Toast.makeText(ctx, if (ar) "الموبايل ده مفيهوش شاشة إرسال. افتح Smart View من لوحة الإعدادات السريعة." else "No cast screen on this phone. Open Smart View from quick settings.", android.widget.Toast.LENGTH_LONG).show()
                     dismiss()
                 },
@@ -768,7 +768,7 @@ private fun separationDetail(state: SeparationState, ready: Boolean, enabled: Bo
 private val UNDER_DUB_STEPS = listOf(0, 6, 12, 20, 35, 50)
 
 /** The phone's own screen-cast settings, most specific first. Mirroring carries the picture and the dub to the TV. */
-internal fun castScreenIntents(): List<Intent> = listOf(
-    Intent(android.provider.Settings.ACTION_CAST_SETTINGS),
-    Intent("android.settings.WIFI_DISPLAY_SETTINGS"),
-    Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS))
+internal fun castScreenActions(): List<String> = listOf(
+    android.provider.Settings.ACTION_CAST_SETTINGS,
+    "android.settings.WIFI_DISPLAY_SETTINGS",
+    android.provider.Settings.ACTION_WIRELESS_SETTINGS)
