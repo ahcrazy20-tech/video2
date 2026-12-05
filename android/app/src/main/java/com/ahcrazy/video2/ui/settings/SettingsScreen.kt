@@ -327,10 +327,15 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                     // once on open and after each clean-up, instead of on every recomposition.
                     var storageTick by remember { mutableIntStateOf(0) }
                     var usage by remember { mutableStateOf<List<Long>?>(null) }
+                    var confirmProgress by remember { mutableStateOf(false) }
+                    // Saved dub progress and the translation cache are not "temporary": purging them costs real Gemini requests.
+                    val keepInCache = setOf("kadr-dub-resume", "translation-cache")
                     var cleaning by remember { mutableStateOf(false) }
                     LaunchedEffect(storageTick) {
                         usage = withContext(Dispatchers.IO) {
-                            listOf(app.library.videosDir, app.library.thumbsDir, app.library.subtitlesDir, app.library.dubsDir).map(::folderSize)
+                            listOf(app.library.videosDir, app.library.thumbsDir, app.library.subtitlesDir, app.library.dubsDir).map(::folderSize) + listOf(
+                                File(ctx.cacheDir, "kadr-dub-resume"), File(ctx.cacheDir, "translation-cache")).map(::folderSize) +
+                                (ctx.cacheDir.listFiles()?.filter { it.name !in keepInCache }?.sumOf { folderSize(it) } ?: 0L)
                         }
                     }
                     val u = usage
@@ -338,7 +343,11 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                     else {
                         StorageLine(if (ar) "الفيديوهات" else "Videos", u[0]); StorageLine(if (ar) "المصغرات" else "Thumbnails", u[1])
                         StorageLine(if (ar) "الترجمات" else "Subtitles", u[2]); StorageLine(if (ar) "الدبلجات" else "Dubbing", u[3])
-                        StorageLine(if (ar) "الإجمالي" else "Total", u.sum())
+                        StorageLine(if (ar) "الإجمالي (المكتبة)" else "Library total", u.take(4).sum())
+                        StorageLine(if (ar) "تقدم الدبلجة المحفوظ" else "Saved dub progress", u[4])
+                        StorageLine(if (ar) "كاش الترجمة" else "Translation cache", u[5])
+                        StorageLine(if (ar) "ملفات مؤقتة" else "Temporary files", u[6])
+                        StorageLine(if (ar) "المساحة الفاضية على الجهاز" else "Free space on device", ctx.filesDir.usableSpace)
                     }
                     fun clean(work: () -> Long) {
                         if (cleaning) return
@@ -354,8 +363,11 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                     }
                     Row {
                         OutlinedButton(enabled = !cleaning, onClick = {
-                            clean { var freed = 0L; ctx.cacheDir.listFiles()?.forEach { freed += folderSize(it); it.deleteRecursively() }; freed }
+                            clean { var freed = 0L; ctx.cacheDir.listFiles()?.filter { it.name !in keepInCache }?.forEach { freed += folderSize(it); it.deleteRecursively() }; freed }
                         }) { Text(if (ar) "تنظيف المؤقت" else "Purge temp", fontSize = 12.sp) }
+                        TextButton(enabled = !cleaning, onClick = { confirmProgress = true }) {
+                            Text(if (ar) "مسح تقدم الدبلجة" else "Clear dub progress", fontSize = 12.sp, color = V2.Danger)
+                        }
                         TextButton(enabled = !cleaning, onClick = {
                             val videos = app.library.videos.value
                             clean {
@@ -370,6 +382,15 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                         }) { Text(if (ar) "حذف اليتيم" else "Purge orphans", fontSize = 12.sp, color = V2.Accent) }
                     }
                     storageMsg?.let { Text(it, fontSize = 11.sp, color = V2.Mint, modifier = Modifier.padding(top = 6.dp)) }
+                    if (confirmProgress) AlertDialog(onDismissRequest = { confirmProgress = false },
+                        title = { Text(if (ar) "نمسح تقدم الدبلجة المحفوظ؟" else "Clear saved dub progress?") },
+                        text = { Text(if (ar) "الدبلجات اللي مش مكتملة هتبدأ من الأول وهتصرف طلبات Gemini تاني. الدبلجات المحفوظة في المكتبة مش هتتأثر."
+                            else "Unfinished dubs will start over and spend Gemini requests again. Dubs saved in the library are not affected.") },
+                        confirmButton = { TextButton(onClick = {
+                            confirmProgress = false
+                            clean { val dir = File(ctx.cacheDir, "kadr-dub-resume"); val n = folderSize(dir); dir.deleteRecursively(); n }
+                        }) { Text(if (ar) "امسح" else "Clear", color = V2.Danger) } },
+                        dismissButton = { TextButton(onClick = { confirmProgress = false }) { Text(if (ar) "إلغاء" else "Cancel") } })
                 }
             }
         }

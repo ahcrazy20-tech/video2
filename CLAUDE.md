@@ -36,6 +36,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #157 Storage: free space, saved dub progress and translation cache shown separately; "Purge temp" no longer wipes dub progress; clear dub progress with confirm
 - #156 Glossary: import from a text file (merged by word) and export/share the list
 - #155 Pronunciation list for dubbing: "word = spelling" applied to every voice (Gemini and backups), whole words only
 - #154 Tap the "quota is back" reminder and the waiting dub carries on by itself from the last saved line
