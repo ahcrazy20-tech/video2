@@ -41,7 +41,10 @@ enum class Video2Appearance(val id: String, val ar: String, val en: String, val 
     SUNSET("sunset", "غروب", "Sunset", Color(0xFFF2683F), Color(0xFF200E13)),
     OCEAN("ocean", "محيط", "Ocean", Color(0xFF2493DA), Color(0xFF051722)),
     EMERALD("emerald", "زمرد", "Emerald", Color(0xFF38B76A), Color(0xFF08160E)),
-    MIDNIGHT("midnight", "منتصف الليل", "Midnight", Color(0xFF7B67F0), Color(0xFF000000));
+    MIDNIGHT("midnight", "منتصف الليل", "Midnight", Color(0xFF7B67F0), Color(0xFF000000)),
+    ROSE("rose", "ورد", "Rose", Color(0xFFE5628A), Color(0xFF210B16)),
+    AMBER("amber", "عنبر", "Amber", Color(0xFFE8A62E), Color(0xFF1B1306)),
+    SLATE("slate", "أردوازي", "Slate", Color(0xFF7C93AD), Color(0xFF0E1319));
 
     companion object { fun fromStored(id: String?) = entries.firstOrNull { it.id == id } ?: GALAXY }
 }
@@ -68,6 +71,12 @@ private val emerald = Palette(Color(0xFF06120B), Color(0xFF14522F), Color(0xFF0F
     Color(0xFFA6F5B5), Color(0xFF2E9F5B), Color(0xFF50886A))
 private val midnight = Palette(Color(0xFF000000), Color(0xFF14102B), Color(0xFF0F0F17), Color(0xFF1A1A26),
     Color(0xFFC4B5FD), Color(0xFF6D5AE6), Color(0xFF55527A))
+private val rose = Palette(Color(0xFF1A0910), Color(0xFF5A1F3A), Color(0xFF2B1320), Color(0xFF47233A),
+    Color(0xFFFFB3C8), Color(0xFFC93D6B), Color(0xFF93566F))
+private val amber = Palette(Color(0xFF140E04), Color(0xFF55380C), Color(0xFF241A0A), Color(0xFF3D2C12),
+    Color(0xFFFFD58A), Color(0xFFB87812), Color(0xFF8C7040))
+private val slate = Palette(Color(0xFF0A0F14), Color(0xFF1E2A38), Color(0xFF141C26), Color(0xFF212C3A),
+    Color(0xFFB7CBE0), Color(0xFF4A6A8C), Color(0xFF5E7186), glass = false)
 private val LocalPalette = staticCompositionLocalOf { galaxy }
 
 object V2 {
@@ -156,6 +165,9 @@ fun Video2Theme(rtl: Boolean = true, appearance: Video2Appearance = Video2Appear
         Video2Appearance.OCEAN -> ocean
         Video2Appearance.EMERALD -> emerald
         Video2Appearance.MIDNIGHT -> midnight
+        Video2Appearance.ROSE -> rose
+        Video2Appearance.AMBER -> amber
+        Video2Appearance.SLATE -> slate
     }
     val scheme = remember(palette) { darkColorScheme(
         primary = palette.accent, onPrimary = palette.bg, primaryContainer = palette.soft, onPrimaryContainer = V2.Text,
