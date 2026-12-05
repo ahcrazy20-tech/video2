@@ -140,4 +140,15 @@ class GeminiTranslateRouterTest {
         runCatching { r.runWith(maxFailuresPerModel = 1) { secret, model -> used += "$secret/$model"; GeminiAttempt.Error(500, "x") } }
         assertEquals(listOf("secret1/big", "secret1/lite"), used.take(2))
     }
+
+    @Test fun spreadModeUsesTheKeysRoundRobinSoEveryProjectWearsEvenly() {
+        val used = mutableListOf<String>()
+        val r = GeminiTranslateRouter(
+            secrets = listOf("s1", "s2", "s3"), models = listOf("big"),
+            pool = GeminiKeyPool(listOf("k1", "k2", "k3"), wallClock = { now }),
+            paceMs = 0, wallClock = { now }, sleep = { now += it }, spread = true,
+            send = { secret, _, _, _ -> used += secret; GeminiAttempt.Text("ok") })
+        repeat(6) { r.run("s", "u") }
+        assertEquals(listOf("s1", "s2", "s3", "s1", "s2", "s3"), used)
+    }
 }

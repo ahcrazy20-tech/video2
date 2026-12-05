@@ -63,6 +63,8 @@ class GeminiTranslateRouter internal constructor(
     /** Which part of the app this router serves, for the usage screen and the user's limits. */
     private val stage: UsageStage = UsageStage.TRANSLATE,
     private val ledger: () -> UsageLedger? = { UsageLedgers.shared },
+    /** true: each request starts at the next key (round-robin), so every project's daily quota wears evenly and parallel workers use different projects. */
+    private val spread: Boolean = false,
     private val send: (secret: String, model: String, system: String, user: String) -> GeminiAttempt,
 ) {
     private val lock = Any()
@@ -118,6 +120,7 @@ class GeminiTranslateRouter internal constructor(
         val ready = candidates.associateWith { maxOf(cooling[it] ?: 0L, nextSlot[it] ?: 0L) }
         val (lane, at) = ready.entries.firstOrNull { it.value <= now }?.toPair() ?: ready.entries.minBy { it.value }.toPair()
         peerKeys(lane.first).forEach { nextSlot[it to lane.second] = maxOf(at, now) + paceMs }
+        if (spread) preferred = (lane.first + 1) % secrets.size
         Pick(lane.first, lane.second, at)
     }
 
@@ -158,7 +161,7 @@ class GeminiTranslateRouter internal constructor(
             (reply as? GeminiAttempt.Error)?.let { ledger()?.noteError(stage, slotKey(pick.key), pick.model, errorNote(it)) }
             when (val r = reply) {
                 is GeminiAttempt.Text -> {
-                    synchronized(lock) { streak.remove(lane); busyLanes.remove(lane); preferred = pick.key }
+                    synchronized(lock) { streak.remove(lane); busyLanes.remove(lane); if (!spread) preferred = pick.key }
                     return GeminiReply(r.value, pick.model)
                 }
                 is GeminiAttempt.Error -> {

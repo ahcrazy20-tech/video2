@@ -578,7 +578,7 @@ internal fun checkGenderByPitch(cacheDir: File, plan: DubPlan, media: GeminiDubM
 }
 
 /** Most parts/scenes of one long video analysed at the same time (one per Gemini key, never more than this). */
-private const val MAX_PARALLEL_ANALYSIS = 4
+private const val MAX_PARALLEL_ANALYSIS = 6
 
 /** Runs [block] for every item with at most [limit] at a time and returns the results in the order of [items]. */
 internal suspend fun <T, R> mapOrdered(items: List<T>, limit: Int, block: suspend (T) -> R): List<R> {

@@ -13,6 +13,9 @@ object ModelChain {
         "gemini" to listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite")
     )
 
+    /** Same models, lite ones first (cheap text work), the rest keep their order. */
+    fun liteFirst(providerId: String): List<String> = modelsFor(providerId, "").let { all -> all.filter { "lite" in it } + all.filterNot { "lite" in it } }
+
     fun modelsFor(providerId: String, default: String): List<String> = chains[providerId] ?: listOf(default)
 
     const val DEFAULT_COOLDOWN_MS = 60_000L
