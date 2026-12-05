@@ -12,6 +12,7 @@ import com.ahcrazy.video2.data.AppSettings
 import com.ahcrazy.video2.data.GeminiAttempt
 import com.ahcrazy.video2.data.GeminiTranslateRouter
 import com.ahcrazy.video2.data.GeminiTranslateEvent
+import com.ahcrazy.video2.data.GeminiExhaustedException
 import com.ahcrazy.video2.data.GeminiUnavailableException
 import com.ahcrazy.video2.data.dubbing.GeminiKeyPool
 import okhttp3.MediaType.Companion.toMediaType
@@ -257,9 +258,13 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
             else listOf(preferred) + TranslatorProvider.failoverOrder.filter { it != preferred }
         var last: Exception? = null
         var misaligned = false
+        // Gemini ran out of quota: keyed providers may still help, but MyMemory (5K words/day, per line) must never be the
+        // reason a job fails; the job stops with Gemini's own message and resumes from its checkpoint later.
+        var geminiOut: GeminiExhaustedException? = null
         val usable = order.filter { it.supportedOnAndroid &&
             if (it.keyId == null) allowKeyless || it != TranslatorProvider.MYMEMORY else settings.hasKey(it.id) }
         for (p in usable) {
+            if (p == TranslatorProvider.MYMEMORY && geminiOut != null) continue
             try {
                 if (p == TranslatorProvider.GEMINI && gemini != null && gemini.hasKeys)
                     return translateWithGemini(gemini, cues, source, target, context, usage)
@@ -269,9 +274,11 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
             catch (e: AlignmentException) { if (p == TranslatorProvider.GEMINI && gemini != null && cues.size > 1) throw e; misaligned = true; last = e }
             // Gemini is only overloaded/unreachable after many waits: stop here (progress is saved) instead of spilling to Groq.
             catch (e: GeminiUnavailableException) { throw e }
+            catch (e: GeminiExhaustedException) { geminiOut = e; last = e }
             catch (e: Exception) { last = e }
         }
         // Lets the caller retry with a smaller batch.
+        geminiOut?.let { throw it }
         if (misaligned) throw AlignmentException()
         throw last ?: IllegalStateException("كل مزودي الترجمة فشلوا")
     }

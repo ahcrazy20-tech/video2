@@ -36,6 +36,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #151 Fix translation: Gemini quota exhaustion no longer spills to MyMemory (job pauses, progress kept); Resume right after Stop now works
 - #150 Settings and pickers redesign: bottom-sheet pickers, animated groups, search with empty state, status chips, haptics
 - #149 Three new themes (Rose, Amber, Slate): 12 total
 - #148 Usage screen: today's voice capacity card (projects x 4 speech models x 10)
