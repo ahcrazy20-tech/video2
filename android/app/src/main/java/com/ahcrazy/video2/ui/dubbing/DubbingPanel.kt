@@ -31,6 +31,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -92,6 +93,7 @@ internal fun DubbingPanel(
     initialProvider: DubProvider = DubProvider.ANDROID,
     onGeminiResume: (GeminiOptions) -> Unit = {}, onGeminiRetrySkipped: (GeminiOptions) -> Unit = {}, onGeminiRetryNow: (GeminiOptions) -> Unit = {},
     multi: MultiLangState = MultiLangState(),
+    autoStart: Boolean = false,
 ) {
     var provider by remember { mutableStateOf(initialProvider) }
     val azure = provider == DubProvider.AZURE
@@ -132,6 +134,16 @@ internal fun DubbingPanel(
     val enabled = ready && source != null && if (gemini) {
         !geminiBusy && state.gemini.configured && state.gemini.inputError == null && geminiOptions.consented
     } else resolved != null && (!azure || state.azureConfigured)
+    // Opened from the "quota is back" reminder: the earlier run already had the user's consent, so carry on by itself, once.
+    var autoStarted by remember { mutableStateOf(false) }
+    val readyToAuto = autoStart && gemini && ready && source != null && !geminiBusy && state.gemini.configured && state.gemini.inputError == null
+    LaunchedEffect(readyToAuto) {
+        if (readyToAuto && !autoStarted) {
+            autoStarted = true
+            geminiOptions = geminiOptions.copy(allowAudio = true, allowText = true)
+            onGeminiSave(geminiOptions)
+        }
+    }
     val providerTitle = if (ar) "نوع الصوت" else "Voice provider"
     val auto = if (ar) "اختيار تلقائي" else "Auto"
     val placeholder = if (ar) "اختار من المتاح" else "Choose from the engine"

@@ -40,6 +40,10 @@ class MainActivity : ComponentActivity() {
                 IncomingLink.extract(intent.getCharSequenceExtra(Intent.EXTRA_TEXT))?.let(IncomingLink::offer)
                 intent.action = null // Do not handle the same share again after a rotation.
             }
+            com.ahcrazy.video2.data.dubbing.DubAutoResume.ACTION -> {
+                com.ahcrazy.video2.data.dubbing.DubAutoResume.offer(intent.getStringExtra("videoId"))
+                intent.action = null
+            }
             "com.ahcrazy.video2.PASTE_LINK" -> {
                 IncomingLink.requestPaste()
                 intent.action = null
