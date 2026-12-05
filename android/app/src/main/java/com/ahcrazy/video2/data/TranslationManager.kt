@@ -550,7 +550,9 @@ class TranslationManager internal constructor(
 
     /** Same estimate for lines that have no job (a video whose subtitles were made before notes were saved). */
     internal fun analyseText(cues: List<SubCue>, preferred: String? = null): List<SubCue> {
-        val (id, key) = chatProvider(preferred) ?: return cues
+        // Guessing speakers and tone from text is light work: other providers go first so Gemini's daily quota is kept for
+        // translation and speech (Gemini still takes it when nothing else is saved).
+        val (id, key) = chatProvider(preferred, geminiLast = true) ?: return cues
         val router = if (id == "gemini") translator.geminiRouter(geminiHealth, stage = UsageStage.DUB_ANALYSIS) else null
         val known = LinkedHashMap<Int, String>()
         val out = ArrayList<SubCue>(cues.size)
@@ -769,8 +771,9 @@ class TranslationManager internal constructor(
     }
 
     /** The first language model the user has a key for, in the refiner's usual order. */
-    private fun chatProvider(preferred: String? = null): Pair<String, String>? {
-        val id = (listOfNotNull(preferred) + listOf("gemini", "groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter"))
+    private fun chatProvider(preferred: String? = null, geminiLast: Boolean = false): Pair<String, String>? {
+        val others = listOf("groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter")
+        val id = (if (geminiLast) others + "gemini" else listOfNotNull(preferred) + "gemini" + others)
             .firstOrNull { it in ChatClient.endpoints && settings.hasKey(it) } ?: return null
         return settings.getKey(id)?.let { id to it }
     }
