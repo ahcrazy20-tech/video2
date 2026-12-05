@@ -131,6 +131,7 @@ fun Video2Root() {
                 showConvert -> Box(Modifier.fillMaxSize().screenEnter()) { ConversionScreen(ar) { showConvert = false } }
                 showDubControl -> Box(Modifier.fillMaxSize().screenEnter()) { DubbingControlScreen(ar, sheetOpen = dubTarget != null, onBack = { showDubControl = false },
                     onContinue = { video, gemini -> dubPreferGemini = gemini; dubTarget = video },
+                    onRunAll = { videos -> com.ahcrazy.video2.data.dubbing.DubAutoResume.runAll(videos.map { it.id }) },
                     onPlay = { playingVideo = it }) }
                 else -> AppTabs(tab, lang, tabState, onSelect = ::selectTab,
                     immersive = tab == AppTab.BROWSER && session?.current?.fullscreen != null) { active ->
@@ -167,10 +168,14 @@ fun Video2Root() {
                 onOpenBrowser = { url -> browserUrl = url; tab = AppTab.BROWSER; playingVideo = null; playingStream = null },
                 onOpenDownloads = { tab = AppTab.DOWNLOADS })
             if (splash) KadrSplash { splash = false }
-            if (!locked) dubTarget?.let { v ->
+            if (!locked) dubTarget?.let { v -> androidx.compose.runtime.key(v.id) {
                 DubbingSheet(v, ar, onOpenSettings = { dubTarget = null; showDubControl = false; selectTab(AppTab.SETTINGS) },
                     onOpenGeminiSettings = { dubTarget = null; showDubControl = false; apiKeyRequest = "gemini"; selectTab(AppTab.SETTINGS) },
-                    preferGemini = dubPreferGemini, autoStart = dubAutoStart) { dubTarget = null; dubAutoStart = false }
+                    preferGemini = dubPreferGemini, autoStart = dubAutoStart) {
+                    dubTarget = null; dubAutoStart = false
+                    com.ahcrazy.video2.data.dubbing.DubAutoResume.queue.value = emptyList()
+                }
+                }
             }
         }
     }

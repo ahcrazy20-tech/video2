@@ -75,7 +75,8 @@ internal data class DubBoard(val rows: List<DubRow>, val keyCount: Int, val park
  */
 @Composable
 internal fun DubbingControlScreen(ar: Boolean, sheetOpen: Boolean, onBack: () -> Unit,
-                                  onContinue: (SavedVideo, Boolean) -> Unit, onPlay: (SavedVideo) -> Unit) {
+                                  onContinue: (SavedVideo, Boolean) -> Unit, onPlay: (SavedVideo) -> Unit,
+                                  onRunAll: (List<SavedVideo>) -> Unit = {}) {
     val ctx = LocalContext.current
     val app = (ctx as android.app.Activity).app()
     val videos by app.library.videos.collectAsStateWithLifecycle()
@@ -154,6 +155,11 @@ internal fun DubbingControlScreen(ar: Boolean, sheetOpen: Boolean, onBack: () ->
                     fontSize = 12.sp, color = V2.TextDim, modifier = Modifier.padding(bottom = 8.dp))
                 if (current.keyCount > 0 || current.groqReady) GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                     Text(keysLine(ar, current), fontSize = 12.sp, color = V2.TextDim, modifier = Modifier.testTag("dubcontrol.keys"))
+                }
+                val toRun = current.rows.filter { it.status != DubStatus.COMPLETE && it.canContinue }.map { it.video }
+                if (toRun.size >= 2 && current.keyCount > 0) OutlinedButton(onClick = { onRunAll(toRun) },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).testTag("dubcontrol.runall")) {
+                    Text(if (ar) "دبلج الكل بالترتيب (${toRun.size} فيديو، واحد ورا التاني)" else "Dub all in order (${toRun.size} videos, one after another)")
                 }
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(current.rows, key = { it.video.id }) { row ->
