@@ -95,7 +95,7 @@ class SpeechSplitTest {
     }
 
     @Test fun batchesRespectTheCharacterBudget() {
-        val long = "ا".repeat(500)
+        val long = "ا".repeat(700)
         val out = batchJobs(listOf(job(1, text = long), job(2, text = long)), listOf(1, 2))
         assertEquals(2, out.size)
     }
