@@ -138,7 +138,48 @@ internal object CinematicFx {
             if (fx.drive > 0f) v = (1f - fx.drive) * v + fx.drive * tanh(v * 1.8f) / 1.1f
             x[i] = v
         }
+        capStrength(x, speech.size, speech)
         return ShortArray(n) { (x[it] * 32767f).coerceIn(-32768f, 32767f).toInt().toShort() }
+    }
+
+    /** Hard limits on how far the effects may move a line, measured on the rendered result (not just the settings). */
+    const val MAX_BOOST_DB = 5.5f
+    const val MAX_CUT_DB = 8f
+    /** The echo tail may carry at most this share of the speech's RMS. */
+    const val MAX_TAIL_RATIO = 0.45f
+    const val PEAK_CEILING = 0.97f
+
+    private fun rmsOf(a: FloatArray, from: Int, to: Int): Float {
+        if (to <= from) return 0f
+        var s = 0.0
+        for (i in from until to) s += a[i].toDouble() * a[i]
+        return sqrt(s / (to - from)).toFloat()
+    }
+
+    /** Rescales [x] in place so the speech part is within the boost/cut limits, the tail is not louder than allowed, and nothing passes the ceiling. */
+    internal fun capStrength(x: FloatArray, speechLen: Int, original: ShortArray) {
+        val inRms = rmsOf(FloatArray(original.size) { original[it] / 32768f }, 0, original.size)
+        val outRms = rmsOf(x, 0, speechLen)
+        if (inRms > 1e-4f && outRms > 1e-6f) {
+            val changeDb = 20f * log10(outRms / inRms)
+            val fix = when {
+                changeDb > MAX_BOOST_DB -> 10f.pow((MAX_BOOST_DB - changeDb) / 20f)
+                changeDb < -MAX_CUT_DB -> 10f.pow((-MAX_CUT_DB - changeDb) / 20f)
+                else -> 1f
+            }
+            if (fix != 1f) for (i in x.indices) x[i] *= fix
+        }
+        if (x.size > speechLen) {
+            val speechRms = rmsOf(x, 0, speechLen)
+            val tailRms = rmsOf(x, speechLen, x.size)
+            if (speechRms > 1e-6f && tailRms > speechRms * MAX_TAIL_RATIO) {
+                val k = speechRms * MAX_TAIL_RATIO / tailRms
+                for (i in speechLen until x.size) x[i] *= k
+            }
+        }
+        var peak = 0f
+        for (v in x) peak = max(peak, abs(v))
+        if (peak > PEAK_CEILING) { val k = PEAK_CEILING / peak; for (i in x.indices) x[i] *= k }
     }
 
     /** Small Schroeder room: four combs and two all-passes, scaled so the tail dies in about [decaySec] seconds. */
