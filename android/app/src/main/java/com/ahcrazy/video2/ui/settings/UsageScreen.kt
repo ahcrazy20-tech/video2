@@ -93,7 +93,9 @@ internal fun UsageScreen(ar: Boolean, ledger: UsageLedger?, probe: (suspend () -
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (ar) stage.ar else stage.en, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                        Text(if (ar) "$total طلب النهاردة" else "$total requests today", color = V2.Accent, fontSize = 13.sp)
+                        val wasted = mine.sumOf { it.limited + it.error }
+                        Text((if (ar) "$total طلب النهاردة" else "$total requests today") +
+                            (if (wasted > 0) (if (ar) " · ضاع $wasted" else " · $wasted wasted") else ""), color = V2.Accent, fontSize = 13.sp)
                     }
                     ledger.stageLimit(stage).takeIf { it > 0 }?.let { limit ->
                         Text(if (ar) "باقي ${(limit - total).coerceAtLeast(0)} طلب النهاردة من $limit" else "${(limit - total).coerceAtLeast(0)} of $limit requests left today",

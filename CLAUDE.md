@@ -36,6 +36,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #143 Quota saving 1: no TTS probes before the reset for daily limits; wasted-request count on usage screen
 - #141 Show on TV via system screen cast (mirroring only; real Chromecast needs muxed dubbed export) + PipelineSmokeTest
 - #140 Daily per-key Gemini usage report (8 PM notification)
 - #139 Translation cache (disk) so same lines are never translated twice
