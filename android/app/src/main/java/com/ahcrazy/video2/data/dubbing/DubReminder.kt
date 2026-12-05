@@ -44,6 +44,23 @@ object DubAutoResume {
     const val ACTION = "com.ahcrazy.video2.RESUME_DUB"
     val pending = MutableStateFlow<String?>(null)
     fun offer(videoId: String?) { if (!videoId.isNullOrBlank()) pending.value = videoId }
+
+    /** Videos still waiting after the one being dubbed ("dub the whole series in order"). Cleared when the sheet is closed. */
+    val queue = MutableStateFlow<List<String>>(emptyList())
+
+    /** Starts the first of [ids] now and keeps the rest for after it finishes. */
+    fun runAll(ids: List<String>) {
+        if (ids.isEmpty()) return
+        queue.value = ids.drop(1)
+        offer(ids.first())
+    }
+
+    /** Called when a dub finished: moves on to the next video of the queue, if any. */
+    fun advance() {
+        val next = queue.value.firstOrNull() ?: return
+        queue.value = queue.value.drop(1)
+        offer(next)
+    }
 }
 
 class DubReminderReceiver : BroadcastReceiver() {
