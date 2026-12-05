@@ -12,8 +12,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -70,15 +71,54 @@ fun BusyButton(text: String, busy: Boolean, modifier: Modifier = Modifier, onCli
     }
 }
 
-/** Simple labeled dropdown used across Settings / pickers. */
+/**
+ * Labeled option row. Tapping opens a bottom sheet with a radio-style list (check mark on the current choice),
+ * and a search box when the list is long. Same signature as the old dropdown, so every picker in the app gets it.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun <T> PickerRow(label: String, current: T, options: List<T>, title: (T) -> String, onPick: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().clickable { open = true }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    Row(Modifier.fillMaxWidth().clickable(role = androidx.compose.ui.semantics.Role.Button) { open = true }.padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
         Text(label, fontSize = 13.sp, modifier = Modifier.weight(1f))
-        Text(title(current), fontSize = 12.sp, color = V2.Gold, fontWeight = FontWeight.SemiBold)
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            options.forEach { o -> DropdownMenuItem(text = { Text(title(o), fontSize = 13.sp) }, onClick = { onPick(o); open = false }) }
+        Box(Modifier.clip(RoundedCornerShape(50)).background(V2.Gold.copy(alpha = .12f)).padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title(current), fontSize = 12.sp, color = V2.Gold, fontWeight = FontWeight.SemiBold)
+                Icon(androidx.compose.material.icons.Icons.Filled.ExpandMore, null, tint = V2.Gold, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+    if (open) {
+        var q by remember { mutableStateOf("") }
+        val shown = if (q.isBlank()) options else options.filter { title(it).contains(q.trim(), ignoreCase = true) }
+        androidx.compose.material3.ModalBottomSheet(onDismissRequest = { open = false }, containerColor = V2.Card,
+            sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = options.size > 8)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+                Text(label, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
+                if (options.size > 8) androidx.compose.material3.OutlinedTextField(q, { q = it }, singleLine = true,
+                    leadingIcon = { Icon(androidx.compose.material.icons.Icons.Filled.Search, null) },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth()) {
+                    items(shown.size) { i ->
+                        val o = shown[i]
+                        val active = o == current
+                        val bg by androidx.compose.animation.animateColorAsState(
+                            if (active) V2.Accent.copy(alpha = .16f) else Color.Transparent, label = "pick-bg")
+                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(14.dp)).background(bg)
+                            .clickable(role = androidx.compose.ui.semantics.Role.RadioButton) {
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                onPick(o); open = false
+                            }.padding(horizontal = 12.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(title(o), fontSize = 14.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f))
+                            if (active) Icon(androidx.compose.material.icons.Icons.Filled.Check, null, tint = V2.Accent)
+                        }
+                    }
+                }
+            }
         }
     }
 }

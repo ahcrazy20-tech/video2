@@ -3,7 +3,16 @@ package com.ahcrazy.video2.ui.settings
 import com.ahcrazy.video2.BuildConfig
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.animation.animateContentSize
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -140,12 +149,27 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
         return
     }
 
+    val geminiKeyCount = remember(keysOpen) { com.ahcrazy.video2.data.AppSettings.geminiSlots.sumOf { slot: String -> app.settings.keyCount(slot) } }
+    val otherKeyCount = remember(keysOpen) {
+        com.ahcrazy.video2.data.AppSettings.apiKeyRows.map { it.first }.filter { !it.startsWith("gemini") }.count { app.settings.hasKey(it) }
+    }
     Column(Modifier.fillMaxSize().verticalScroll(settingsScroll).padding(horizontal = 14.dp)) {
         Text(if (ar) "الإعدادات" else "Settings", fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 14.dp))
 
         androidx.compose.material3.OutlinedTextField(query, { query = it }, singleLine = true,
             placeholder = { Text(if (ar) "ابحث في الإعدادات…" else "Search settings…", fontSize = 13.sp) },
+            leadingIcon = { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Search, null) },
+            trailingIcon = { if (query.isNotEmpty()) androidx.compose.material3.IconButton(onClick = { query = ""; focus.clearFocus() }) {
+                androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.Close, if (ar) "مسح" else "Clear") } },
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp))
+
+        if (query.isBlank()) StatusStrip(ar, geminiKeys = geminiKeyCount, providerKeys = otherKeyCount,
+            theme = Video2Appearance.fromStored(appearance).let { if (ar) it.ar else it.en },
+            onKeys = { focus.clearFocus(); keysOpen = true }, onUsage = { focus.clearFocus(); usageOpen = true })
+        if (query.isNotBlank() && SETTINGS_GROUP_TEXT.none { it.contains(query.trim().lowercase()) })
+            Text(if (ar) "مفيش نتائج لـ «${query.trim()}»" else "No results for \"${query.trim()}\"", color = V2.TextDim,
+                fontSize = 13.sp, modifier = Modifier.padding(top = 24.dp).fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
 
         SettingsGroup("keys", "🔑", if (ar) "مفاتيح ومزوّدين" else "Keys & providers", "مفاتيح api gemini groq azure deepgram مزود keys provider", query, startOpen = true) {
             ApiKeysEntry(ar) { focus.clearFocus(); keysOpen = true }
@@ -463,9 +487,22 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
     }
 }
 
+/** Lower-cased title+keywords of every group, used only to decide whether the search found anything. */
+private val SETTINGS_GROUP_TEXT = listOf(
+    "مفاتيح ومزوّدين keys providers مفاتيح api gemini groq azure deepgram مزود keys provider",
+    "الموديلات والاستهلاك models usage استهلاك موديل كوتا usage quota model",
+    "الدبلجة والترجمة dubbing translation دبلجة ترجمة تفريغ مراجعة صوت translation transcription dubbing stt ملخص تاجات",
+    "المظهر واللغة appearance language مظهر ثيم لغة عربي english theme language",
+    "التحميل والتشغيل downloads playback تحميل جودة تشغيل خلفية pip إعلانات adblock download playback",
+    "الأمان security كلمة سر قفل حماية password lock",
+    "التخزين storage تخزين مساحة تنظيف storage cache",
+    "التحديث وعن التطبيق update about تحديث إصدار عن التطبيق update version about",
+).map { it.lowercase() }
+
 /**
  * One collapsible settings section. Collapsed by default; typing in the search box hides groups that don't match
  * and opens the ones that do. [keywords] holds the Arabic and English words people may search for.
+ * Opening and closing animates (height + rotating chevron).
  */
 @Composable private fun SettingsGroup(id: String, icon: String, title: String, keywords: String, query: String,
                                       startOpen: Boolean = false, content: @Composable () -> Unit) {
@@ -473,21 +510,57 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
     if (q.isNotEmpty() && !("$title $keywords").lowercase().contains(q)) return
     var open by rememberSaveable(id) { mutableStateOf(startOpen) }
     val shown = open || q.isNotEmpty()
-    GlassCard(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+    val turn by androidx.compose.animation.core.animateFloatAsState(if (shown) 180f else 0f, label = "group-chevron")
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    GlassCard(Modifier.fillMaxWidth().padding(top = 10.dp).animateContentSize()) {
         Column {
-            Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("$icon  $title", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text(if (shown) "▾" else "◂", fontSize = 16.sp, color = V2.TextDim)
+            Row(Modifier.fillMaxWidth().clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove); open = !open
+            }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(34.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(11.dp)).background(V2.Accent.copy(alpha = .16f)),
+                    contentAlignment = Alignment.Center) { Text(icon, fontSize = 17.sp) }
+                Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+                androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.ExpandMore, null, tint = V2.TextDim,
+                    modifier = Modifier.graphicsLayer { rotationZ = turn })
             }
-            if (shown) content()
+            androidx.compose.animation.AnimatedVisibility(shown, enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.expandVertically(),
+                exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.shrinkVertically()) {
+                Column { content() }
+            }
         }
     }
 }
 
-@Composable private fun ToggleRow(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
+/** Top-of-screen at-a-glance status: saved keys, active theme, shortcut to usage. Tapping a chip opens that screen. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable private fun StatusStrip(ar: Boolean, geminiKeys: Int, providerKeys: Int, theme: String, onKeys: () -> Unit, onUsage: () -> Unit) {
+    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        StatusChip(if (geminiKeys > 0) "🔑 Gemini: $geminiKeys" else (if (ar) "🔑 أضف مفتاح Gemini" else "🔑 Add a Gemini key"),
+            if (geminiKeys > 0) V2.Mint else V2.Gold, onKeys)
+        StatusChip(if (ar) "☁️ مزودين تانيين: $providerKeys" else "☁️ Other providers: $providerKeys", if (providerKeys > 0) V2.Mint else V2.TextDim, onKeys)
+        StatusChip(if (ar) "📊 الاستهلاك" else "📊 Usage", V2.Sky, onUsage)
+        StatusChip("🎨 $theme", V2.Accent, {})
+    }
+}
+
+@Composable private fun StatusChip(text: String, color: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
+    Box(Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(50)).background(color.copy(alpha = .14f))
+        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp)) {
+        Text(text, fontSize = 12.sp, color = color, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable private fun ToggleRow(label: String, value: Boolean, hint: String? = null, onChange: (Boolean) -> Unit) {
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, fontSize = 13.sp, modifier = Modifier.weight(1f))
-        Switch(checked = value, onCheckedChange = onChange)
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(label, fontSize = 13.sp)
+            if (hint != null) Text(hint, fontSize = 11.sp, color = V2.TextDim, modifier = Modifier.padding(top = 2.dp))
+        }
+        Switch(checked = value, onCheckedChange = {
+            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove); onChange(it)
+        })
     }
 }
 
