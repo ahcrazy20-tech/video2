@@ -12,6 +12,7 @@ import com.ahcrazy.video2.data.AppSettings
 import com.ahcrazy.video2.data.GeminiAttempt
 import com.ahcrazy.video2.data.GeminiTranslateRouter
 import com.ahcrazy.video2.data.GeminiTranslateEvent
+import com.ahcrazy.video2.data.GeminiExhaustedException
 import com.ahcrazy.video2.data.GeminiUnavailableException
 import com.ahcrazy.video2.data.dubbing.GeminiKeyPool
 import okhttp3.MediaType.Companion.toMediaType
