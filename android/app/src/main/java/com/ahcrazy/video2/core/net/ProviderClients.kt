@@ -213,7 +213,8 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
 class AlignmentException : IllegalStateException("رد المترجم ناقص أو سطوره مش مظبوطة")
 
 /** Contextual batch translation with automatic failover — port of TranslateService. */
-class TranslateClient(private val settings: AppSettings, private val chat: ChatClient = ChatClient()) {
+class TranslateClient(private val settings: AppSettings, private val chat: ChatClient = ChatClient(),
+                      private val cache: TranslationCache? = null) {
     private val http = OkHttpClient()
 
     /**
@@ -236,6 +237,19 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
                        baseContext: TranslationContext = TranslationContext(), allowKeyless: Boolean = true,
                        usage: ModelUsage? = null, gemini: GeminiTranslateRouter? = null): List<String> {
         val context = baseContext.copy(tones = TranslationPrompts.toneNote(cues))
+        // Same lines + same language pair + same instructions and context as an earlier run: reuse its result, no request.
+        val cacheKey = cache?.let {
+            TranslationCache.key(source.code, target.code, TranslationPrompts.translatorSystem(target.englishName,
+                source.takeUnless { s -> s == SubLang.AUTO }?.englishName, context), cues.map { it.original })
+        }
+        if (cacheKey != null) cache?.get(cacheKey, cues.size)?.let { return it }
+        return translateBatchUncached(cues, source, target, preferred, context, allowKeyless, usage, gemini)
+            .also { out -> if (cacheKey != null) cache?.put(cacheKey, out) }
+    }
+
+    private fun translateBatchUncached(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider,
+                                       context: TranslationContext, allowKeyless: Boolean, usage: ModelUsage?,
+                                       gemini: GeminiTranslateRouter?): List<String> {
         val order = if (preferred == TranslatorProvider.AUTO) TranslatorProvider.failoverOrder
             else listOf(preferred) + TranslatorProvider.failoverOrder.filter { it != preferred }
         var last: Exception? = null
