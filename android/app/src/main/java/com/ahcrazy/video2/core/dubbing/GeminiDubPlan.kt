@@ -156,7 +156,7 @@ internal fun validateGeminiPlan(plan: DubPlan) {
 internal fun isSungOrSoundCaption(text: String): Boolean {
     val t = text.replace(subtitleFormatting, "").trim()
     if (t.isEmpty()) return false
-    if (t.first() == '♪' || t.last() == '♪' || t.first() == '🎵' || t.first() == '♫' || t.last() == '♫') return true
+    if (t.first() == '♪' || t.last() == '♪' || t.startsWith("🎵") || t.first() == '♫' || t.last() == '♫') return true
     if (t.startsWith('[') && t.endsWith(']') && standaloneReaction(t) == null) return true
     return false
 }
