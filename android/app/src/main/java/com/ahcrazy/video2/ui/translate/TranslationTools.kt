@@ -55,6 +55,14 @@ internal fun remainingText(job: TranslationJob, ar: Boolean, nowMs: Long): Strin
 @Composable
 internal fun GlossaryDialog(manager: TranslationManager, ar: Boolean, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf(manager.glossaryText) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val importer = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) runCatching {
+            val incoming = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().take(256 * 1024).toByteArray().toString(Charsets.UTF_8) }.orEmpty()
+            // Merge by source word: the imported spelling wins over an existing one, nothing else is lost.
+            text = Glossary.parse(text + "\n" + incoming).joinToString("\n") { "${it.source} = ${it.target}" }
+        }
+    }
     AlertDialog(onDismissRequest = onDismiss,
         title = { Text(if (ar) "قاموس الأسماء والمصطلحات" else "Names and terms glossary") },
         text = {
@@ -66,6 +74,14 @@ internal fun GlossaryDialog(manager: TranslationManager, ar: Boolean, onDismiss:
                 val count = Glossary.parse(text).size
                 Text(if (ar) "$count مدخل صالح (الحد ${Glossary.MAX_ENTRIES})" else "$count valid entries (max ${Glossary.MAX_ENTRIES})",
                     fontSize = 11.sp, color = V2.TextDim, modifier = Modifier.padding(top = 4.dp))
+                androidx.compose.foundation.layout.Row {
+                    TextButton(onClick = { importer.launch("text/*") }) { Text(if (ar) "استيراد من ملف" else "Import file") }
+                    TextButton(enabled = text.isNotBlank(), onClick = {
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(android.content.Intent.EXTRA_TEXT, text).putExtra(android.content.Intent.EXTRA_SUBJECT, "glossary")
+                        runCatching { ctx.startActivity(android.content.Intent.createChooser(send, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    }) { Text(if (ar) "تصدير / مشاركة" else "Export / share") }
+                }
             }
         },
         confirmButton = { TextButton(onClick = { manager.glossaryText = text; onDismiss() }) { Text(if (ar) "حفظ" else "Save") } },
