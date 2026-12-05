@@ -100,7 +100,7 @@ class TranslationManager internal constructor(
     }
     private val jobsFile = File(root, "jobs.json")
     private val chat by lazy { ChatClient() }
-    private val translator by lazy { TranslateClient(settings, chat) }
+    private val translator by lazy { TranslateClient(settings, chat, com.ahcrazy.video2.core.net.TranslationCache(File(appContext.cacheDir, "translation-cache"))) }
     private val stt by lazy { SttClient(settings) }
     private val offline = OfflinePipeline(offlineModels::path, checkTranslationMemory = offlineModels::checkTranslationMemory,
         vulkanSupported = offlineModels::supportsVulkan, vulkanHeadroom = offlineModels::canUseVulkan,
