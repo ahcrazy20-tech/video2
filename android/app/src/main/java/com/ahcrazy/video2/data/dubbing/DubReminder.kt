@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.ahcrazy.video2.MainActivity
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * A dub that stopped on a spent daily quota keeps every finished line. This sets one quiet alarm for when the quota
@@ -38,15 +39,26 @@ object DubReminder {
     }
 }
 
+/** The video whose waiting dub should carry on by itself as soon as the app opens (set from the reminder notification). */
+object DubAutoResume {
+    const val ACTION = "com.ahcrazy.video2.RESUME_DUB"
+    val pending = MutableStateFlow<String?>(null)
+    fun offer(videoId: String?) { if (!videoId.isNullOrBlank()) pending.value = videoId }
+}
+
 class DubReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("dub-reminder", "تذكير الدبلجة", NotificationManager.IMPORTANCE_DEFAULT))
         val title = intent.getStringExtra("title").orEmpty()
-        val open = PendingIntent.getActivity(context, 45, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val videoId = intent.getStringExtra("videoId").orEmpty()
+        val open = PendingIntent.getActivity(context, 45 + videoId.hashCode(),
+            Intent(context, MainActivity::class.java).setAction(DubAutoResume.ACTION).putExtra("videoId", videoId)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = Notification.Builder(context, "dub-reminder")
             .setContentTitle("الدبلجة تقدر تكمل دلوقتي")
-            .setContentText(if (title.isBlank()) "الكوتا رجعت. افتح الدبلجة وكمّل من آخر سطر." else "الكوتا رجعت. كمّل دبلجة «$title» من آخر سطر.")
+            .setContentText(if (title.isBlank()) "الكوتا رجعت. دوس وهتكمل لوحدها من آخر سطر." else "الكوتا رجعت. دوس وهتكمل دبلجة «$title» لوحدها من آخر سطر.")
             .setSmallIcon(android.R.drawable.stat_sys_download_done).setAutoCancel(true).setContentIntent(open).build()
         runCatching { manager.notify(("dub" + intent.getStringExtra("videoId")).hashCode(), n) }
     }

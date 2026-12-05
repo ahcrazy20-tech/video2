@@ -130,7 +130,7 @@ private data class TightCueChoice(val line: Int, val answer: CompletableDeferred
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> Unit,
-                          onOpenGeminiSettings: () -> Unit, preferGemini: Boolean = false, onDismiss: () -> Unit) {
+                          onOpenGeminiSettings: () -> Unit, preferGemini: Boolean = false, autoStart: Boolean = false, onDismiss: () -> Unit) {
     val activity = LocalContext.current as ComponentActivity
     val ctx = activity.applicationContext
     val app = activity.app()
@@ -638,6 +638,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             onGeminiDirection = { direction -> geminiSession = geminiSession?.withDirection(direction); notice = null },
             onGeminiFallbackChange = ::resetGeminiRouting,
             initialProvider = if (preferGemini) DubProvider.GEMINI else DubProvider.ANDROID,
+            autoStart = autoStart,
             multi = MultiLangState(
                 choices = SubLang.entries.filter { it != SubLang.AUTO && it.code != source?.language?.substringBefore('-') }.map { it.code to (if (ar) it.nameAr else it.englishName) },
                 selected = extraLangs, onToggle = { c -> extraLangs = if (c in extraLangs) extraLangs - c else extraLangs + c },

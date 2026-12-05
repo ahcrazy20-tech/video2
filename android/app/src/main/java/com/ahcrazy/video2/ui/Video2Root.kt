@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,6 +108,13 @@ fun Video2Root() {
     var showConvert by remember { mutableStateOf(false) }
     var showDubControl by remember { mutableStateOf(false) }
     var dubPreferGemini by remember { mutableStateOf(false) }
+    var dubAutoStart by remember { mutableStateOf(false) }
+    val autoResumeId by com.ahcrazy.video2.data.dubbing.DubAutoResume.pending.collectAsState()
+    LaunchedEffect(autoResumeId) {
+        val id = autoResumeId ?: return@LaunchedEffect
+        com.ahcrazy.video2.data.dubbing.DubAutoResume.pending.value = null
+        app.library.byId(id)?.let { dubPreferGemini = true; dubAutoStart = true; showDubControl = false; dubTarget = it }
+    }
     val scope = rememberCoroutineScope()
     var splash by rememberSaveable { mutableStateOf(true) }
 
@@ -162,7 +170,7 @@ fun Video2Root() {
             if (!locked) dubTarget?.let { v ->
                 DubbingSheet(v, ar, onOpenSettings = { dubTarget = null; showDubControl = false; selectTab(AppTab.SETTINGS) },
                     onOpenGeminiSettings = { dubTarget = null; showDubControl = false; apiKeyRequest = "gemini"; selectTab(AppTab.SETTINGS) },
-                    preferGemini = dubPreferGemini) { dubTarget = null }
+                    preferGemini = dubPreferGemini, autoStart = dubAutoStart) { dubTarget = null; dubAutoStart = false }
             }
         }
     }
