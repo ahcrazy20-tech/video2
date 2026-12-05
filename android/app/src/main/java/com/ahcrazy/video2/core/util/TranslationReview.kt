@@ -3,6 +3,8 @@ package com.ahcrazy.video2.core.util
 /** A second look at finished subtitle translations: consistent names, numbers, gender and tone across the whole video. */
 object TranslationReview {
     const val BATCH = 40
+    /** Gemini counts requests, not lines: fewer, longer review requests. */
+    const val GEMINI_BATCH = 80
 
     fun system(target: String, notes: String, glossary: String): String = buildString {
         append("You are a senior subtitle editor reviewing a translation into $target. Each input line is numbered and shows the ")

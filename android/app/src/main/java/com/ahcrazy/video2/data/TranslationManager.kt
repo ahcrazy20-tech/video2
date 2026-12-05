@@ -431,7 +431,8 @@ class TranslationManager internal constructor(
                     .forEach { done[it.index] = it }
                 fun snapshot() = cues.map { done[it.index] ?: it }
                 val usage = ModelUsage()
-                val batches = cues.indices.chunked(TranslationPrompts.BATCH_LINES).filter { range -> range.any { !done.containsKey(cues[it].index) } }
+                val batchLines = TranslationPrompts.batchLines(job.translatorProvider.let { it == "auto" || it == "gemini" } && settings.hasKey("gemini"))
+                val batches = cues.indices.chunked(batchLines).filter { range -> range.any { !done.containsKey(cues[it].index) } }
                 if (batches.isNotEmpty()) {
                     val base = TranslationContext(title = job.videoTitle,
                         notes = translationNotes(job, cues, target, File(dir, "notes-${target.code}.txt"), sceneBrief(job, video, dir)),
@@ -533,7 +534,7 @@ class TranslationManager internal constructor(
         val system = TranslationReview.system(target.englishName, if (notesFile.isFile) notesFile.readText() else "",
             Glossary.forPrompt(glossaryText, target.code))
         val out = ArrayList<SubCue>(cues.size)
-        for (batch in cues.chunked(TranslationReview.BATCH)) {
+        for (batch in cues.chunked(if (id == "gemini") TranslationReview.GEMINI_BATCH else TranslationReview.BATCH)) {
             val revised = runCatching {
                 SubtitleText.parseNumbered(chatVia(id, key, system,
                     TranslationReview.user(batch.map { it.original }, batch.map { it.translated }), router), batch.size)
@@ -950,9 +951,10 @@ class TranslationManager internal constructor(
             val router = translator.geminiRouter(geminiHealth)
             val out = ArrayList<SubCue>(cues.size)
             coroutineScope {
-                for (from in cues.indices step TranslationPrompts.BATCH_LINES) {
+                val step = TranslationPrompts.batchLines(settings.hasKey("gemini"))
+                for (from in cues.indices step step) {
                     ensureActive()
-                    val to = minOf(from + TranslationPrompts.BATCH_LINES, cues.size) - 1
+                    val to = minOf(from + step, cues.size) - 1
                     val batch = cues.subList(from, to + 1).map { it.copy() }
                     translateCloud(batch, source, target, TranslatorProvider.AUTO, TranslationPrompts.around(cues, from, to, base),
                         allowKeyless = false, gemini = router)
