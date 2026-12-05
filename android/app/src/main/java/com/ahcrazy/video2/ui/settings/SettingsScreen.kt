@@ -87,6 +87,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
         dismissButton = { TextButton(onClick = { confirmSmart = false }) { Text(if (ar) "إلغاء" else "Cancel") } })
     val backgroundPlayback by app.settings.backgroundPlayback.collectAsStateWithLifecycle(true)
     val cinematic by app.settings.cinematicEffects.collectAsStateWithLifecycle(true)
+    val usageReport by app.settings.dailyUsageReport.collectAsStateWithLifecycle(true)
     val autoPip by app.settings.autoPip.collectAsStateWithLifecycle(true)
     val adOn by app.settings.adBlockEnabled.collectAsStateWithLifecycle(true)
     val adMode by app.settings.adBlockMode.collectAsStateWithLifecycle("balanced")
@@ -236,6 +237,15 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                     ToggleRow(if (ar) "مؤثرات الدبلجة السينمائية" else "Cinematic dubbing effects", cinematic) { scope.launch { app.settings.setCinematicEffects(it) } }
                     Text(if (ar) "صدى الغرفة وبُعد الميكروفون وضبط بداية الجملة على حركة الفم وشدة الصوت (همس/صريخ). لو قفلتها الدبلجة تطلع زي ما هي من غير المؤثرات دي، وموسيقى الفيديو الأصلية والمؤثرات والنبرات ما بتتغيرش في الحالتين. بتتطبق في الدبلجات الجديدة."
                         else "Room echo, microphone distance, lip-sync start nudge and loudness (whisper/shout). Off renders the dub without these; the original music, sound effects and line tones are never changed either way. Applies to new dubs.",
+                        fontSize = 11.sp, color = V2.TextDim)
+                    ToggleRow(if (ar) "تقرير يومي لاستهلاك المفاتيح" else "Daily key usage report", usageReport) {
+                        scope.launch {
+                            app.settings.setDailyUsageReport(it)
+                            if (it) com.ahcrazy.video2.data.UsageReportScheduler.schedule(app) else com.ahcrazy.video2.data.UsageReportScheduler.cancel(app)
+                        }
+                    }
+                    Text(if (ar) "إشعار هادي كل يوم الساعة 8 بالليل: كل مفتاح Gemini صرف كام طلب، وكام مفتاح لسه فيه كوتا."
+                        else "A quiet notification at 8 PM: requests spent per Gemini key and how many keys still have quota.",
                         fontSize = 11.sp, color = V2.TextDim)
                     ToggleRow(if (ar) "صورة داخل صورة تلقائيًا" else "Automatic picture-in-picture", autoPip) { scope.launch { app.settings.setAutoPip(it) } }
                     Text(if (ar) "لما تخرج من التطبيق والفيديو شغّال، الفيديو يصغر في نافذة عايمة ويكمل."
