@@ -68,10 +68,10 @@ class SpeechSplitTest {
     private fun job(n: Int, voice: String = "Kore", text: String = "سطر رقم $n هنا", style: String = "", lang: String? = "ar-EG") =
         TtsJob(n, GeminiTake(voice, text, style, lang))
 
-    @Test fun neighbouringLinesOfOneSpeakerAreBatchedUpToEight() {
-        val out = batchJobs((1..10).map { job(it) }, (1..10).toList())
-        assertEquals(listOf(8, 2), out.map { it.numbers.size })
-        assertEquals((1..8).toList(), out[0].numbers)
+    @Test fun neighbouringLinesOfOneSpeakerAreBatchedUpToTwelve() {
+        val out = batchJobs((1..14).map { job(it) }, (1..14).toList())
+        assertEquals(listOf(12, 2), out.map { it.numbers.size })
+        assertEquals((1..12).toList(), out[0].numbers)
         assertTrue(out[0].take.text.contains("\n\n"))
         assertTrue(out[0].take.text.split("\n\n").all { it.last() in ".!?؟…:؛;" })
     }
@@ -95,7 +95,7 @@ class SpeechSplitTest {
     }
 
     @Test fun batchesRespectTheCharacterBudget() {
-        val long = "ا".repeat(500)
+        val long = "ا".repeat(700)
         val out = batchJobs(listOf(job(1, text = long), job(2, text = long)), listOf(1, 2))
         assertEquals(2, out.size)
     }

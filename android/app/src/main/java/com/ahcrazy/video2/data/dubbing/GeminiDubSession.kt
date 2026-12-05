@@ -704,8 +704,8 @@ internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubA
     return directGeminiCast(attribution, votes, cues, traits).copy(skippedScenes = failed.size)
 }
 
-private const val BATCH_MAX_LINES = 8
-private const val BATCH_MAX_CHARS = 800
+private const val BATCH_MAX_LINES = 12
+private const val BATCH_MAX_CHARS = 1100
 
 internal fun batchWeight(text: String) = text.count { !it.isWhitespace() }.coerceAtLeast(1)
 
