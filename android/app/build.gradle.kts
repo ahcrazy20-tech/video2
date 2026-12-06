@@ -156,6 +156,8 @@ tasks.matching { it.name == "assembleDebug" }.configureEach { dependsOn(verifyOf
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    // Chromecast sender (the TV pulls the exported dubbed MP4 from the phone over Wi-Fi).
+    implementation("com.google.android.gms:play-services-cast-framework:21.5.0")
     implementation(libs.androidx.webkit)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
