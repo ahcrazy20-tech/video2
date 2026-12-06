@@ -352,6 +352,31 @@ fun PlayerScreen(
     var skipRanges by remember(seriesKey) { mutableStateOf(com.ahcrazy.video2.core.util.SkipRanges.parse(seriesKey?.let { skipPrefs.getString(it, "") })) }
     val flashStore = remember(ctx) { com.ahcrazy.video2.data.FlashcardStore(ctx) }
     var showCards by remember { mutableStateOf(false) }
+    var castBusy by remember { mutableStateOf(false) }
+    fun castToTv() {
+        val v = video ?: return
+        if (castBusy) return
+        castBusy = true
+        val at = player.currentPosition
+        scope.launch {
+            try {
+                // A dubbed video is exported with the dub inside it (the TV cannot play our separate dub track).
+                val file = if (v.hasDubbedAudio) {
+                    notice = if (ar) "بجهّز الفيديو المدبلج للبث…" else "Preparing the dubbed video…"
+                    com.ahcrazy.video2.data.dubbing.DubExport.video(ctx, v, app.musicSeparator.musicFile(v.id).takeIf { app.musicSeparator.isReady(v.id) }) { pct ->
+                        notice = if (ar) "بجهّز الفيديو المدبلج للبث… $pct%" else "Preparing the dubbed video… $pct%"
+                    }
+                } else File(v.localPath).takeIf { it.isFile && it.extension.lowercase() in setOf("mp4", "m4v") }
+                if (file == null) {
+                    notice = if (ar) "البث بيشتغل مع ملفات MP4 أو فيديو مدبلج" else "Casting works with MP4 files or a dubbed video"
+                } else {
+                    com.ahcrazy.video2.data.cast.CastHelper.castFile(activity, file, v.title, at, { message -> notice = message }, ar)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { notice = (if (ar) "ما قدرتش أجهّز البث: " else "Couldn't prepare casting: ") + (e.message ?: e.javaClass.simpleName) }
+            finally { castBusy = false }
+        }
+    }
     var syncBusy by remember { mutableStateOf(false) }
     fun autoSync() {
         val v = video ?: return
@@ -722,6 +747,8 @@ fun PlayerScreen(
                     val next = OutputProfile.entries[(outputProfile.ordinal + 1) % OutputProfile.entries.size]
                     scope.launch { app.settings.setOutputProfile(next.id) }
                 }.takeIf { canDub },
+                PlayerTool(Icons.Filled.Cast, if (ar) "بث على Chromecast (بالدبلجة)" else "Cast to Chromecast (with the dub)",
+                    if (castBusy) (if (ar) "بيجهّز…" else "Preparing…") else null) { dismiss(); castToTv() }.takeIf { video != null },
                 PlayerTool(Icons.Filled.Cast, if (ar) "اعرض على التلفزيون" else "Show on TV",
                     if (ar) "يفتح شاشة الإرسال بتاعة الموبايل (Smart View / Cast)" else "Opens your phone's screen cast (Smart View / Cast)") {
                     val opened = castScreenActions().any { runCatching { ctx.startActivity(Intent(it).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess }
