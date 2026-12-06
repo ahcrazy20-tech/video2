@@ -79,7 +79,8 @@ internal fun <T> PlayerChoices(ar: Boolean, title: String, options: List<T>, sel
 internal fun PlayerCaptionsSettings(ar: Boolean, modes: List<SubMode>, mode: SubMode, size: Int,
                                     onMode: (SubMode) -> Unit, onSize: (Int) -> Unit, dismiss: () -> Unit,
                                     style: CaptionStyle, onStyle: (CaptionStyle) -> Unit,
-                                    offsetMs: Long, onOffset: (Long) -> Unit) {
+                                    offsetMs: Long, onOffset: (Long) -> Unit,
+                                    onAutoSync: (() -> Unit)? = null, syncBusy: Boolean = false) {
     PlayerDialog(ar, if (ar) "الترجمة على الشاشة" else "On-screen captions", dismiss) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             ChoiceList(modes, mode, { if (ar) it.ar else it.en }, onMode)
@@ -98,6 +99,9 @@ internal fun PlayerCaptionsSettings(ar: Boolean, modes: List<SubMode>, mode: Sub
                             modifier = Modifier.semantics { contentDescription = description }) { Text(label, color = V2.Text) }
                     }
                 }
+            }
+            if (onAutoSync != null) TextButton(onClick = onAutoSync, enabled = !syncBusy) {
+                Text(if (syncBusy) (if (ar) "بحلل الصوت…" else "Analysing…") else (if (ar) "ظبّط التوقيت تلقائياً من الصوت" else "Auto-sync timing from the sound"), color = V2.Mint)
             }
             if (offsetMs != 0L) TextButton(onClick = { onOffset(0L) }) { Text(if (ar) "رجّع التوقيت الأصلي" else "Reset timing", color = V2.Mint) }
             Text(if (ar) "− لو الترجمة متأخرة عن الكلام، + لو سابقاه." else "− if subtitles lag behind speech, + if they run ahead.",

@@ -352,6 +352,38 @@ fun PlayerScreen(
     var skipRanges by remember(seriesKey) { mutableStateOf(com.ahcrazy.video2.core.util.SkipRanges.parse(seriesKey?.let { skipPrefs.getString(it, "") })) }
     val flashStore = remember(ctx) { com.ahcrazy.video2.data.FlashcardStore(ctx) }
     var showCards by remember { mutableStateOf(false) }
+    var syncBusy by remember { mutableStateOf(false) }
+    fun autoSync() {
+        val v = video ?: return
+        if (syncBusy) return
+        syncBusy = true
+        notice = if (ar) "بحلل أول ١٠ دقايق من الصوت…" else "Analysing the first 10 minutes of sound…"
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val pcmFile = File(ctx.cacheDir, "sync-${v.id}.pcm")
+                    try {
+                        com.ahcrazy.video2.data.offline.decodeLocalPcmBounded(File(v.localPath), pcmFile,
+                            com.ahcrazy.video2.data.offline.MAX_LOCAL_SECONDS, {}, headSeconds = 600)
+                        val bytes = pcmFile.readBytes()
+                        val pcm = ShortArray(bytes.size / 2) { i -> ((bytes[2 * i + 1].toInt() shl 8) or (bytes[2 * i].toInt() and 0xff)).toShort() }
+                        com.ahcrazy.video2.core.util.SubtitleSync.bestOffset(com.ahcrazy.video2.core.util.SubtitleSync.speechFrames(pcm), cues)
+                    } finally { pcmFile.delete() }
+                }
+            }
+            syncBusy = false
+            val found = outcome.getOrNull()
+            notice = when {
+                outcome.isFailure -> if (ar) "ما قدرتش أحلل صوت الفيديو ده" else "Couldn't analyse this video's sound"
+                found == null -> if (ar) "ما قدرتش أتأكد من التوقيت (كلام قليل أو موسيقى كتير). ظبّطه يدوي." else "Couldn't tell the timing (little speech or too much music). Adjust it by hand."
+                else -> {
+                    offsetMs = SubtitleOffset.clamp(found.offsetMs)
+                    captionPrefs.edit().putLong("offset:${v.id}", offsetMs).apply()
+                    if (ar) "التوقيت اتظبط: ${SubtitleOffset.label(offsetMs, true)}" else "Timing set: ${SubtitleOffset.label(offsetMs, false)}"
+                }
+            }
+        }
+    }
     var wordLight by remember { mutableStateOf(captionPrefs.getBoolean("wordLight", false)) }
     var dubGain by remember { mutableStateOf(captionPrefs.getFloat("dubGain", 1f).coerceIn(0.2f, 1f)) }
     var musicGain by remember { mutableStateOf(captionPrefs.getFloat("musicGain", 1f).coerceIn(0f, 1f)) }
@@ -780,7 +812,7 @@ fun PlayerScreen(
             }, offsetMs, { shift ->
                 offsetMs = shift
                 video?.let { captionPrefs.edit().putLong("offset:${it.id}", shift).apply() }
-            })
+            }, onAutoSync = if (localFile && cues.isNotEmpty()) ({ autoSync() }) else null, syncBusy = syncBusy)
         Panel.SEARCH -> PlayerCaptionSearch(ar, cues, dismiss) { cue -> seek(SubtitleOffset.videoMs(cue.startSec, offsetMs)); dismiss() }
         Panel.ASSISTANT -> video?.let { saved ->
             AssistantDialog(saved.id, cues, ar, dismiss) { seconds -> seek(SubtitleOffset.videoMs(seconds, offsetMs)); dismiss() }
