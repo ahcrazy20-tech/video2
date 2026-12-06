@@ -498,6 +498,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         val log = if (gemini) DubResume.forVideo(ctx, video.id) else null
         val keepKey = "dub:${video.id}"
         KeepAlive.acquire(ctx, keepKey, if (ar) "جارٍ توليد الدبلجة في الخلفية" else "Generating the dub in the background")
+        // If Android kills the app mid-dub, this alarm wakes a fresh process that offers to carry on.
+        com.ahcrazy.video2.data.dubbing.DubWatchdog.arm(ctx, video.id, video.title)
         renderJob = scope.launch {
             try {
                 pending?.join()
@@ -581,6 +583,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             }
             finally {
                 KeepAlive.release(ctx, keepKey)
+                com.ahcrazy.video2.data.dubbing.DubWatchdog.disarm(ctx, video.id)
                 progress = null; geminiRendering = false; geminiStage = null; waiting = null; overloaded = null; refreshSaved()
             }
         }
