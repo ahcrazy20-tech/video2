@@ -257,7 +257,8 @@ private fun registerLabel(register: GeminiRegister, ar: Boolean) = when (registe
 private fun GeminiCastDialog(ar: Boolean, plan: DubPlan, direction: GeminiDirection, onChange: (GeminiDirection) -> Unit,
                              options: GeminiOptions, studio: LineStudio?, busy: Boolean, nameKey: String, onDismiss: () -> Unit) {
     var edit by remember { mutableStateOf<GeminiEdit>(GeminiEdit.Cast) }
-    val namesStore = remember { SpeakerNames(androidx.compose.ui.platform.LocalContext.current) }
+    val namesContext = androidx.compose.ui.platform.LocalContext.current
+    val namesStore = remember { SpeakerNames(namesContext) }
     var namesRev by remember { mutableIntStateOf(0) }
     var renaming by remember { mutableStateOf(false) }
     // Reading the counter makes every label below refresh after a rename.
@@ -564,7 +565,7 @@ private fun LineStudioCard(ar: Boolean, line: DubLine, direction: GeminiDirectio
         .animateContentSize(spring(dampingRatio = .85f)).padding(14.dp).testTag("dubbing.gemini.studio"),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(line.text, style = MaterialTheme.typography.bodyMedium)
-        Text(listOfNotNull(voice?.let { speakerLabel(it.id, ar) + " · \u2066" + it.preset.name + "\u2069" },
+        Text(listOfNotNull(voice?.let { defaultSpeakerLabel(it.id, ar) + " · \u2066" + it.preset.name + "\u2069" },
             tone?.let { (if (ar) "نبرة: " else "Tone: ") + it.name.lowercase() }).joinToString("  ·  "),
             style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
