@@ -188,7 +188,7 @@ internal fun DubbingPanel(
                     onChoiceChanged()
                 }, onDirection = onGeminiDirection, onSettings = onGeminiSettings,
                 onResume = { onGeminiResume(geminiOptions) }, onRetrySkipped = { onGeminiRetrySkipped(geminiOptions) },
-                onRetryNow = { onGeminiRetryNow(geminiOptions) })
+                onRetryNow = { onGeminiRetryNow(geminiOptions) }, nameKey = title)
         } else if (azure) {
             Text(if (ar) "أصوات Microsoft Azure Speech مولّدة بنطق أقرب للطبيعي. مش استنساخ لصوت صاحب الفيديو." else
                 "Microsoft Azure Speech generates more natural-sounding speech. It doesn't clone the original speaker.",

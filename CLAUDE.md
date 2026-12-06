@@ -36,6 +36,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #166 Name the speakers of a video in the voice-cast review (labels only, voices unchanged)
 - #165 Auto-sync captions: compares speech in the first 10 min of audio with caption times and sets the timing (button in caption settings)
 - #164 Dub the whole series: one button on the dubbing control screen runs every unfinished video one after another (Gemini)
 - #163 Review cards: save the current caption line from the player, spaced-repetition review (Leitner boxes)
