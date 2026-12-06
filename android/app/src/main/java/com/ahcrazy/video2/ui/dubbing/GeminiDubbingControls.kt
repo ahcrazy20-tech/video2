@@ -99,7 +99,8 @@ internal data class GeminiRouteInfo(val task: GeminiTask, val model: GeminiDubMo
 internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: DubPlan?, loading: Boolean, busy: Boolean,
                                     options: GeminiOptions, onOptions: (GeminiOptions) -> Unit,
                                     onDirection: (GeminiDirection) -> Unit, onSettings: (() -> Unit)?,
-                                    onResume: () -> Unit = {}, onRetrySkipped: () -> Unit = {}, onRetryNow: () -> Unit = {}) {
+                                    onResume: () -> Unit = {}, onRetrySkipped: () -> Unit = {}, onRetryNow: () -> Unit = {},
+                                    nameKey: String = "") {
     var review by remember { mutableStateOf(false) }
     Text(if (ar) "كادر بيختار صوت ثابت لكل متحدث وبيحاكي طريقة كلامه وضحكه أو تنهيدته لما تكون واضحة. دي أصوات جاهزة، مش استنساخ."
         else "Kadr casts a consistent stock voice per speaker and follows audible delivery and reactions. It doesn't clone voices.",
@@ -202,7 +203,7 @@ internal fun GeminiDubbingControls(ar: Boolean, state: GeminiPanelState, plan: D
                 modifier = Modifier.fillMaxWidth().testTag("dubbing.gemini.review")) {
                 Text(if (ar) "راجع توزيع الأصوات" else "Review automatic casting")
             }
-            if (review) GeminiCastDialog(ar, plan, direction, onDirection, options, state.studio, busy) { review = false }
+            if (review) GeminiCastDialog(ar, plan, direction, onDirection, options, state.studio, busy, nameKey) { review = false }
         }
     }
 }
@@ -245,7 +246,7 @@ private sealed interface GeminiEdit {
     data class Line(val cue: Int) : GeminiEdit
 }
 
-private fun speakerLabel(id: Int, ar: Boolean) = if (ar) "متحدث $id" else "Speaker $id"
+private fun defaultSpeakerLabel(id: Int, ar: Boolean) = if (ar) "متحدث $id" else "Speaker $id"
 private fun registerLabel(register: GeminiRegister, ar: Boolean) = when (register) {
     GeminiRegister.MASCULINE -> if (ar) "صوت رجالي" else "Masculine voice"
     GeminiRegister.FEMININE -> if (ar) "صوت نسائي" else "Feminine voice"
@@ -254,8 +255,13 @@ private fun registerLabel(register: GeminiRegister, ar: Boolean) = when (registe
 
 @Composable
 private fun GeminiCastDialog(ar: Boolean, plan: DubPlan, direction: GeminiDirection, onChange: (GeminiDirection) -> Unit,
-                             options: GeminiOptions, studio: LineStudio?, busy: Boolean, onDismiss: () -> Unit) {
+                             options: GeminiOptions, studio: LineStudio?, busy: Boolean, nameKey: String, onDismiss: () -> Unit) {
     var edit by remember { mutableStateOf<GeminiEdit>(GeminiEdit.Cast) }
+    val namesStore = remember { SpeakerNames(androidx.compose.ui.platform.LocalContext.current) }
+    var namesRev by remember { mutableIntStateOf(0) }
+    var renaming by remember { mutableStateOf(false) }
+    // Reading the counter makes every label below refresh after a rename.
+    fun speakerLabel(id: Int, ar: Boolean): String = (if (namesRev >= 0) namesStore.get(nameKey, id) else null) ?: defaultSpeakerLabel(id, ar)
     val page = edit
     val examples = remember(plan, direction.matches) {
         buildMap {
@@ -311,6 +317,10 @@ private fun GeminiCastDialog(ar: Boolean, plan: DubPlan, direction: GeminiDirect
                     }
                     is GeminiEdit.Voice -> {
                         val character = direction.cast.first { it.id == page.speaker }
+                        item {
+                            ReviewRow("rename", if (ar) "سمّي المتحدث ده" else "Name this speaker",
+                                namesStore.get(nameKey, page.speaker) ?: (if (ar) "اسم يظهر هنا بدل الرقم" else "A name shown here instead of the number")) { renaming = true }
+                        }
                         if (direction.cast.size > 1) item {
                             ReviewRow("merge", if (ar) "نفس متحدث تاني؟ ادمج المجموعتين" else "Same person as another group? Merge",
                                 examples[page.speaker].orEmpty()) { edit = GeminiEdit.Merge(page.speaker) }
@@ -356,6 +366,16 @@ private fun GeminiCastDialog(ar: Boolean, plan: DubPlan, direction: GeminiDirect
             }
         }
     })
+    val renamePage = edit
+    if (renaming && renamePage is GeminiEdit.Voice) {
+        var text by remember { mutableStateOf(namesStore.get(nameKey, renamePage.speaker).orEmpty()) }
+        AlertDialog(onDismissRequest = { renaming = false }, title = { Text(if (ar) "اسم المتحدث" else "Speaker name") },
+            text = { androidx.compose.material3.OutlinedTextField(text, { text = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = { TextButton(onClick = {
+                namesStore.set(nameKey, renamePage.speaker, text); namesRev++; renaming = false
+            }) { Text(if (ar) "حفظ" else "Save") } },
+            dismissButton = { TextButton(onClick = { renaming = false }) { Text(if (ar) "إلغاء" else "Cancel") } })
+    }
 }
 
 @Composable
