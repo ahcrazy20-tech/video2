@@ -86,6 +86,9 @@ internal class GeminiKeyPool(
         const val HEALTH_PREFS = "gemini-key-health"
         private var appState: java.util.concurrent.ConcurrentHashMap<String, Long>? = null
 
+        /** Forgets every parked lane held in memory (the "reset and unpark all" button), so it takes effect without a restart. */
+        @Synchronized fun forgetAppState() { appState?.clear() }
+
         /** The label a key goes by in the pool: its slot and a short one-way digest (never the key). Same for every stage. */
         fun label(slot: String, key: String): String = "$slot-" + java.security.MessageDigest.getInstance("SHA-256")
             .digest(key.toByteArray()).take(6).joinToString("") { "%02x".format(it) }
