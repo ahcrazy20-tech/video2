@@ -10,7 +10,7 @@ object ModelChain {
      */
     private val chains = mapOf(
         "groq" to listOf("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"),
-        "gemini" to listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite")
+        "gemini" to listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.1-flash-lite", "gemini-3-flash-preview")
     )
 
     /** Same models, lite ones first (cheap text work), the rest keep their order. */

@@ -43,7 +43,7 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
         const val QUOTA_REST_MS = 60 * 60_000L
         fun isQuotaExhausted(text: String) = text.contains("PerDay", true) || text.contains("limit: 0") || text.contains("billing", true)
         val endpoints = mapOf(
-            "gemini" to Endpoint("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
+            "gemini" to Endpoint("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash"),
             "groq" to Endpoint("https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
             "cerebras" to Endpoint("https://api.cerebras.ai/v1", "gpt-oss-120b"),
             "sambanova" to Endpoint("https://api.sambanova.ai/v1", "DeepSeek-V3.2"),
@@ -233,7 +233,7 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
         val pool = if (health != null) GeminiKeyPool.forApp(health, slots) else GeminiKeyPool(slots)
         // Light text analysis tries the lite models first: each model has its own daily quota per project, so this keeps the
         // best model's quota for translation. Keys are used round-robin so the nine projects' quotas wear evenly.
-        val chain = models ?: if (stage == UsageStage.DUB_ANALYSIS) ModelChain.liteFirst("gemini") else ModelChain.modelsFor("gemini", "gemini-2.5-flash")
+        val chain = models ?: if (stage == UsageStage.DUB_ANALYSIS) ModelChain.liteFirst("gemini") else ModelChain.modelsFor("gemini", "gemini-3.8-flash")
         return GeminiTranslateRouter(keys.map { it.second }, chain, pool, paceMs = paceMs,
             check = check, onEvent = onEvent, stage = stage, spread = true, send = chat::geminiAttempt, maxWaitMs = maxWaitMs)
     }
