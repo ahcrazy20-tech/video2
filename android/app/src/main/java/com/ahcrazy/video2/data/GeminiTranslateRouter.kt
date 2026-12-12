@@ -46,6 +46,7 @@ private const val OTHER_REFUSAL_REST_MS = 10 * 60_000L
 // it needs a longer streak and only a short rest, and a run where every lane rests briefly waits instead of giving up.
 private const val BARE_STREAK = 6
 private const val BARE_REST_MS = 4 * 60_000L
+private const val MODEL_GONE_REST_MS = 12 * 3_600_000L
 private const val MAX_WAIT_ALL_PARKED_MS = 35 * 60_000L
 
 /**
@@ -238,7 +239,15 @@ class GeminiTranslateRouter internal constructor(
                 r.status == 401 || r.status == 403 || (r.status == 400 && r.body.contains("API key", true)) -> {
                     parkRejectedKey(now + GeminiRest.BAD_KEY_MS); Outcome.PARKED
                 }
-                r.status == 404 -> { pool.parkLane(pick.key, pick.model, now + GeminiRest.BAD_KEY_MS); Outcome.PARKED }
+                // A model Google no longer offers (e.g. "no longer available to new users") is gone for the whole account, so
+                // every key rests it at once; trying it once per key wasted a request on each of the nine keys.
+                r.status == 404 -> {
+                    secrets.indices.forEach { k ->
+                        pool.parkLane(k, pick.model, now + MODEL_GONE_REST_MS)
+                        ledger()?.parkModel(slotKey(k), pick.model, now + MODEL_GONE_REST_MS)
+                    }
+                    Outcome.PARKED
+                }
                 r.status == 0 || r.status in 500..599 -> {
                     val back = (4_000L shl (n - 1).coerceAtMost(4)).coerceAtMost(60_000L)
                     cooling[lane] = now + maxOf(back, r.retryAfterMs ?: 0L).coerceAtMost(120_000L)

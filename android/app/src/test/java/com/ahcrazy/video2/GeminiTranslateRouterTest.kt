@@ -59,6 +59,14 @@ class GeminiTranslateRouterTest {
         assertEquals("the spent model is no longer asked", listOf("lite"), used)
     }
 
+    @Test fun aModelGoogleNoLongerOffersIsDroppedForEveryKeyAfterOneRequest() {
+        val used = mutableListOf<String>()
+        val gone = GeminiAttempt.Error(404, "This model is no longer available to new users")
+        val r = router(3, listOf("old", "new")) { secret, model -> used += "$secret/$model"; if (model == "old") gone else GeminiAttempt.Text("ok") }
+        repeat(3) { assertEquals("ok", r.run("s", "u").text) }
+        assertEquals("the retired model is asked once, not once per key", 1, used.count { it.endsWith("/old") })
+    }
+
     @Test fun aDailyLimitMovesToTheNextKeyWithoutWaitingAndIsRemembered() {
         val used = mutableListOf<String>()
         val r = router(2, listOf("big")) { secret, _ -> used += secret; if (secret == "secret1") perDay else GeminiAttempt.Text("ok") }
