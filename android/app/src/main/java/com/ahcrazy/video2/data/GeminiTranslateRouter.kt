@@ -217,7 +217,9 @@ class GeminiTranslateRouter internal constructor(
                     val textDaily = r.body.contains("PerDay", true) || r.body.contains("limit: 0")
                     // A per-minute limit that Google words per project is still only a minute: park a whole day only when it is a day.
                     val shortOnly = q.kind == GeminiQuotaKind.SHORT || q.kind == GeminiQuotaKind.UNKNOWN
-                    if ((q.projectWide && !shortOnly) || q.kind == GeminiQuotaKind.PROJECT || r.body.contains("billing", true)) {
+                    if ((q.projectWide && !shortOnly) || q.kind == GeminiQuotaKind.PROJECT || r.body.contains("BILLING_DISABLED") || r.body.contains("spend cap", true)) {
+                        // Google's ordinary 429 text says "check your plan and billing details" even for a per-minute limit,
+                        // so the word "billing" alone must never park a whole key for the day.
                         parkKey(nextGeminiDailyReset(now)); Outcome.PARKED
                     } else if (q.kind == GeminiQuotaKind.DAILY || q.kind == GeminiQuotaKind.ZERO || textDaily) {
                         parkQuota(pick.key, pick.model, nextGeminiDailyReset(now)); Outcome.PARKED
