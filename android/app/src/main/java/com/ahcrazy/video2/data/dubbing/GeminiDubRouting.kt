@@ -15,12 +15,12 @@ import kotlin.math.ceil
 internal enum class GeminiDubModel(val id: String) {
     TRANSCRIBE("gemini-3.5-transcribe"), DIRECT("gemini-3.8-flash"), SPEAK("gemini-3.8-flash-tts"),
     DIRECT_LITE("gemini-3.5-flash-lite"), SPEAK_LITE("gemini-3.8-flash-lite-tts"), SPEAK_31("gemini-3.1-flash-tts-preview"), SPEAK_25("gemini-2.5-flash-preview-tts"),
-    DIRECT_25("gemini-2.5-flash"),
+    DIRECT_36("gemini-3.6-flash"),
 }
 
 internal enum class GeminiTask(val primary: GeminiDubModel, val alternate: GeminiDubModel, val extra: GeminiDubModel? = null) {
     SPEAKERS(GeminiDubModel.TRANSCRIBE, GeminiDubModel.DIRECT_LITE),
-    SCENE(GeminiDubModel.DIRECT, GeminiDubModel.DIRECT_LITE, GeminiDubModel.DIRECT_25),
+    SCENE(GeminiDubModel.DIRECT, GeminiDubModel.DIRECT_LITE, GeminiDubModel.DIRECT_36),
     SPEECH(GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE),
 }
 

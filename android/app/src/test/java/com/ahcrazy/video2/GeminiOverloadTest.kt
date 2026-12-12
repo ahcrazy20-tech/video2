@@ -61,10 +61,10 @@ class GeminiOverloadTest {
             used += model
             if (model == GeminiDubModel.DIRECT || model == GeminiDubModel.DIRECT_LITE) throw busy(model) else model
         }
-        assertEquals(GeminiDubModel.DIRECT_25, result)
+        assertEquals(GeminiDubModel.DIRECT_36, result)
         assertEquals(GeminiDubModel.DIRECT, used.first())
-        assertEquals(GeminiDubModel.DIRECT_25, used.last())
-        assertEquals(listOf(GeminiDubModel.DIRECT_LITE, GeminiDubModel.DIRECT_25),
+        assertEquals(GeminiDubModel.DIRECT_36, used.last())
+        assertEquals(listOf(GeminiDubModel.DIRECT_LITE, GeminiDubModel.DIRECT_36),
             events.filterIsInstance<GeminiRoutingEvent.Switched>().map { it.alternate })
     }
 

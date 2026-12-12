@@ -36,6 +36,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #170 Gemini models refreshed from Google's current docs (2.5 models dropped: 404 "no longer available to new users"; chain 3.8-flash, 3.5-flash-lite, 3.6-flash, 3.1-flash-lite, 3-flash-preview) + a 404 rests that model on every key for 12 h
 - #169 Fix translation parking every key after ~15% (Google's normal 429 text mentions "billing", which parked the whole key until reset; only real billing/spend-cap errors do now) + "Reset counters and unpark all" also clears parked keys held in memory
 - #168 Real Chromecast cast from the player: dubbed videos are exported with the dub and served from the phone over Wi-Fi (Cast SDK, untested on a TV)
 - #167 Dub watchdog: while a dub runs a quiet alarm checks it; if Android killed the app a notification offers to carry on (tap resumes by itself)
