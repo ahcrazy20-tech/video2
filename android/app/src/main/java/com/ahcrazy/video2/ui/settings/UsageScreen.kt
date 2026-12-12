@@ -157,6 +157,7 @@ internal fun UsageScreen(ar: Boolean, ledger: UsageLedger?, probe: (suspend () -
                 }
                 OutlinedButton(onClick = {
                     ledger.clearToday()
+                    com.ahcrazy.video2.data.dubbing.GeminiKeyPool.forgetAppState()
                     listOf("gemini-translate-key-health", "gemini-key-health").forEach { ctx.getSharedPreferences(it, android.content.Context.MODE_PRIVATE).edit().clear().apply() }
                     tick++
                 }, modifier = Modifier.padding(top = 6.dp)) {

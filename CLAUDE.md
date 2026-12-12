@@ -36,6 +36,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #169 Fix translation parking every key after ~15% (Google's normal 429 text mentions "billing", which parked the whole key until reset; only real billing/spend-cap errors do now) + "Reset counters and unpark all" also clears parked keys held in memory
 - #168 Real Chromecast cast from the player: dubbed videos are exported with the dub and served from the phone over Wi-Fi (Cast SDK, untested on a TV)
 - #167 Dub watchdog: while a dub runs a quiet alarm checks it; if Android killed the app a notification offers to carry on (tap resumes by itself)
 - #166 Name the speakers of a video in the voice-cast review (labels only, voices unchanged)
