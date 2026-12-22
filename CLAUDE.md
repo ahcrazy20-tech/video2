@@ -17,7 +17,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Transcription: `data/GeminiTranscriber.kt`, `data/offline/OfflinePipeline.kt` (local Whisper, `transcribeOnly`), `data/AudioExtractor.kt`, `data/AudioTranscode.kt`, `data/EmotionTagger.kt` (SenseVoice tone).
 - Translation: `data/TranslationManager.kt`, `core/net/TranslateClient` in `ProviderClients.kt`, `data/GeminiTranslateRouter.kt`, `core/net/TranslationCache.kt`, `core/util/TranslationContext.kt`, `Glossary.kt`, `SeriesMemory.kt`, `LearnedEdits.kt`, `data/GeminiVision.kt` (scene brief), `data/OnScreenText.kt`, `QualityScore.kt`.
 - Background dub job registry: `data/dubbing/DubBackground.kt` (jobs by video id, progress flow); the dub itself is still started from `ui/dubbing/DubbingSheet.kt`.
-- Headless dub / night queue: `data/dubbing/HeadlessDub.kt` (copy of the sheet's Gemini flow without UI; keep in sync), `NightDub.kt` (WorkManager). Self-test: `data/SelfTest.kt`.
+- Headless dub / night queue: `data/dubbing/HeadlessDub.kt` (copy of the sheet's Gemini flow without UI; keep in sync), `NightDub.kt` (WorkManager). Self-test: `data/SelfTest.kt`. Series autopilot: `core/dubbing/AutopilotPlan.kt` (pure pick), `data/dubbing/AutopilotWorker.kt`.
 - Dub script + meaning check: `core/dubbing/DubScript.kt`, `data/dubbing/DubScriptPass.kt` (runs before `DubShorten`).
 - Dubbing core: `core/dubbing/` (plan, fit, review/director, quota planner, series voices, cinematic fx, pitch gender, speaker unify); engines/orchestration in `data/dubbing/` (`GeminiDubApi`, `GeminiDubSession`, `DubRender`, `DubExport`, `DubResume`, `DubShorten`, `Azure*`, `EdgeTtsEngine`, `GroqDubEngine`, `GoogleCloudTts`, `CinematicAnalysis`).
 - TTS providers: Gemini (`GeminiDubApi`, `GeminiTtsScheduler`), Azure (`AzureDubEngine`, `AzureCharCounter` 480k/month then Edge), Edge (`EdgeTtsEngine`), Groq Orpheus (`GroqDubEngine`, needs terms accepted), Google Cloud, Android system TTS (`AndroidDubEngine`).
@@ -39,6 +39,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #183 Series autopilot (Settings switch): new episodes of a show you already dubbed are translated and dubbed overnight (charging + Wi-Fi, app closed) with the last Gemini dub options; does not download; untested on a phone
 - #182 Night dubbing with the app closed: headless Gemini dub (`HeadlessDub`, options saved from the last Gemini dub) run by WorkManager (`NightDub`) while charging on Wi-Fi, button on the dubbing control screen + self-test report in Settings; untested on a phone
 - #181 Mouth sync: the dub voice is slowed/sped (max 15%/10%) to end where the actor's voice ends (cinematic switch) + a caption colour for each speaker in the player (from saved dubbing notes, tool in the player menu); untested by ear
 - #180 Dubbing script: translation rewritten as spoken lines before the voices (numbers in words, sized per slot) + meaning check that repairs lines whose meaning drifted; both switchable in Settings, text requests only; untested by ear
