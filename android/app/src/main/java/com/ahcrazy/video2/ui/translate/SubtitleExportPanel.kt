@@ -1,5 +1,8 @@
 package com.ahcrazy.video2.ui.translate
 
+import androidx.compose.material3.FilterChip
+import com.ahcrazy.video2.data.dubbing.DubExport
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -33,7 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Share the subtitles of a video: a clean SRT, the video with its SRT, or a new video with the subtitles burned in. */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun SubtitleExportPanel(video: SavedVideo, cues: List<SubCue>, ar: Boolean) {
     val ctx = LocalContext.current
@@ -43,6 +46,8 @@ internal fun SubtitleExportPanel(video: SavedVideo, cues: List<SubCue>, ar: Bool
     var progress by remember { mutableStateOf<Int?>(null) }
     val hasTranslation = cues.any { it.translated.isNotBlank() }
     val mode = if (hasTranslation) "bilingual" else "original"
+    var withDub by remember { mutableStateOf(video.hasDubbedAudio) }
+    var textScale by remember { mutableStateOf(1f) }
     fun share(withVideo: Boolean) {
         scope.launch {
             val srt = withContext(Dispatchers.IO) { SubtitleExport.writeSrt(ctx, video, cues, if (hasTranslation) "translated" else "original") }
@@ -62,8 +67,12 @@ internal fun SubtitleExportPanel(video: SavedVideo, cues: List<SubCue>, ar: Bool
                     message = null
                     scope.launch {
                         try {
+                            // With the dubbed voice: first build the dubbed video, then write the subtitles onto it.
+                            val dubbed = if (withDub && video.hasDubbedAudio) DubExport.video(ctx, video,
+                                app.musicSeparator.musicFile(video.id).takeIf { app.musicSeparator.isReady(video.id) }) { progress = it / 2 } else null
                             val saved = SubtitleExport.burn(ctx, app.library, video, cues, bilingual = mode == "bilingual",
-                                titleSuffix = if (ar) " (بترجمة)" else " (subtitled)") { progress = it }
+                                titleSuffix = if (ar) " (بترجمة)" else " (subtitled)", sourceOverride = dubbed, textScale = textScale,
+                                onProgress = { progress = if (dubbed != null) 50 + it / 2 else it })
                             message = if (ar) "الفيديو بالترجمة اتحفظ في المكتبة" else "The subtitled video is in your library"
                             sharePlayerFile(ctx, saved)
                         } catch (e: CancellationException) {
@@ -72,9 +81,16 @@ internal fun SubtitleExportPanel(video: SavedVideo, cues: List<SubCue>, ar: Bool
                             message = (if (ar) "ما قدرناش ندمج الترجمة: " else "Couldn't burn the subtitles: ") + (e.message ?: e.javaClass.simpleName)
                         } finally { progress = null }
                     }
-                }, enabled = cues.isNotEmpty() && progress == null && video.kind != MediaKind.HLS) {
+                }, enabled = cues.isNotEmpty() && progress == null && (video.kind != MediaKind.HLS || (withDub && video.hasDubbedAudio))) {
                     Text(if (ar) "ادمج الترجمة في الفيديو (تجريبي)" else "Burn subtitles into video (beta)", fontSize = 12.sp)
                 }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0.75f to (if (ar) "خط صغير" else "Small"), 1f to (if (ar) "وسط" else "Medium"), 1.35f to (if (ar) "كبير" else "Large")).forEach { (scale, label) ->
+                    FilterChip(selected = textScale == scale, onClick = { textScale = scale }, label = { Text(label, fontSize = 12.sp) })
+                }
+                if (video.hasDubbedAudio) FilterChip(selected = withDub, onClick = { withDub = !withDub },
+                    label = { Text(if (ar) "بصوت الدبلجة" else "With the dubbed voice", fontSize = 12.sp) })
             }
             progress?.let { LinearProgressIndicator(progress = { it / 100f }, Modifier.fillMaxWidth(), color = V2.Accent) }
             message?.let { Text(it, fontSize = 11.sp, color = V2.Mint) }

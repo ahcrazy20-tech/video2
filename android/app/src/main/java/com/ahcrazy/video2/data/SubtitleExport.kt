@@ -79,16 +79,17 @@ internal object SubtitleExport {
      * copy to the library. Throws if the phone's encoder refuses.
      */
     suspend fun burn(ctx: Context, library: LibraryStore, video: SavedVideo, cues: List<SubCue>, bilingual: Boolean,
-                     titleSuffix: String, onProgress: (Int) -> Unit): SavedVideo {
-        val source = File(video.localPath)
-        if (!source.isFile || video.kind == MediaKind.HLS) throw IllegalStateException("الدمج بيشتغل على ملف فيديو واحد (مش HLS)")
+                     titleSuffix: String, onProgress: (Int) -> Unit,
+                     sourceOverride: File? = null, textScale: Float = 1f): SavedVideo {
+        val source = sourceOverride ?: File(video.localPath)
+        if (!source.isFile || (sourceOverride == null && video.kind == MediaKind.HLS)) throw IllegalStateException("الدمج بيشتغل على ملف فيديو واحد (مش HLS)")
         val height = withContext(Dispatchers.IO) { displayHeight(source) }
         val id = UUID.randomUUID().toString()
         val output = File(library.videosDir, "$id.mp4")
         val partial = File(library.videosDir, "$id.burning")
         try {
             withContext(Dispatchers.Main) {
-                val overlay = CueOverlay(cues, bilingual, relativeSize = height * 0.05f / TextOverlay.TEXT_SIZE_PIXELS,
+                val overlay = CueOverlay(cues, bilingual, relativeSize = height * 0.05f * textScale / TextOverlay.TEXT_SIZE_PIXELS,
                     settings = OverlaySettings.Builder().setBackgroundFrameAnchor(0f, -0.85f).setOverlayFrameAnchor(0f, 0f).build())
                 val effects = Effects(emptyList(), listOf(OverlayEffect(ImmutableList.of<TextureOverlay>(overlay))))
                 val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(source))).setEffects(effects).build()

@@ -79,6 +79,7 @@ internal fun LibraryBackupSheet(app: Video2Application, ar: Boolean, video: Save
                 Text(if (ar) "الاسترجاع بيضيف نسخ للمكتبة؛ مش بيمسح ولا بيستبدل الملفات الموجودة. لازم مساحة للنسخة وللفيديوهات بعد الاسترجاع."
                     else "Restore adds copies without replacing existing files. Keep enough space for the ZIP and the restored files.",
                     color = V2.TextDim, style = MaterialTheme.typography.bodySmall)
+                KnowledgeBackupButtons(ar)
             }
             if (active != null && transfer != null) {
                 val label = when (transfer) {
