@@ -17,6 +17,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -179,6 +180,9 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     var progress by remember { mutableStateOf<DubProgress?>(null) }
     var renderJob by remember { mutableStateOf<Job?>(null) }
     var tightCue by remember { mutableStateOf<TightCueChoice?>(null) }
+    // A dub started earlier (sheet closed, app in the background) is still running: show its progress here.
+    val backgroundProgress by com.ahcrazy.video2.data.dubbing.DubBackground.progress.collectAsState()
+    val shownProgress = progress ?: backgroundProgress[video.id]?.let { DubProgress(it.done, it.total) }
 
     fun resetGeminiRouting() {
         geminiApi = null
@@ -326,6 +330,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                     withContext(Dispatchers.Main.immediate) {
                         lanePanel = p
                         progress = DubProgress(p.done, p.total)
+                        com.ahcrazy.video2.data.dubbing.DubBackground.report(video.id, p.done, p.total)
                         maybePartial(selection, p.done)
                     }
                     withContext(Dispatchers.IO) { resume.recordState(DubRunState.RUNNING) }
@@ -402,8 +407,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     DisposableEffect(activity) {
         val lifecycle = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
+                // A running dub is NOT cancelled here: it lives in DubBackground and the foreground service keeps it going.
                 previewJob?.cancel()
-                if (geminiRendering) renderJob?.cancel()
             }
         }
         activity.lifecycle.addObserver(lifecycle)
@@ -489,7 +494,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     fun startSave(gemini: Boolean = false, extraPick: (suspend (DubSource, String) -> DubSelection)? = null, pick: suspend (DubSource) -> DubSelection) {
         val snapshot = sourceVideo ?: return
         val loadedCaptions = source ?: return
-        if (loading || progress != null || (gemini && preview != DubPreview.IDLE)) return
+        if (loading || progress != null || com.ahcrazy.video2.data.dubbing.DubBackground.isRunning(video.id) || (gemini && preview != DubPreview.IDLE)) return
         val pending = previewJob
         pending?.cancel()
         notice = null
@@ -500,7 +505,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         KeepAlive.acquire(ctx, keepKey, if (ar) "جارٍ توليد الدبلجة في الخلفية" else "Generating the dub in the background")
         // If Android kills the app mid-dub, this alarm wakes a fresh process that offers to carry on.
         com.ahcrazy.video2.data.dubbing.DubWatchdog.arm(ctx, video.id, video.title)
-        renderJob = scope.launch {
+        renderJob = com.ahcrazy.video2.data.dubbing.DubBackground.start(video.id) {
             try {
                 pending?.join()
                 // Lines that cannot be spoken in their slot are reworded shorter first (the subtitles are untouched).
@@ -524,6 +529,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                     if (log != null) withContext(Dispatchers.IO) { log.recordState(DubRunState.RUNNING) }
                     withContext(Dispatchers.Main.immediate) {
                         progress = DubProgress(done, total)
+                        com.ahcrazy.video2.data.dubbing.DubBackground.report(video.id, done, total)
                         resumed = geminiSession?.resumedLines ?: 0
                         (chosen as? DubSelection.Gemini)?.let { maybePartial(it, done, 30) }
                     }
@@ -580,6 +586,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             } catch (e: Exception) {
                 withContext(Dispatchers.IO) { log?.recordState(DubRunState.FAILED, (e as? DubFailure)?.issue?.name) }
                 notice = errorNotice(e)
+                // Nobody may be looking at the sheet: say it in a notification too (shown only when the app is not on screen).
+                com.ahcrazy.video2.data.JobNotifier.dubStopped(ctx, snapshot, notice?.text.orEmpty())
             }
             finally {
                 KeepAlive.release(ctx, keepKey)
@@ -611,7 +619,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = V2.Card,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         DubbingPanel(video.title, ar, DubbingPanelState(source, catalog, loading, listOfNotNull(sourceError),
-            preview, progress, notice, azureConfigured, androidError,
+            preview, shownProgress, notice, azureConfigured, androidError,
             GeminiPanelState(geminiConfigured, geminiInputError, geminiSession?.direction, geminiStage, geminiKeyError, alternates, waiting,
                 route, keyNote, usingGroq, groqWait, resumed, analysisRestored, geminiKeyCount, groqReady, savedSteps, overloaded,
                 attempts, lastRun != null && notice?.failed == true, lanePanel, keyInfos, studio)),
@@ -624,7 +632,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 val engine = catalog?.preferredEngine
                 startSave { selection(voice, engine) }
             },
-            onCancelSave = { renderJob?.cancel() },
+            onCancelSave = { renderJob?.cancel(); com.ahcrazy.video2.data.dubbing.DubBackground.cancel(video.id) },
             onChoiceChanged = { previewJob?.cancel(); notice = null },
             onRefresh = ::reload,
             onSettings = { openSettings(false) }, onInstall = { openSettings(true) },

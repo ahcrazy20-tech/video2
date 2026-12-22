@@ -54,4 +54,9 @@ object JobNotifier {
         post(context, ("dubdone" + video.id).hashCode(), "الدبلجة خلصت",
             "«${video.title}» دبلجتها جاهزة" + if (skipped > 0) " (فيه $skipped سطر فاضل بصوته الأصلي)." else ".", video.thumbnailPath)
     }
+
+    fun dubStopped(context: Context, video: SavedVideo, reason: String) {
+        post(context, ("dubstop" + video.id).hashCode(), "الدبلجة وقفت",
+            "«${video.title}» وقفت" + (if (reason.isNotBlank()) ": ${reason.lineSequence().first().take(140)}" else "") + ". افتح التطبيق وكمّل من آخر سطر.", video.thumbnailPath)
+    }
 }

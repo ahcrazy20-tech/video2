@@ -1,0 +1,46 @@
+package com.ahcrazy.video2.data.dubbing
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+
+/** Lines done and total of a dub that is running in the background. */
+data class DubBgProgress(val done: Int, val total: Int)
+
+/**
+ * Dubs run here, in a scope that belongs to the app and not to the dubbing sheet. Closing the sheet, leaving the app or
+ * turning the screen off no longer stops a dub (the KeepAlive foreground service keeps the process alive); only the
+ * Stop button does. Re-opening the sheet picks the running job up again through [progress] and [isRunning].
+ */
+object DubBackground {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val jobs = ConcurrentHashMap<String, Job>()
+
+    /** Progress of every running dub, by video id. */
+    val progress = MutableStateFlow<Map<String, DubBgProgress>>(emptyMap())
+
+    fun isRunning(videoId: String): Boolean = jobs[videoId]?.isActive == true
+    fun anyRunning(): Boolean = jobs.values.any { it.isActive }
+
+    fun report(videoId: String, done: Int, total: Int) {
+        progress.update { it + (videoId to DubBgProgress(done, total)) }
+    }
+
+    /** Starts [block] for [videoId]; the entry is removed when it ends, however it ends. */
+    fun start(videoId: String, block: suspend () -> Unit): Job {
+        val job = scope.launch { block() }
+        jobs[videoId] = job
+        job.invokeOnCompletion {
+            jobs.remove(videoId, job)
+            progress.update { it - videoId }
+        }
+        return job
+    }
+
+    fun cancel(videoId: String) { jobs[videoId]?.cancel() }
+}
