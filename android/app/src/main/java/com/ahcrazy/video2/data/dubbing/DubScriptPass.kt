@@ -26,7 +26,7 @@ internal object DubScriptPass {
     private const val CHECK_BATCH = 50
 
     suspend fun apply(context: Context, translations: TranslationManager, videoId: String, source: DubSource, plan: DubPlan,
-                      originalTrack: File?, adapt: Boolean, check: Boolean): DubPlan = withContext(Dispatchers.IO) {
+                      originalTrack: File?, adapt: Boolean, check: Boolean, cacheOnly: Boolean = false): DubPlan = withContext(Dispatchers.IO) {
         if (!adapt && !check) return@withContext plan
         val ctx = currentCoroutineContext()
         val language = SubLang.entries.firstOrNull { it.code == source.language }?.englishName?.takeIf { source.language != "auto" && source.language != null }
@@ -40,6 +40,8 @@ internal object DubScriptPass {
         val changes = linkedMapOf<Int, String>()
         val todo = ArrayList<DubScript.Item>()
         for (item in items) saved[item.index]?.takeIf { s -> s.first == item.text }?.let { s -> changes[item.index] = s.second } ?: todo.add(item)
+        // Offline: only the wording saved by earlier runs is applied (so lines already spoken keep matching); nothing is asked online.
+        if (cacheOnly) return@withContext DubScript.apply(plan, changes)
         try {
             val adapted = linkedMapOf<Int, String>()
             if (adapt) for (batch in todo.chunked(ADAPT_BATCH)) {
