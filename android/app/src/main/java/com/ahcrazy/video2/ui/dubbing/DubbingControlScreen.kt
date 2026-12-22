@@ -188,7 +188,12 @@ internal fun DubbingControlScreen(ar: Boolean, sheetOpen: Boolean, onBack: () ->
                             else "Runs while charging on Wi-Fi, even with the app closed."
                     }, fontSize = 12.sp, color = V2.TextDim, modifier = Modifier.padding(bottom = 10.dp))
                 }
-                val offlineReady = remember(current) { com.ahcrazy.video2.data.dubbing.SupertonicModel.isReady(ctx) }
+                val voiceState by com.ahcrazy.video2.data.dubbing.SupertonicDownload.state.collectAsState()
+                val speakerState by com.ahcrazy.video2.data.dubbing.SpeakerModel.state.collectAsState()
+                val offlineReady = remember(current, voiceState) { com.ahcrazy.video2.data.dubbing.SupertonicModel.isReady(ctx) }
+                val speakersReady = remember(current, speakerState) { com.ahcrazy.video2.data.dubbing.SpeakerModel.isReady(ctx) }
+                LocalDubStatus(ar, offlineReady, speakersReady, voiceState.running, speakerState.running,
+                    voiceState.done, speakerState.done)
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(current.rows, key = { it.video.id }) { row ->
                         DubCard(row, ar, onContinue = { com.ahcrazy.video2.data.dubbing.OfflineNow.videoId = null; onContinue(row.video, row.hasCheckpoint || row.provider == DubProvider.GEMINI.id) },
@@ -310,9 +315,11 @@ internal fun DubCard(row: DubRow, ar: Boolean, onContinue: () -> Unit, onPlay: (
                     Text(if (ar) "شغّل" else "Play", fontSize = 12.sp)
                 }
             }
-            if (onContinueOffline != null && row.canContinue && row.status in setOf(DubStatus.WAITING, DubStatus.PAUSED, DubStatus.FAILED)) {
+            if (onContinueOffline != null && row.canContinue && row.status != DubStatus.RUNNING && row.status != DubStatus.COMPLETE) {
+                val fresh = !row.hasCheckpoint && row.doneLines == 0
                 OutlinedButton(onClick = onContinueOffline, modifier = Modifier.fillMaxWidth().testTag("dubcontrol.offline.$id")) {
-                    Text(if (ar) "كمّل بأصوات الموبايل (من غير كوتا ولا إنترنت)" else "Continue with the phone's voices (no quota, no internet)", fontSize = 12.sp)
+                    Text(if (fresh) (if (ar) "ابدأ دبلجة محلية بالكامل (متحدثين + أصوات الموبايل)" else "Start a fully local dub (speakers + phone voices)")
+                        else (if (ar) "كمّل بأصوات الموبايل (من غير كوتا ولا إنترنت)" else "Continue with the phone's voices (no quota, no internet)"), fontSize = 12.sp)
                 }
             }
             if (row.video.hasDubbedAudio) {
@@ -347,4 +354,33 @@ private fun providerName(provider: String?) = when (provider) {
     DubProvider.ANDROID.id -> "Android"
     null, "" -> "—"
     else -> provider
+}
+
+/** What a fully local dub needs, with a download button for whatever is missing. */
+@Composable
+private fun LocalDubStatus(ar: Boolean, voices: Boolean, speakers: Boolean, voicesRunning: Boolean, speakersRunning: Boolean,
+                           voicesDone: Long, speakersDone: Long) {
+    val ctx = LocalContext.current.applicationContext
+    GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp).testTag("dubcontrol.local")) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(if (ar) "الدبلجة المحلية (من غير إنترنت ولا كوتا)" else "Local dubbing (no internet, no quota)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (voices) (if (ar) "✓ أصوات الموبايل جاهزة" else "✓ Phone voices ready")
+                    else if (voicesRunning) (if (ar) "بتتنزّل… ${voicesDone / 1_000_000} ميجا" else "Downloading… ${voicesDone / 1_000_000} MB")
+                    else (if (ar) "✗ أصوات الموبايل مش متنزّلة" else "✗ Phone voices not downloaded"),
+                    fontSize = 12.sp, color = if (voices) V2.Mint else V2.Gold, modifier = Modifier.weight(1f))
+                if (!voices && !voicesRunning) TextButton(onClick = { com.ahcrazy.video2.data.dubbing.SupertonicDownload.start(ctx) }) { Text(if (ar) "نزّل" else "Download", fontSize = 12.sp) }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (speakers) (if (ar) "✓ نموذج كشف المتحدثين جاهز" else "✓ Speaker model ready")
+                    else if (speakersRunning) (if (ar) "بيتنزّل… ${speakersDone / 1_000_000} ميجا" else "Downloading… ${speakersDone / 1_000_000} MB")
+                    else (if (ar) "✗ نموذج كشف المتحدثين مش متنزّل (لازم لفيديو لسه ما اتحلّلش)" else "✗ Speaker model not downloaded (needed for a video not analysed yet)"),
+                    fontSize = 12.sp, color = if (speakers) V2.Mint else V2.Gold, modifier = Modifier.weight(1f))
+                if (!speakers && !speakersRunning) TextButton(onClick = { com.ahcrazy.video2.data.dubbing.SpeakerModel.start(ctx) }) { Text(if (ar) "نزّل" else "Download", fontSize = 12.sp) }
+            }
+            Text(if (ar) "الزرار «دبلجة محلية» تحت كل فيديو بيستخدم الاتنين: بيحدّد مين بيتكلم من الصوت نفسه ويدبلج بأصوات الموبايل، رجالة للرجالة وستات للستات."
+                else "The local-dub button under each video uses both: it finds who speaks from the audio and dubs with the phone voices, male for men and female for women.",
+                fontSize = 11.sp, color = V2.TextDim)
+        }
+    }
 }

@@ -22,7 +22,8 @@ import java.security.MessageDigest
 internal object DubShorten {
     private const val BATCH = 25
 
-    suspend fun apply(context: Context, translations: TranslationManager, videoId: String, source: DubSource, plan: DubPlan): DubPlan =
+    suspend fun apply(context: Context, translations: TranslationManager, videoId: String, source: DubSource, plan: DubPlan,
+                      cacheOnly: Boolean = false): DubPlan =
         withContext(Dispatchers.IO) {
             val candidates = DubFit.candidates(plan)
             if (candidates.isEmpty()) return@withContext plan
@@ -33,6 +34,7 @@ internal object DubShorten {
             val changes = linkedMapOf<Int, String>()
             val todo = mutableListOf<DubFit.Candidate>()
             for (c in candidates) saved[c.index]?.takeIf { c.text == it.first }?.let { changes[c.index] = it.second } ?: todo.add(c)
+            if (cacheOnly) return@withContext DubFit.apply(plan, changes)
             for (batch in todo.chunked(BATCH)) {
                 ctx.ensureActive()
                 val reply = try { translations.askAnyChat(DubFit.system(language), DubFit.user(batch)) }

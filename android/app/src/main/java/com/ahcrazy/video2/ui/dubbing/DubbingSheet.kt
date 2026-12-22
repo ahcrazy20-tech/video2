@@ -246,10 +246,16 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         val media = geminiMedia ?: throw DubFailure(DubIssue.GEMINI_LOCAL)
         val resume = DubResume.forVideo(ctx, video.id)
         val restored = if (geminiSession == null && !forceReanalyze) restoreGeminiDub(resume, captions, media) else null
+        val localOnly = com.ahcrazy.video2.data.dubbing.OfflineNow.isFor(video.id) && com.ahcrazy.video2.data.dubbing.SupertonicModel.isReady(ctx)
         if (restored == null) com.ahcrazy.video2.data.dubbing.SpeakerDiarizer.ensureNotes(ctx, captions, media)
         forceReanalyze = false
         if (restored != null) { analysisRestored = true; geminiSession = restored }
         val existing = geminiSession?.withSource(captions)
+        if (localOnly && existing == null && com.ahcrazy.video2.core.dubbing.storedDirection(captions.plan,
+                com.ahcrazy.video2.data.dubbing.StoredAnalysisFile.read(com.ahcrazy.video2.data.dubbing.StoredAnalysisFile.forSubtitle(captions.file))) == null) {
+            com.ahcrazy.video2.data.DiagLog.log("dub", "local dub: no speaker notes and no on-device speaker result (speaker model ready: ${com.ahcrazy.video2.data.dubbing.SpeakerModel.isReady(ctx)})")
+            throw DubFailure(DubIssue.OFFLINE_SETUP)
+        }
         val session = existing ?: analyzeGeminiDub(ctx.cacheDir, captions, media, api, options, resume,
             textFallback = { lines ->
                 withContext(Dispatchers.IO) {
@@ -353,8 +359,26 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         val resume = DubResume.forVideo(ctx, video.id)
         val session = geminiAnalysis(captions, options, api)
         session.startRender(options)
+        if (offlineNow) {
+            // Local dub: one short test line proves the offline voices load here before anything else is spent on the dub.
+            withContext(Dispatchers.Default) {
+                val tmp = File.createTempFile("kadr-offline-test-", ".wav", ctx.cacheDir)
+                try {
+                    com.ahcrazy.video2.data.dubbing.SupertonicEngine(ctx).use { e ->
+                        e.speak(com.ahcrazy.video2.data.dubbing.SupertonicText.prepare("مرحبا بكم", "ar"), "M1", tmp)
+                    }
+                    if (tmp.length() < 1000) error("empty test audio")
+                } catch (e: CancellationException) { throw e }
+                catch (e: Throwable) {
+                    com.ahcrazy.video2.data.DiagLog.log("dub", "offline voice test failed", e)
+                    throw DubFailure(DubIssue.OFFLINE_SETUP)
+                } finally { tmp.delete() }
+            }
+            session.moveAllToBackup(options)
+            com.ahcrazy.video2.data.DiagLog.log("dub", "local dub: all speakers on the phone voices, no Gemini requests")
+        }
         // Smart quota planner: the speakers who say the least go to the backup voices if today's Gemini quota cannot cover them all.
-        runCatching {
+        if (!offlineNow) runCatching {
             val keys = withContext(Dispatchers.IO) { geminiKeyInfos(ctx, loadGeminiDubKeys(app.settings).slots) }.map { it.project }
             val models = listOfNotNull(GeminiDubModel.SPEAK.takeIf { options.speechFlash }, GeminiDubModel.SPEAK_LITE.takeIf { options.speechLite },
                 GeminiDubModel.SPEAK_31.takeIf { options.speech31 }, GeminiDubModel.SPEAK_25.takeIf { options.speech25 })
@@ -521,20 +545,29 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             try {
                 pending?.join()
                 // Lines that cannot be spoken in their slot are reworded shorter first (the subtitles are untouched).
-                val scripted = com.ahcrazy.video2.data.dubbing.DubScriptPass.apply(
-                    ctx, app.translations, video.id, loadedCaptions, loadedCaptions.plan,
-                    video.subtitleFiles["orig"]?.let(::File), app.settings.dubScript.first(), app.settings.dubMeaningCheck.first())
-                val captions = loadedCaptions.copy(plan = com.ahcrazy.video2.data.dubbing.DubShorten.apply(
-                    ctx, app.translations, video.id, loadedCaptions, scripted))
+                val localOnly = gemini && com.ahcrazy.video2.data.dubbing.OfflineNow.isFor(video.id) && com.ahcrazy.video2.data.dubbing.SupertonicModel.isReady(ctx)
+                com.ahcrazy.video2.data.DiagLog.log("dub", "stage: script pass (local only: $localOnly)")
+                val scriptOn = app.settings.dubScript.first(); val checkOn = app.settings.dubMeaningCheck.first()
+                val origTrack = video.subtitleFiles["orig"]?.let(::File)
+                // A language model that never answers (all keys resting, no internet) must not hold the dub: after a few minutes the saved wording is used.
+                val scripted = (if (localOnly) null else kotlinx.coroutines.withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
+                    com.ahcrazy.video2.data.dubbing.DubScriptPass.apply(ctx, app.translations, video.id, loadedCaptions, loadedCaptions.plan, origTrack, scriptOn, checkOn)
+                }) ?: com.ahcrazy.video2.data.dubbing.DubScriptPass.apply(ctx, app.translations, video.id, loadedCaptions, loadedCaptions.plan, origTrack, scriptOn, checkOn, cacheOnly = true)
+                com.ahcrazy.video2.data.DiagLog.log("dub", "stage: shorten")
+                val shortened = (if (localOnly) null else kotlinx.coroutines.withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
+                    com.ahcrazy.video2.data.dubbing.DubShorten.apply(ctx, app.translations, video.id, loadedCaptions, scripted)
+                }) ?: com.ahcrazy.video2.data.dubbing.DubShorten.apply(ctx, app.translations, video.id, loadedCaptions, scripted, cacheOnly = true)
+                val captions = loadedCaptions.copy(plan = shortened)
+                com.ahcrazy.video2.data.DiagLog.log("dub", "stage: voices")
                 // Fail before spending analysis quota if the complete output would not fit.
                 withContext(Dispatchers.IO) { checkDubSpace(library.dubsDir, captions.plan) }
                 val chosen = pick(captions)
                 if (chosen is DubSelection.Gemini) {
                     partialState.last = 0
                     maybePartial(chosen, 15) // lines saved by an earlier run are playable right away
-                    speechPrefetch(chosen)
+                    if (!localOnly) speechPrefetch(chosen)
                     // Dubbing director: bad lines (silent, cut off, too short) are redone within a small request budget.
-                    try { withContext(Dispatchers.IO) { chosen.session.directorReview(chosen.api, chosen.options, DIRECTOR_REDO_BUDGET, DIRECTOR_TONE_BUDGET) } }
+                    if (!localOnly) try { withContext(Dispatchers.IO) { chosen.session.directorReview(chosen.api, chosen.options, DIRECTOR_REDO_BUDGET, DIRECTOR_TONE_BUDGET) } }
                     catch (e: CancellationException) { throw e }
                     catch (e: Exception) { com.ahcrazy.video2.data.DiagLog.log("dub", "director review failed", e) }
                     partialState.last = 0
@@ -793,6 +826,8 @@ internal fun Throwable.dubMessage(ar: Boolean): String {
         DubIssue.GEMINI_MODEL -> if (ar) "موديل الدبلجة مش متاح لمشروع المفتاح. راجع الإتاحة في Google AI Studio." else "A dubbing model is unavailable to this API project. Check availability in Google AI Studio."
         DubIssue.GEMINI_SERVICE -> if (ar) "Gemini ما قدرش يكمل الطلب. جرّب تاني بعد شوية أو اختبر المفتاح في الإعدادات." else "Gemini couldn't complete the request. Try again later or test the key in Settings."
         DubIssue.GEMINI_NETWORK -> if (ar) "الاتصال بـ Gemini اتقطع أو الطلب أخد وقت طويل. راجع النت وجرّب تاني." else "The Gemini connection failed or timed out. Check your internet and try again."
+        DubIssue.OFFLINE_SETUP -> if (ar) "الدبلجة المحلية محتاجة أصوات الموبايل ونموذج المتحدثين (للفيديو اللي لسه ما اتحلّلش). نزّلهم من الإعدادات ← أصوات الدبلجة بدون إنترنت، أو من أعلى شاشة تحكم الدبلجة، وجرّب تاني."
+            else "Local dubbing needs the phone voices and the speaker model (for a video not analysed yet). Download them in Settings → Offline dubbing voices, or at the top of the dubbing control screen, then try again."
         DubIssue.GROQ_SETUP -> if (ar) "ضيف مفتاح Groq في إعدادات مفاتيح الـAPI عشان يكمّل لما حصة Gemini تخلص." else "Add a Groq key in API keys so dubbing can continue when Gemini's quota runs out."
         DubIssue.GROQ_AUTH -> if (ar) "Groq رفض المفتاح. راجع مفتاح Groq في الإعدادات." else "Groq rejected the key. Check your Groq key in Settings."
         DubIssue.GROQ_TERMS -> if (ar) "لازم تقبل شروط موديل Orpheus مرة واحدة من console.groq.com/playground (صفحة الموديل) وبعدين جرّب تاني." else "Accept the Orpheus model terms once at console.groq.com/playground, then try again."
@@ -815,3 +850,6 @@ private const val AUTO_REPAIR_WAIT_MS = 65_000L
 private const val DIRECTOR_REDO_BUDGET = 4
 /** Tone checks per run: each is one small analysis request, so only the hardest-delivery lines are listened to. */
 private const val DIRECTOR_TONE_BUDGET = 6
+
+/** Longest the online wording steps (spoken script, shortening) may take before the saved wording is used. */
+private const val WORDING_STEP_TIMEOUT_MS = 4 * 60_000L

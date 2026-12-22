@@ -141,7 +141,7 @@ fun Video2Root() {
                     onContinue = { video, gemini ->
                         dubPreferGemini = gemini
                         // A dub the user already agreed to (consent saved on the last Gemini dub) carries on by itself.
-                        dubAutoStart = gemini && com.ahcrazy.video2.data.dubbing.HeadlessOptions.load(app) != null
+                        dubAutoStart = gemini && (com.ahcrazy.video2.data.dubbing.HeadlessOptions.load(app) != null || com.ahcrazy.video2.data.dubbing.OfflineNow.isFor(video.id))
                         dubTarget = video },
                     onRunAll = { videos -> com.ahcrazy.video2.data.dubbing.DubAutoResume.runAll(app, videos.map { it.id }) },
                     onPlay = { playingVideo = it }) }

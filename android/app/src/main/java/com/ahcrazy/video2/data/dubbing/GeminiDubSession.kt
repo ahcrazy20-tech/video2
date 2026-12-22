@@ -294,6 +294,19 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
     fun withSource(next: DubSource): GeminiDubSession =
         if (next.plan == source.plan || !sameFileAs(next)) this else GeminiDubSession(next, media, direction, cache, resume)
 
+    /**
+     * Local dubbing: every speaker who still has a line to speak moves to the backup voices from their first line (same
+     * gender, one voice each), so no request goes to Gemini at all. Speakers with every line already saved stay as they are.
+     */
+    fun moveAllToBackup(options: GeminiOptions) {
+        val lines = plan(options, preview = false).lines
+        val pending = lines.filter { l -> direction.take(l, options)?.let { !storedAny(it) } == true }.map { speakerOf(it) }.toSet()
+        val added = pending - moved
+        if (added.isEmpty()) return
+        moved += added
+        saveEngines()
+    }
+
     fun checkSource(other: DubSource) {
         // Only the file counts: the reworded plan of the script/shorten passes is not "the source changed".
         if (!sameFileAs(other) || !source.stillExists()) throw DubFailure(DubIssue.SOURCE_CHANGED)
