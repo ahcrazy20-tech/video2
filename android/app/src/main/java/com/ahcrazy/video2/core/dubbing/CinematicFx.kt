@@ -23,8 +23,10 @@ internal data class LineFx(
     /** Soft saturation for shouting, 0..1. */
     val drive: Float = 0f,
     /** Start the speech this many dub frames after the cue start so it lines up with the mouth. */
-    val shiftFrames: Int = 0) {
-    val isNeutral: Boolean get() = wet <= 0.01f && lowpassHz == 0 && abs(gainDb) < 0.3f && drive <= 0f && shiftFrames == 0
+    val shiftFrames: Int = 0,
+    /** How long the actor really speaks in the original, from the first to the last voiced moment of the line, in dub frames (0 = unknown). */
+    val voicedFrames: Int = 0) {
+    val isNeutral: Boolean get() = wet <= 0.01f && lowpassHz == 0 && abs(gainDb) < 0.3f && drive <= 0f && shiftFrames == 0 && voicedFrames == 0
 }
 
 /** Per-10ms features of the original audio (RMS and RMS of the sample-to-sample difference, a brightness measure). */
@@ -111,7 +113,20 @@ internal object CinematicFx {
                 }
             }
             if (shift < DUB_SAMPLE_RATE / 20) shift = 0 // under 50 ms is not worth moving
-            val fx = LineFx(wet, decay, lowpass, gain + distGain, drive, shift)
+            // Where the voice really stops: the last loud stretch before the cue end (plus a little after it, before the next cue).
+            var voiced = 0
+            val nextStart = lines.getOrNull(i + 1)?.let { frameOf(it.start) } ?: Int.MAX_VALUE
+            val tailEnd = min(frameOf(l.end) + 25, nextStart - 1).coerceAtMost(rms.size - 3)
+            val onset = s + shift * 1000 / DUB_SAMPLE_RATE / OriginalFeatures.FRAME_MS
+            var f = tailEnd
+            while (f > onset + 20) {
+                if (rms[f] > thr && rms[f + 1] > thr && rms[f + 2] > thr) {
+                    voiced = ((f + 3 - onset) * OriginalFeatures.FRAME_MS * DUB_SAMPLE_RATE / 1000)
+                    break
+                }
+                f--
+            }
+            val fx = LineFx(wet, decay, lowpass, gain + distGain, drive, shift, voiced)
             if (!fx.isNeutral) out[l.number] = fx
         }
         return out

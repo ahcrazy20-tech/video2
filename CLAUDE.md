@@ -38,6 +38,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #181 Mouth sync: the dub voice is slowed/sped (max 15%/10%) to end where the actor's voice ends (cinematic switch) + a caption colour for each speaker in the player (from saved dubbing notes, tool in the player menu); untested by ear
 - #180 Dubbing script: translation rewritten as spoken lines before the voices (numbers in words, sized per slot) + meaning check that repairs lines whose meaning drifted; both switchable in Settings, text requests only; untested by ear
 - #179 Offline dubbing voices (Supertonic 3, optional ~400 MB download in Settings): 5 male + 5 female, gender matched, laugh/sigh kept; backup engine of the Gemini dub (before or after Edge); untested on a phone
 - #178 Live Arabic captions over other apps (sound capture + Groq, floating box; untested on a phone) + follow show pages/YouTube lists and get a new-episode notification (Settings)
