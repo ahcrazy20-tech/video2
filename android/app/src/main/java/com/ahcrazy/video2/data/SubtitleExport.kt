@@ -81,7 +81,7 @@ internal object SubtitleExport {
     suspend fun burn(ctx: Context, library: LibraryStore, video: SavedVideo, cues: List<SubCue>, bilingual: Boolean,
                      titleSuffix: String, onProgress: (Int) -> Unit,
                      sourceOverride: File? = null, textScale: Float = 1f,
-                     topCues: List<SubCue> = emptyList()): SavedVideo {
+                     topCues: List<SubCue> = emptyList(), placed: List<Placement> = emptyList()): SavedVideo {
         val source = sourceOverride ?: File(video.localPath)
         if (!source.isFile || (sourceOverride == null && video.kind == MediaKind.HLS)) throw IllegalStateException("الدمج بيشتغل على ملف فيديو واحد (مش HLS)")
         val height = withContext(Dispatchers.IO) { displayHeight(source) }
@@ -93,9 +93,24 @@ internal object SubtitleExport {
                 val overlay = CueOverlay(cues, bilingual, relativeSize = height * 0.05f * textScale / TextOverlay.TEXT_SIZE_PIXELS,
                     settings = OverlaySettings.Builder().setBackgroundFrameAnchor(0f, -0.85f).setOverlayFrameAnchor(0f, 0f).build())
                 // Translated signs and on-screen text go at the top, so they never cover the dialogue at the bottom.
-                val layers = if (topCues.isEmpty()) ImmutableList.of<TextureOverlay>(overlay) else ImmutableList.of<TextureOverlay>(overlay,
-                    CueOverlay(topCues, false, relativeSize = height * 0.04f * textScale / TextOverlay.TEXT_SIZE_PIXELS,
+                // Texts with a known place are drawn where they are in the picture (one overlay per spot); the rest go at the top.
+                val spots = placed.groupBy { (it.x / 100) to (it.y / 100) }.entries.sortedByDescending { it.value.size }.take(10)
+                val inPlace = spots.mapIndexed { n, (_, list) ->
+                    val x = list.map { it.x }.average().toFloat() / 1000f * 2f - 1f
+                    val y = 1f - list.map { it.y }.average().toFloat() / 1000f * 2f
+                    val spotCues = list.sortedBy { it.start }.mapIndexed { i, p -> SubCue(i, p.start, p.end, original = p.text, translated = p.text) }
+                    CueOverlay(spotCues, false, relativeSize = height * 0.04f * textScale / TextOverlay.TEXT_SIZE_PIXELS,
+                        settings = OverlaySettings.Builder().setBackgroundFrameAnchor(x.coerceIn(-0.9f, 0.9f), y.coerceIn(-0.9f, 0.9f)).setOverlayFrameAnchor(0f, 0f).build())
+                }
+                val placedTexts = spots.flatMap { it.value }.map { it.text }.toSet()
+                // A top cue is dropped only when every one of its lines is already drawn in place.
+                val restTop = if (placedTexts.isEmpty()) topCues else topCues.filter { cue ->
+                    cue.translated.ifBlank { cue.original }.lines().any { it.isNotBlank() && it !in placedTexts } }
+                val layers = ImmutableList.builder<TextureOverlay>().add(overlay).apply {
+                    inPlace.forEach { add(it) }
+                    if (restTop.isNotEmpty()) add(CueOverlay(restTop, false, relativeSize = height * 0.04f * textScale / TextOverlay.TEXT_SIZE_PIXELS,
                         settings = OverlaySettings.Builder().setBackgroundFrameAnchor(0f, 0.85f).setOverlayFrameAnchor(0f, 0f).build()))
+                }.build()
                 val effects = Effects(emptyList(), listOf(OverlayEffect(layers)))
                 val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(source))).setEffects(effects).build()
                 coroutineScope {

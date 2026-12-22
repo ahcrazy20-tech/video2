@@ -18,6 +18,9 @@ internal object KnowledgeBackup {
     private val prefs = mapOf("dub-pron" to null, "speaker-names" to null, "series-skip" to null,
         "translate-choices" to setOf("glossary"))
 
+    /** Preference files whose values are not all text (switches and numbers): the dubbing speed/quota choices, the last Gemini dub's options, offline voice order and caption looks. */
+    private val typedPrefs = setOf("gemini-speed", "gemini-last-run", "offline-voices", "player-captions")
+
     /** Only known files may be written by a restore: no other path, no climbing out of the folder. */
     fun allowedPath(path: String): Boolean = path in files ||
         (path.startsWith(SERIES_DIR) && path.removePrefix(SERIES_DIR).let { it.isNotBlank() && '/' !in it && '\\' !in it && it != ".." && it != "." })
@@ -35,8 +38,24 @@ internal object KnowledgeBackup {
             }
             if (values.length() > 0) outPrefs.put(name, values)
         }
+        val typed = JSONObject()
+        typedPrefs.forEach { name ->
+            val values = JSONObject()
+            context.getSharedPreferences(name, Context.MODE_PRIVATE).all.forEach { (k, v) ->
+                val entry = when (v) {
+                    is Boolean -> JSONObject().put("t", "b").put("v", v)
+                    is Int -> JSONObject().put("t", "i").put("v", v)
+                    is Long -> JSONObject().put("t", "l").put("v", v)
+                    is Float -> JSONObject().put("t", "f").put("v", v.toDouble())
+                    is String -> JSONObject().put("t", "s").put("v", v)
+                    else -> null
+                }
+                if (entry != null) values.put(k, entry)
+            }
+            if (values.length() > 0) typed.put(name, values)
+        }
         return JSONObject().put("format", FORMAT).put("version", 1).put("files", outFiles).put("prefs", outPrefs)
-            .toString().toByteArray()
+            .put("typed", typed).toString().toByteArray()
     }
 
     /** Writes the backup back and returns how many files and lists were restored. Throws on a file that isn't ours. */
@@ -58,6 +77,24 @@ internal object KnowledgeBackup {
                 val values = saved.optJSONObject(name) ?: return@forEach
                 val edit = context.getSharedPreferences(name, Context.MODE_PRIVATE).edit()
                 values.keys().forEach { k -> if (keys == null || k in keys) edit.putString(k, values.getString(k)) }
+                edit.apply()
+                count++
+            }
+        }
+        json.optJSONObject("typed")?.let { saved ->
+            typedPrefs.forEach { name ->
+                val values = saved.optJSONObject(name) ?: return@forEach
+                val edit = context.getSharedPreferences(name, Context.MODE_PRIVATE).edit()
+                values.keys().forEach { k ->
+                    val e = values.optJSONObject(k) ?: return@forEach
+                    when (e.optString("t")) {
+                        "b" -> edit.putBoolean(k, e.optBoolean("v"))
+                        "i" -> edit.putInt(k, e.optInt("v"))
+                        "l" -> edit.putLong(k, e.optLong("v"))
+                        "f" -> edit.putFloat(k, e.optDouble("v").toFloat())
+                        "s" -> edit.putString(k, e.optString("v"))
+                    }
+                }
                 edit.apply()
                 count++
             }
