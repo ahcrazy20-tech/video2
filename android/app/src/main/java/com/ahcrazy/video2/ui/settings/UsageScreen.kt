@@ -108,6 +108,12 @@ internal fun UsageScreen(ar: Boolean, ledger: UsageLedger?, probe: (suspend () -
                     Text(if (ar) "$projects مشروع × $speechModels موديل صوت × 10 طلبات = حوالي $capacity طلب. اتسخدم $used، فاضل حوالي ${(capacity - used).coerceAtLeast(0)} (الطلب الواحد لحد 12 سطر)."
                         else "$projects projects × $speechModels speech models × 10 requests ≈ $capacity requests. Used $used, about ${(capacity - used).coerceAtLeast(0)} left (one request carries up to 12 lines).",
                         fontSize = 12.sp, color = V2.TextDim)
+                    // Rough forecast: a request carries up to 12 lines of about 3 seconds each (0.6 min of dub per request).
+                    val leftMin = ((capacity - used).coerceAtLeast(0) * 0.6).toInt()
+                    val dayMin = (capacity * 0.6).toInt()
+                    Text(if (ar) "توقّع تقريبي: تقدر تدبلج حوالي $leftMin دقيقة كمان النهارده، وحوالي $dayMin دقيقة في اليوم الكامل (بعد تجديد الكوتا منتصف الليل بتوقيت المحيط الهادي)."
+                        else "Rough forecast: about $leftMin more minutes of dub today and about $dayMin minutes on a full day (quota resets at midnight Pacific).",
+                        fontSize = 12.sp, color = V2.TextDim)
                 }
             }
         }
