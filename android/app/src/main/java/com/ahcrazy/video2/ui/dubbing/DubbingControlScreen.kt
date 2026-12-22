@@ -170,6 +170,24 @@ internal fun DubbingControlScreen(ar: Boolean, sheetOpen: Boolean, onBack: () ->
                             else "Overnight: start each video only while charging on Wi-Fi (keep the app open)", fontSize = 12.sp, color = V2.TextDim)
                     }
                 }
+                if (toRun.isNotEmpty() && current.keyCount > 0) {
+                    var queued by remember { mutableStateOf(com.ahcrazy.video2.data.dubbing.NightDub.queue(ctx).size) }
+                    val ready = com.ahcrazy.video2.data.dubbing.NightDub.ready(ctx)
+                    OutlinedButton(onClick = {
+                        com.ahcrazy.video2.data.dubbing.NightDub.enqueue(ctx, toRun.map { it.id })
+                        queued = com.ahcrazy.video2.data.dubbing.NightDub.queue(ctx).size
+                    }, enabled = ready, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp).testTag("dubcontrol.night")) {
+                        Text(if (ar) "دبلج بالليل والتطبيق مقفول (${toRun.size} فيديو)" else "Dub at night with the app closed (${toRun.size} videos)")
+                    }
+                    Text(when {
+                        !ready -> if (ar) "ابدأ دبلجة Gemini مرة واحدة الأول عشان التطبيق يفتكر إعداداتك وموافقتك."
+                            else "Start one Gemini dub first so the app remembers your settings and consent."
+                        queued > 0 -> if (ar) "في الطابور $queued فيديو. بيشتغل لوحده والموبايل على الشاحن وواي فاي، حتى لو التطبيق مقفول."
+                            else "$queued videos queued. They run by themselves while charging on Wi-Fi, even with the app closed."
+                        else -> if (ar) "بيشتغل والموبايل على الشاحن وواي فاي، حتى لو التطبيق مقفول."
+                            else "Runs while charging on Wi-Fi, even with the app closed."
+                    }, fontSize = 12.sp, color = V2.TextDim, modifier = Modifier.padding(bottom = 10.dp))
+                }
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(current.rows, key = { it.video.id }) { row ->
                         DubCard(row, ar, onContinue = { onContinue(row.video, row.hasCheckpoint || row.provider == DubProvider.GEMINI.id) },

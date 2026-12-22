@@ -271,6 +271,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                     ToggleRow(if (ar) "مؤثرات الدبلجة السينمائية" else "Cinematic dubbing effects", cinematic) { scope.launch { app.settings.setCinematicEffects(it) } }
                     ToggleRow(if (ar) "سيناريو دبلجة بلغة منطوقة (طلبات نصية)" else "Spoken dubbing script (text requests)", dubScript) { scope.launch { app.settings.setDubScript(it) } }
                     ToggleRow(if (ar) "فحص المعنى وإصلاح الأسطر" else "Meaning check and line repair", dubMeaning) { scope.launch { app.settings.setDubMeaningCheck(it) } }
+                    SelfTestCard(ar)
                     Text(if (ar) "صدى الغرفة وبُعد الميكروفون وضبط بداية الجملة على حركة الفم وشدة الصوت (همس/صريخ). لو قفلتها الدبلجة تطلع زي ما هي من غير المؤثرات دي، وموسيقى الفيديو الأصلية والمؤثرات والنبرات ما بتتغيرش في الحالتين. بتتطبق في الدبلجات الجديدة."
                         else "Room echo, microphone distance, lip-sync start nudge and loudness (whisper/shout). Off renders the dub without these; the original music, sound effects and line tones are never changed either way. Applies to new dubs.",
                         fontSize = 11.sp, color = V2.TextDim)
