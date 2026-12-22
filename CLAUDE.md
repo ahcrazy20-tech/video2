@@ -18,6 +18,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Translation: `data/TranslationManager.kt`, `core/net/TranslateClient` in `ProviderClients.kt`, `data/GeminiTranslateRouter.kt`, `core/net/TranslationCache.kt`, `core/util/TranslationContext.kt`, `Glossary.kt`, `SeriesMemory.kt`, `LearnedEdits.kt`, `data/GeminiVision.kt` (scene brief), `data/OnScreenText.kt`, `QualityScore.kt`.
 - Background dub job registry: `data/dubbing/DubBackground.kt` (jobs by video id, progress flow); the dub itself is still started from `ui/dubbing/DubbingSheet.kt`.
 - Headless dub / night queue: `data/dubbing/HeadlessDub.kt` (copy of the sheet's Gemini flow without UI; keep in sync), `NightDub.kt` (WorkManager). Self-test: `data/SelfTest.kt`. Series autopilot: `core/dubbing/AutopilotPlan.kt` (pure pick), `data/dubbing/AutopilotWorker.kt`.
+- On-device speakers: `core/dubbing/Fbank.kt`, `SpeakerCluster.kt`, `data/dubbing/SpeakerModel.kt` (download) and `SpeakerDiarizer.kt` (writes analysis.json notes, used by sheet + HeadlessDub).
 - Dub script + meaning check: `core/dubbing/DubScript.kt`, `data/dubbing/DubScriptPass.kt` (runs before `DubShorten`).
 - Dubbing core: `core/dubbing/` (plan, fit, review/director, quota planner, series voices, cinematic fx, pitch gender, speaker unify); engines/orchestration in `data/dubbing/` (`GeminiDubApi`, `GeminiDubSession`, `DubRender`, `DubExport`, `DubResume`, `DubShorten`, `Azure*`, `EdgeTtsEngine`, `GroqDubEngine`, `GoogleCloudTts`, `CinematicAnalysis`).
 - TTS providers: Gemini (`GeminiDubApi`, `GeminiTtsScheduler`), Azure (`AzureDubEngine`, `AzureCharCounter` 480k/month then Edge), Edge (`EdgeTtsEngine`), Groq Orpheus (`GroqDubEngine`, needs terms accepted), Google Cloud, Android system TTS (`AndroidDubEngine`).
@@ -39,6 +40,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #186 Speakers found on the phone: optional 26 MB WeSpeaker model (Settings), lines grouped by voice + pitch gender, saved as the dubbing notes so a dub uploads no audio and spends no Gemini requests for speakers; untested on a phone
 - #185 Car listening: the library shows on Android Auto / media browsers (`CarMediaService`, dubbed videos first, played as sound); never tried on a car screen
 - #184 On-screen text burned in place (Gemini gives each text's box, saved beside the on-screen track as .pos.json, one overlay per spot) + the knowledge backup also keeps dubbing options and speed/quota choices; untested on a phone
 - #183 Series autopilot (Settings switch): new episodes of a show you already dubbed are translated and dubbed overnight (charging + Wi-Fi, app closed) with the last Gemini dub options; does not download; untested on a phone
