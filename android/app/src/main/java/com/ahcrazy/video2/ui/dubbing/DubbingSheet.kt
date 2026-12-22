@@ -525,7 +525,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                     partialState.last = 0
                 }
                 val cinematicOn = app.settings.cinematicEffects.first()
-                val report = saveDub(ctx, library, snapshot, captions, chosen, onUnfittable = { true }, progress = { done, total ->
+                suspend fun render() = saveDub(ctx, library, snapshot, captions, chosen, onUnfittable = { true }, progress = { done, total ->
                     if (log != null) withContext(Dispatchers.IO) { log.recordState(DubRunState.RUNNING) }
                     withContext(Dispatchers.Main.immediate) {
                         progress = DubProgress(done, total)
@@ -534,6 +534,18 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                         (chosen as? DubSelection.Gemini)?.let { maybePartial(it, done, 30) }
                     }
                 }, cinematic = cinematicOn)
+                var report = render()
+                // Automatic review after dubbing: lines no engine could speak are asked for once more after the per-minute
+                // limits pass. Finished lines are saved, so only the missing ones cost a request.
+                if (chosen is DubSelection.Gemini && report.unspoken.isNotEmpty()) {
+                    val missing = report.unspoken.size
+                    notice = DubNotice(if (ar) "مراجعة تلقائية: $missing سطر ما اتنطقوش، هنعيد المحاولة بعد دقيقة…"
+                        else "Automatic review: $missing lines were not spoken; retrying them in a minute…")
+                    delay(AUTO_REPAIR_WAIT_MS)
+                    // A failed second pass must not lose the dub the first pass already saved.
+                    report = try { render() } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { com.ahcrazy.video2.data.DiagLog.log("dub", "automatic repair pass failed", e); report }
+                }
                 withContext(Dispatchers.IO) { log?.recordState(DubRunState.DONE, skipped = report.skipped + report.unspoken) }
                 com.ahcrazy.video2.data.dubbing.DubReminder.cancel(ctx, video.id)
                 geminiSession?.direction?.let { dir ->
@@ -779,6 +791,8 @@ internal fun Throwable.dubMessage(ar: Boolean): String {
     return failure?.line?.let { (if (ar) "السطر $it: " else "Cue $it: ") + detail } ?: detail
 }
 
+/** Pause before the automatic second pass over unspoken lines: just over the per-minute rate-limit window. */
+private const val AUTO_REPAIR_WAIT_MS = 65_000L
 /** Most lines the dubbing director redoes per run, so a review never burns the free daily quota. */
 private const val DIRECTOR_REDO_BUDGET = 4
 /** Tone checks per run: each is one small analysis request, so only the hardest-delivery lines are listened to. */

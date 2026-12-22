@@ -37,6 +37,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #174 Automatic review after a Gemini dub: lines no engine could speak are retried once after a minute (only those cost requests)
 - #173 Usage screen forecast: about how many minutes of dub the remaining voice quota covers today and on a full day
 - #172 Overnight mode for "dub all": each video of the queue starts only while charging on Wi-Fi (checkbox on the dubbing control screen; app stays open)
 - #171 Dubbing runs in the background for real: the dub job lives in an app-level scope (DubBackground), closing the sheet or leaving the app no longer stops it, reopening shows its progress, a stop notification when it fails
