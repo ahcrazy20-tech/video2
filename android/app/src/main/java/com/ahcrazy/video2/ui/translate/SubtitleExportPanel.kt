@@ -77,7 +77,10 @@ internal fun SubtitleExportPanel(video: SavedVideo, cues: List<SubCue>, ar: Bool
                             val saved = SubtitleExport.burn(ctx, app.library, video, cues, bilingual = mode == "bilingual",
                                 titleSuffix = if (ar) " (بترجمة)" else " (subtitled)", sourceOverride = dubbed, textScale = textScale,
                                 onProgress = { progress = if (dubbed != null) 50 + it / 2 else it },
-                                topCues = if (withSigns && signsKey != null) withContext(Dispatchers.IO) { SubtitleTrackStore.cues(video, signsKey) } else emptyList())
+                                topCues = if (withSigns && signsKey != null) withContext(Dispatchers.IO) { SubtitleTrackStore.cues(video, signsKey) } else emptyList(),
+                                placed = if (withSigns && signsKey != null) withContext(Dispatchers.IO) {
+                                    video.subtitleTracks[signsKey]?.let { com.ahcrazy.video2.data.OnScreenText.loadPlacements(java.io.File(it)) }.orEmpty()
+                                } else emptyList())
                             message = if (ar) "الفيديو بالترجمة اتحفظ في المكتبة" else "The subtitled video is in your library"
                             sharePlayerFile(ctx, saved)
                         } catch (e: CancellationException) {

@@ -102,10 +102,16 @@ internal fun SubtitleTracksSheet(videoId: String, ar: Boolean, onClose: () -> Un
                     scope.launch {
                         try {
                             val target = if (ar) com.ahcrazy.video2.core.model.SubLang.AR else com.ahcrazy.video2.core.model.SubLang.EN
-                            val cues = app.translations.onScreenTextCues(video, target) { part, total ->
+                            val (cues, placed) = app.translations.onScreenText(video, target) { part, total ->
                                 note = if (ar) "بقرا النص اللي على الشاشة… جزء $part من $total" else "Reading text on screen… part $part of $total"
                             }
-                            val key = withContext(Dispatchers.IO) { SubtitleTrackStore.add(app.library, video, "onscreen-${target.code}", cues) }
+                            val key = withContext(Dispatchers.IO) {
+                                SubtitleTrackStore.add(app.library, video, "onscreen-${target.code}", cues)?.also { k ->
+                                    app.library.byId(video.id)?.subtitleTracks?.get(k)?.let { path ->
+                                        runCatching { com.ahcrazy.video2.data.OnScreenText.savePlacements(java.io.File(path), placed) }
+                                    }
+                                }
+                            }
                             note = if (key != null) (if (ar) "اتضافت ترجمة النص المكتوب على الشاشة كمسار جديد" else "On-screen text track added")
                                 else if (ar) "ملقيتش نص مقروء على الشاشة" else "No readable text found on screen"
                         } catch (e: CancellationException) { throw e }

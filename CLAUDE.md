@@ -39,6 +39,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #184 On-screen text burned in place (Gemini gives each text's box, saved beside the on-screen track as .pos.json, one overlay per spot) + the knowledge backup also keeps dubbing options and speed/quota choices; untested on a phone
 - #183 Series autopilot (Settings switch): new episodes of a show you already dubbed are translated and dubbed overnight (charging + Wi-Fi, app closed) with the last Gemini dub options; does not download; untested on a phone
 - #182 Night dubbing with the app closed: headless Gemini dub (`HeadlessDub`, options saved from the last Gemini dub) run by WorkManager (`NightDub`) while charging on Wi-Fi, button on the dubbing control screen + self-test report in Settings; untested on a phone
 - #181 Mouth sync: the dub voice is slowed/sped (max 15%/10%) to end where the actor's voice ends (cinematic switch) + a caption colour for each speaker in the player (from saved dubbing notes, tool in the player menu); untested by ear

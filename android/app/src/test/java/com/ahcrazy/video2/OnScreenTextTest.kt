@@ -49,4 +49,15 @@ class OnScreenTextTest {
         assertEquals(1, cues.size)
         assertEquals("ا\nب", cues[0].translated)
     }
+
+    @Test fun boxIsReadAndPlacementIsItsCentre() {
+        val seen = OnScreenText.parse("""[{"time":"00:05","original":"EXIT","translated":"خروج","box":[100,200,300,600]},
+            {"time":"00:05","original":"STOP","translated":"قف","box":[900,100,100,50]}]""", frames(5.0))
+        assertArrayEquals(intArrayOf(100, 200, 300, 600), seen[0].box)
+        assertNull(seen[1].box) // inverted box is ignored
+        val placed = OnScreenText.placements(listOf(SeenText(5.0, "EXIT", "خروج", intArrayOf(100, 200, 300, 600)), SeenText(5.0, "STOP", "قف")), 60.0)
+        assertEquals(1, placed.size)
+        assertEquals(400, placed[0].x)
+        assertEquals(200, placed[0].y)
+    }
 }

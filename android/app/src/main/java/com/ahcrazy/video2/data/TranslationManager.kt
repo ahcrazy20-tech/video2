@@ -882,6 +882,10 @@ class TranslationManager internal constructor(
      * translated, as subtitle cues. Throws a readable error when there is no Gemini key or no plain video file.
      */
     internal suspend fun onScreenTextCues(video: SavedVideo, target: SubLang, onStep: (Int, Int) -> Unit = { _, _ -> }): List<SubCue> =
+        onScreenText(video, target, onStep).first
+
+    /** Same as [onScreenTextCues], and also where each text is in the picture (for burning it in place). */
+    internal suspend fun onScreenText(video: SavedVideo, target: SubLang, onStep: (Int, Int) -> Unit = { _, _ -> }): Pair<List<SubCue>, List<Placement>> =
         withContext(Dispatchers.IO) {
             val file = try { framesSource(video, File(root, "frames-" + video.id)) { ensureActive() } }
             catch (e: CancellationException) { throw e }
@@ -899,7 +903,7 @@ class TranslationManager internal constructor(
                 onStep(i + 1, batches.size)
                 OnScreenText.parse(GeminiVision.ask(router, OnScreenText.prompt(batch, target.englishName), batch, OnScreenText.schema()), batch)
             }
-            OnScreenText.cues(seen, duration)
+            OnScreenText.cues(seen, duration) to OnScreenText.placements(seen, duration)
         }
 
     /** Gemini goes through the key-rotating router (when it has keys); every other provider uses the plain chat client. */
