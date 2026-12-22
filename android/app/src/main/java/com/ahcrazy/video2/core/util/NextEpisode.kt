@@ -1,6 +1,7 @@
 package com.ahcrazy.video2.core.util
 
 import com.ahcrazy.video2.core.model.SavedVideo
+import com.ahcrazy.video2.ui.library.isAudioFile
 
 /** The episode to play after [current]: the next title of the same folder, with numbers compared as numbers (2 before 10). */
 object NextEpisode {
