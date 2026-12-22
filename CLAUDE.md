@@ -23,7 +23,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - TTS providers: Gemini (`GeminiDubApi`, `GeminiTtsScheduler`), Azure (`AzureDubEngine`, `AzureCharCounter` 480k/month then Edge), Edge (`EdgeTtsEngine`), Groq Orpheus (`GroqDubEngine`, needs terms accepted), Google Cloud, Android system TTS (`AndroidDubEngine`).
 - Key rotation / quota: `data/dubbing/GeminiKeyPool.kt`, `GeminiKeyMeta.kt`, `GeminiDubRouting.kt`, `core/dubbing/QuotaPlanner.kt`, `QuotaMode.kt`, `core/net/UsageLedger.kt`, `UsageReport.kt`, `data/UsageReportReceiver.kt`.
 - Cinematic fx: `core/dubbing/CinematicFx.kt`, `data/dubbing/CinematicAnalysis.kt` (applied in `DubRender`). Music/effects separation: `data/separation/`.
-- Player: `ui/player/` (`PlayerScreen`, `OutputProfile` loudness, `DubDucking`, `AssistantSheet` = video chat assistant, `PlaybackService`).
+- Player: `ui/player/` (`CarMediaService` = Android Auto browse/play, `PlayerScreen`, `OutputProfile` loudness, `DubDucking`, `AssistantSheet` = video chat assistant, `PlaybackService`).
 - Library/home: `ui/library/` (`LibraryScreen`, `HomeLive` strip, `SubtitleTracksSheet`), `data/LibraryStore.kt`, `data/backup/`, `data/JobNotifier.kt`.
 - Downloads/HLS: `data/DownloadManager.kt`, `Hls.kt`, `HlsAudioJoin.kt` (joins HLS folders for analysis/export), `ui/browser/`, `ui/downloads/`.
 - Settings: `data/AppSettings.kt`, `ui/settings/` (keys in `ApiKeysScreen`, `UsageScreen`). Updater: `data/AppUpdater.kt`, `ui/UpdatePrompt.kt`. Crash reports (opt-in, needs user's service account): `data/CrashReports.kt`.
@@ -39,6 +39,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #185 Car listening: the library shows on Android Auto / media browsers (`CarMediaService`, dubbed videos first, played as sound); never tried on a car screen
 - #184 On-screen text burned in place (Gemini gives each text's box, saved beside the on-screen track as .pos.json, one overlay per spot) + the knowledge backup also keeps dubbing options and speed/quota choices; untested on a phone
 - #183 Series autopilot (Settings switch): new episodes of a show you already dubbed are translated and dubbed overnight (charging + Wi-Fi, app closed) with the last Gemini dub options; does not download; untested on a phone
 - #182 Night dubbing with the app closed: headless Gemini dub (`HeadlessDub`, options saved from the last Gemini dub) run by WorkManager (`NightDub`) while charging on Wi-Fi, button on the dubbing control screen + self-test report in Settings; untested on a phone
