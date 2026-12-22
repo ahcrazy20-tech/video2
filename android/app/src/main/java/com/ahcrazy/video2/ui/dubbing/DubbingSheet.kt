@@ -662,6 +662,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             onAzureSettings = onOpenSettings, onGeminiSettings = onOpenGeminiSettings,
             onGeminiPreview = { options -> lastRun = GeminiRunKind.PREVIEW; attempts = emptyList(); startPreview { geminiSelection(it, options) } },
             onGeminiSave = { options -> lastRun = GeminiRunKind.SAVE; attempts = emptyList()
+                com.ahcrazy.video2.data.dubbing.HeadlessOptions.save(ctx, options)
                 startSave(gemini = true, extraPick = { src, code -> geminiSelection(src, options.copy(egyptianArabic = false), code) }) { geminiSelection(it, options) } },
             onGeminiResume = { options -> startGeminiAnalysis(options, retrySkipped = false) },
             onGeminiRetrySkipped = { options -> startGeminiAnalysis(options, retrySkipped = true) },
