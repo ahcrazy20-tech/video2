@@ -143,6 +143,15 @@ class EdgeTtsTest {
         assertTrue(ChainedSpeechFallback(null, edge).active)
     }
 
+    @Test fun offlineOnlySkipsCloudBackups() = runBlocking<Unit> {
+        val groq = Fake(); val edge = Fake(); val offline = Fake()
+        val chain = ChainedSpeechFallback(groq, edge, validate = { _, _ -> }, offline = offline, offlineOnly = true)
+        repeat(2) { chain.synthesize(line, direction(listOf(GeminiRegister.MASCULINE)), File("x")) }
+        assertEquals(2, offline.calls)
+        assertEquals(0, groq.calls)
+        assertEquals(0, edge.calls)
+    }
+
     @Test fun groqAudioThatCannotBeReadFallsThroughToEdge() = runBlocking<Unit> {
         val groq = Fake(); val edge = Fake()
         var checks = 0

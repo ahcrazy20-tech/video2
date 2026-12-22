@@ -138,7 +138,11 @@ fun Video2Root() {
                 reviewJob != null -> Box(Modifier.fillMaxSize().screenEnter()) { SubtitleReviewScreen(reviewJob!!, ar) { reviewJob = null } }
                 showConvert -> Box(Modifier.fillMaxSize().screenEnter()) { ConversionScreen(ar) { showConvert = false } }
                 showDubControl -> Box(Modifier.fillMaxSize().screenEnter()) { DubbingControlScreen(ar, sheetOpen = dubTarget != null, onBack = { showDubControl = false },
-                    onContinue = { video, gemini -> dubPreferGemini = gemini; dubTarget = video },
+                    onContinue = { video, gemini ->
+                        dubPreferGemini = gemini
+                        // A dub the user already agreed to (consent saved on the last Gemini dub) carries on by itself.
+                        dubAutoStart = gemini && com.ahcrazy.video2.data.dubbing.HeadlessOptions.load(app) != null
+                        dubTarget = video },
                     onRunAll = { videos -> com.ahcrazy.video2.data.dubbing.DubAutoResume.runAll(app, videos.map { it.id }) },
                     onPlay = { playingVideo = it }) }
                 else -> AppTabs(tab, lang, tabState, onSelect = ::selectTab,
