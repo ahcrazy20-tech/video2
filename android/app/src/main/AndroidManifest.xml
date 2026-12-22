@@ -10,8 +10,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- Moonshine is used only with saved files, not the microphone. -->
-    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
+    <!-- Only for live captions (capturing what other apps play, after the system's own consent). The microphone is not used. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00402000" android:required="false" />
 
@@ -94,6 +96,11 @@
         <receiver android:name=".data.dubbing.DubReminderReceiver" android:exported="false" />
         <receiver android:name=".data.dubbing.DubWatchdogReceiver" android:exported="false" />
         <receiver android:name=".data.UsageReportReceiver" android:exported="false" />
+        <receiver android:name=".data.follow.ShowFollowReceiver" android:exported="false" />
+        <service
+            android:name=".data.live.LiveCaptionService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <service
             android:name=".data.DownloadService"
