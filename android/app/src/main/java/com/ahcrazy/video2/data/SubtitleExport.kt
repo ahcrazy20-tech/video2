@@ -80,7 +80,8 @@ internal object SubtitleExport {
      */
     suspend fun burn(ctx: Context, library: LibraryStore, video: SavedVideo, cues: List<SubCue>, bilingual: Boolean,
                      titleSuffix: String, onProgress: (Int) -> Unit,
-                     sourceOverride: File? = null, textScale: Float = 1f): SavedVideo {
+                     sourceOverride: File? = null, textScale: Float = 1f,
+                     topCues: List<SubCue> = emptyList()): SavedVideo {
         val source = sourceOverride ?: File(video.localPath)
         if (!source.isFile || (sourceOverride == null && video.kind == MediaKind.HLS)) throw IllegalStateException("الدمج بيشتغل على ملف فيديو واحد (مش HLS)")
         val height = withContext(Dispatchers.IO) { displayHeight(source) }
@@ -91,7 +92,11 @@ internal object SubtitleExport {
             withContext(Dispatchers.Main) {
                 val overlay = CueOverlay(cues, bilingual, relativeSize = height * 0.05f * textScale / TextOverlay.TEXT_SIZE_PIXELS,
                     settings = OverlaySettings.Builder().setBackgroundFrameAnchor(0f, -0.85f).setOverlayFrameAnchor(0f, 0f).build())
-                val effects = Effects(emptyList(), listOf(OverlayEffect(ImmutableList.of<TextureOverlay>(overlay))))
+                // Translated signs and on-screen text go at the top, so they never cover the dialogue at the bottom.
+                val layers = if (topCues.isEmpty()) ImmutableList.of<TextureOverlay>(overlay) else ImmutableList.of<TextureOverlay>(overlay,
+                    CueOverlay(topCues, false, relativeSize = height * 0.04f * textScale / TextOverlay.TEXT_SIZE_PIXELS,
+                        settings = OverlaySettings.Builder().setBackgroundFrameAnchor(0f, 0.85f).setOverlayFrameAnchor(0f, 0f).build()))
+                val effects = Effects(emptyList(), listOf(OverlayEffect(layers)))
                 val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(source))).setEffects(effects).build()
                 coroutineScope {
                     var transformer: Transformer? = null

@@ -51,6 +51,9 @@ object DubReminder {
 object DubAutoResume {
     const val ACTION = "com.ahcrazy.video2.RESUME_DUB"
     val pending = MutableStateFlow<String?>(null)
+    /** Tapping the "dub finished" notification plays the video. */
+    const val PLAY_ACTION = "com.ahcrazy.video2.PLAY_VIDEO"
+    val play = MutableStateFlow<String?>(null)
     fun offer(videoId: String?) { if (!videoId.isNullOrBlank()) pending.value = videoId }
 
     /** Videos still waiting after the one being dubbed ("dub the whole series in order"). Cleared when the sheet is closed. */
