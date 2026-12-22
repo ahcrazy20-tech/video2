@@ -1,0 +1,48 @@
+package com.ahcrazy.video2.data.dubbing
+
+import com.ahcrazy.video2.core.dubbing.GeminiReaction
+import java.text.Normalizer
+
+/** Text rules of the Supertonic model (a port of the publisher's own preprocessing). */
+internal object SupertonicText {
+    /** Languages the dub can ask this model for; anything else is sent as "na" (unknown). */
+    private val languages = setOf("ar", "en", "fr", "es", "de", "it", "pt", "tr")
+
+    fun prepare(text: String, language: String): String {
+        var t = Normalizer.normalize(text, Normalizer.Form.NFKD)
+        val out = StringBuilder(t.length)
+        var i = 0
+        while (i < t.length) {
+            val cp = t.codePointAt(i)
+            i += Character.charCount(cp)
+            when {
+                cp >= 0x1F000 || cp in 0x2600..0x27BF -> {}
+                cp == 0x2013 || cp == 0x2014 || cp == 0x2011 -> out.append('-')
+                cp == 0x201C || cp == 0x201D -> out.append('"')
+                cp == 0x2018 || cp == 0x2019 || cp == 0x00B4 || cp == '`'.code -> out.append('\'')
+                cp.toChar() in "_[]|/#\\♪" -> out.append(' ')
+                else -> out.appendCodePoint(cp)
+            }
+        }
+        t = out.toString().replace(Regex("\\s+"), " ").trim()
+        if (t.isEmpty()) t = "."
+        if (t.last() !in ".!?;:,'\")]}…。>") t += "."
+        val code = language.takeIf { it in languages } ?: "na"
+        return "<$code>$t</$code>"
+    }
+
+    /** Adds the model's sound tag for a laugh, sigh or breath the analysis heard on this line. */
+    fun withReaction(text: String, reaction: GeminiReaction?, first: Boolean): String {
+        val tag = when (reaction) {
+            GeminiReaction.LAUGH, GeminiReaction.CHUCKLE -> "<laugh>"
+            GeminiReaction.SIGH, GeminiReaction.YAWN -> "<sigh>"
+            GeminiReaction.GASP -> "<breath>"
+            else -> return text
+        }
+        return if (first) "$tag $text" else "$text $tag"
+    }
+
+    /** M1–M5 or F1–F5: speakers of one gender get different voices, in speaker order. */
+    fun voiceName(feminine: Boolean, speaker: Int, sameGender: List<Int>): String =
+        (if (feminine) "F" else "M") + (sameGender.sorted().indexOf(speaker).coerceAtLeast(0) % 5 + 1)
+}

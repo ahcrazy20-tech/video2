@@ -37,6 +37,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #179 Offline dubbing voices (Supertonic 3, optional ~400 MB download in Settings): 5 male + 5 female, gender matched, laugh/sigh kept; backup engine of the Gemini dub (before or after Edge); untested on a phone
 - #178 Live Arabic captions over other apps (sound capture + Groq, floating box; untested on a phone) + follow show pages/YouTube lists and get a new-episode notification (Settings)
 - #177 Burned export can add the translated on-screen text at the top + tapping the "dub finished" notification plays the video
 - #176 Player: sound-only mode (video not decoded) + optional auto-play of the next episode in the same folder

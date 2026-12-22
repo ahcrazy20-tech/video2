@@ -1,0 +1,150 @@
+package com.ahcrazy.video2.data.dubbing
+
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import android.content.Context
+import com.ahcrazy.video2.core.dubbing.DubLine
+import com.ahcrazy.video2.core.dubbing.GeminiDirection
+import com.ahcrazy.video2.core.dubbing.GeminiRegister
+import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
+import com.ahcrazy.video2.core.dubbing.groqSpeechText
+import com.ahcrazy.video2.data.live.LiveSegmenter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.nio.FloatBuffer
+import java.nio.LongBuffer
+import kotlin.coroutines.coroutineContext
+
+/** Runs the downloaded Supertonic 3 model on the phone. No network and no quota. */
+internal class SupertonicEngine(context: Context) : AutoCloseable {
+    private val root = SupertonicModel.dir(context)
+    private val env = OrtEnvironment.getEnvironment()
+    private val indexer: JSONArray by lazy { JSONArray(File(root, "onnx/unicode_indexer.json").readText()) }
+    private val config: JSONObject by lazy { JSONObject(File(root, "onnx/tts.json").readText()) }
+    private val opened = mutableListOf<OrtSession>()
+    private val styles = HashMap<String, Pair<OnnxTensor, OnnxTensor>>()
+
+    private fun session(name: String): OrtSession {
+        val options = OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 6))
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        }
+        return env.createSession(File(root, "onnx/$name").absolutePath, options).also { opened += it }
+    }
+
+    private val durations by lazy { session("duration_predictor.onnx") }
+    private val encoder by lazy { session("text_encoder.onnx") }
+    private val estimator by lazy { session("vector_estimator.onnx") }
+    private val vocoder by lazy { session("vocoder.onnx") }
+
+    private fun floats(values: FloatArray, vararg shape: Long): OnnxTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(values), shape)
+
+    private fun style(voice: String): Pair<OnnxTensor, OnnxTensor> = styles.getOrPut(voice) {
+        val json = JSONObject(File(root, "voice_styles/$voice.json").readText())
+        fun tensor(key: String): OnnxTensor {
+            val entry = json.getJSONObject(key)
+            val dims = entry.getJSONArray("dims")
+            val flat = ArrayList<Float>(16_000)
+            fun walk(a: JSONArray) {
+                for (i in 0 until a.length()) {
+                    val v = a.get(i)
+                    if (v is JSONArray) walk(v) else flat += (v as Number).toFloat()
+                }
+            }
+            walk(entry.getJSONArray("data"))
+            return floats(flat.toFloatArray(), *LongArray(dims.length()) { dims.getLong(it) })
+        }
+        tensor("style_ttl") to tensor("style_dp")
+    }
+
+    /** Speaks [prepared] (see [SupertonicText.prepare]) into a 16-bit mono WAV. */
+    @Synchronized fun speak(prepared: String, voice: String, output: File, speed: Float = 1.05f, steps: Int = 8, check: () -> Unit = {}) {
+        val ids = prepared.map { c -> indexer.optLong(c.code, -1L) }.filter { it >= 0 }.toLongArray()
+        require(ids.isNotEmpty()) { "no speakable text" }
+        val (ttl, dp) = style(voice)
+        val length = ids.size.toLong()
+        val rate = config.getJSONObject("ae").getInt("sample_rate")
+        val chunk = config.getJSONObject("ae").getInt("base_chunk_size") * config.getJSONObject("ttl").getInt("chunk_compress_factor")
+        val latentDim = config.getJSONObject("ttl").getInt("latent_dim") * config.getJSONObject("ttl").getInt("chunk_compress_factor")
+        OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(1, length)).use { textIds ->
+            floats(FloatArray(ids.size) { 1f }, 1, 1, length).use { textMask ->
+                val seconds = durations.run(mapOf("text_ids" to textIds, "style_dp" to dp, "text_mask" to textMask)).use { result ->
+                    (result[0] as OnnxTensor).floatBuffer.get(0) / speed
+                }
+                check()
+                val samples = (seconds * rate).toInt().coerceIn(1, rate * 60)
+                val frames = (samples + chunk - 1) / chunk
+                val random = java.util.Random()
+                var latent = FloatArray(latentDim * frames) { random.nextGaussian().toFloat() }
+                encoder.run(mapOf("text_ids" to textIds, "style_ttl" to ttl, "text_mask" to textMask)).use { encoded ->
+                    val embedding = encoded[0] as OnnxTensor
+                    floats(FloatArray(frames) { 1f }, 1, 1, frames.toLong()).use { latentMask ->
+                        floats(floatArrayOf(steps.toFloat()), 1).use { total ->
+                            for (step in 0 until steps) {
+                                check()
+                                floats(latent, 1, latentDim.toLong(), frames.toLong()).use { noisy ->
+                                    floats(floatArrayOf(step.toFloat()), 1).use { current ->
+                                        estimator.run(mapOf("noisy_latent" to noisy, "text_emb" to embedding, "style_ttl" to ttl,
+                                            "text_mask" to textMask, "latent_mask" to latentMask, "current_step" to current,
+                                            "total_step" to total)).use { result ->
+                                            val buffer = (result[0] as OnnxTensor).floatBuffer
+                                            latent = FloatArray(buffer.remaining()).also { buffer.get(it) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                floats(latent, 1, latentDim.toLong(), frames.toLong()).use { denoised ->
+                    vocoder.run(mapOf("latent" to denoised)).use { result ->
+                        val buffer = (result[0] as OnnxTensor).floatBuffer
+                        val pcm = ShortArray(minOf(samples, buffer.remaining())) { (buffer.get().coerceIn(-1f, 1f) * 32767f).toInt().toShort() }
+                        output.writeBytes(LiveSegmenter.wav(pcm, rate))
+                    }
+                }
+            }
+        }
+    }
+
+    @Synchronized override fun close() {
+        styles.values.forEach { it.first.close(); it.second.close() }
+        styles.clear()
+        // The lazy sessions cannot be reopened: an engine is used for one dub and then dropped.
+        opened.forEach { runCatching { it.close() } }
+        opened.clear()
+    }
+}
+
+/** The offline voices as a backup engine of the Gemini dub: gender from the cast, the line's laugh or sigh kept. */
+internal class SupertonicSpeechFallback(private val engine: SupertonicEngine, private val onSwitch: suspend () -> Unit = {}) : GeminiSpeechFallback {
+    override var active: Boolean = false
+        private set
+
+    override suspend fun activate() {
+        if (active) return
+        active = true
+        onSwitch()
+    }
+
+    override suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint {
+        val speaker = direction.matches.getValue(line.number).speaker
+        val character = direction.cast.first { it.id == speaker }
+        val feminine = character.preset.register == GeminiRegister.FEMININE
+        val sameGender = direction.cast.filter { (it.preset.register == GeminiRegister.FEMININE) == feminine }.map { it.id }
+        val spoken = groqSpeechText(line.text)
+        val performance = direction.performance[line.number]
+        val text = SupertonicText.withReaction(spoken, performance?.reaction, performance?.reactionFirst == true)
+        withContext(Dispatchers.Default) {
+            val job = coroutineContext
+            engine.speak(SupertonicText.prepare(text, edgeLanguageOf(spoken)), SupertonicText.voiceName(feminine, speaker, sameGender),
+                output, check = { job.ensureActive() })
+        }
+        return SpeechPcmHint.HEADER
+    }
+}
