@@ -246,6 +246,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         val media = geminiMedia ?: throw DubFailure(DubIssue.GEMINI_LOCAL)
         val resume = DubResume.forVideo(ctx, video.id)
         val restored = if (geminiSession == null && !forceReanalyze) restoreGeminiDub(resume, captions, media) else null
+        if (restored == null) com.ahcrazy.video2.data.dubbing.SpeakerDiarizer.ensureNotes(ctx, captions, media)
         forceReanalyze = false
         if (restored != null) { analysisRestored = true; geminiSession = restored }
         val session = geminiSession ?: analyzeGeminiDub(ctx.cacheDir, captions, media, api, options, resume,

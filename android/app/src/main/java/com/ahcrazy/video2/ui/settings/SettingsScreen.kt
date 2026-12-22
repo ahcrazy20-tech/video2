@@ -200,6 +200,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
 
         SettingsGroup("offline", "📴", if (ar) "أصوات الدبلجة بدون إنترنت" else "Offline dubbing voices", "أصوات أوفلاين بدون إنترنت تحميل offline voices supertonic", query) {
             OfflineVoices(ar)
+            SpeakerModelCard(ar)
         }
 
         SettingsGroup("usage", "📊", if (ar) "الموديلات والاستهلاك" else "Models & usage", "استهلاك موديل كوتا usage quota model", query, startOpen = true) {

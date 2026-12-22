@@ -79,6 +79,8 @@ internal object HeadlessDub {
         val api = GeminiDubApi(keys.configs.first(), router = router, extraConfigs = keys.configs.drop(1), slots = keys.slots)
 
         // 1. Who speaks each line and how (restored from earlier work when there is any).
+        // The on-phone speaker model (when downloaded) writes the speaker notes first, so no audio goes to Gemini for this.
+        SpeakerDiarizer.ensureNotes(ctx, source, media)
         val restored = restoreGeminiDub(resume, source, media)
         val session = restored ?: analyzeGeminiDub(ctx.cacheDir, source, media, api, options, resume,
             textFallback = { lines ->
