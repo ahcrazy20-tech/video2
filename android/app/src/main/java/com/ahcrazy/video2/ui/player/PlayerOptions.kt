@@ -152,12 +152,12 @@ internal fun PlayerCaptionSearch(ar: Boolean, cues: List<SubCue>, dismiss: () ->
 
 @Composable
 internal fun PlayerCaptionLines(original: String?, translated: String?, size: Int, style: CaptionStyle = CaptionStyle(),
-                                originalLit: Int = -1, translatedLit: Int = -1) {
+                                originalLit: Int = -1, translatedLit: Int = -1, tint: Color? = null) {
     if (original == null && translated == null) return
     Column(Modifier.widthIn(max = 700.dp).padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        original?.let { PlayerCaptionLine(it, size, Color.White, style.background, originalLit) }
-        translated?.let { PlayerCaptionLine(it, size, Color(style.color.argb), style.background, translatedLit) }
+        original?.let { PlayerCaptionLine(it, size, tint ?: Color.White, style.background, originalLit) }
+        translated?.let { PlayerCaptionLine(it, size, tint ?: Color(style.color.argb), style.background, translatedLit) }
     }
 }
 

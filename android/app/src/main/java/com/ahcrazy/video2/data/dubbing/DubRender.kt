@@ -6,6 +6,7 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import com.ahcrazy.video2.core.dubbing.DUB_SAMPLE_RATE
+import com.ahcrazy.video2.core.dubbing.MouthSync
 import com.ahcrazy.video2.core.dubbing.DubFailure
 import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.dubbing.DubLine
@@ -184,6 +185,16 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                         ?: if (endWithGap > line.end) tryFitSpeech(speech, room, check) else null
                 var fitted = if (shift > 0) fit(gapFrames - shift) else null
                 if (fitted == null) { shift = 0; fitted = fit(gapFrames) }
+                // Mouth sync: make the voice end where the actor's voice ends (a small slow-down or speed-up, never a big one).
+                val current = fitted
+                if (current != null && fx != null && fx.voicedFrames > 0) {
+                    val room = (gapFrames - shift).coerceAtLeast(1)
+                    MouthSync.speedFor(current.size, fx.voicedFrames, room)?.let { speed ->
+                        val retimed = try { sonic(current, DUB_SAMPLE_RATE, speed, check).withoutEnginePadding() }
+                            catch (e: CancellationException) { throw e } catch (e: Exception) { current }
+                        if (retimed.isNotEmpty() && retimed.size <= room) fitted = retimed
+                    }
+                }
                 if (fitted == null) {
                     if (!onUnfittable(line.number)) throw DubFailure(DubIssue.CUE_TOO_LONG, line.number)
                     check()

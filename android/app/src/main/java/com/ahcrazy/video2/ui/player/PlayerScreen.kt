@@ -188,6 +188,15 @@ fun PlayerScreen(
         val saved = withContext(Dispatchers.IO) { video?.let { SubtitleText.load(it.subtitleFiles) }.orEmpty() }
         value = saved.ifEmpty { liveCues }
     }
+    // Who speaks each line, from the dubbing notes saved beside the captions (empty when the video was never analysed).
+    val speakerNotes by produceState(emptyList<Triple<Double, Double, String>>(), video?.subtitleFiles) {
+        value = withContext(Dispatchers.IO) {
+            val srt = (video?.subtitleFiles?.get("target") ?: video?.subtitleFiles?.get("orig"))?.let(::File)
+            if (srt == null) emptyList() else com.ahcrazy.video2.data.dubbing.StoredAnalysisFile.read(
+                com.ahcrazy.video2.data.dubbing.StoredAnalysisFile.forSubtitle(srt)).sortedBy { it.start }.map { Triple(it.start, it.end, it.speaker) }
+        }
+    }
+    val speakerIndex = remember(speakerNotes) { com.ahcrazy.video2.core.util.SpeakerColors.indexOf(speakerNotes.map { it.third }) }
     val captionModes = remember(cues) {
         val original = cues.any { it.original.isNotBlank() }
         val translated = cues.any { it.translated.isNotBlank() }
@@ -417,6 +426,7 @@ fun PlayerScreen(
         }
     }
     var wordLight by remember { mutableStateOf(captionPrefs.getBoolean("wordLight", false)) }
+    var speakerColors by remember { mutableStateOf(captionPrefs.getBoolean("speakerColors", true)) }
     var autoNext by remember { mutableStateOf(captionPrefs.getBoolean("autoNext", false)) }
     LaunchedEffect(player, playback.ended, autoNext) {
         if (playback.ended && autoNext && onEnded != null) {
@@ -687,13 +697,16 @@ fun PlayerScreen(
         }
     }, captions = {
         if (!pip && subMode != SubMode.OFF && playback.error == null) {
+            val tint = if (!speakerColors || speakerIndex.size < 2) null else
+                com.ahcrazy.video2.core.util.SpeakerColors.speakerAt(speakerNotes, at)?.let { speakerIndex[it] }
+                    ?.let { androidx.compose.ui.graphics.Color(com.ahcrazy.video2.core.util.SpeakerColors.palette[it]) }
             if (wordLight) {
                 val o = if (subMode != SubMode.TRANSLATED) com.ahcrazy.video2.core.util.Karaoke.at(cues, at) else null
                 val t = if (subMode != SubMode.ORIGINAL) com.ahcrazy.video2.core.util.Karaoke.at(cues, at, translated = true) else null
-                PlayerCaptionLines(o?.text, t?.text, subSize, captionStyle, o?.lit ?: -1, t?.lit ?: -1)
+                PlayerCaptionLines(o?.text, t?.text, subSize, captionStyle, o?.lit ?: -1, t?.lit ?: -1, tint)
             } else PlayerCaptionLines(
                 if (subMode != SubMode.TRANSLATED) SrtCodec.cueAt(cues, at) else null,
-                if (subMode != SubMode.ORIGINAL) SrtCodec.cueAt(cues, at, translated = true) else null, subSize, captionStyle)
+                if (subMode != SubMode.ORIGINAL) SrtCodec.cueAt(cues, at, translated = true) else null, subSize, captionStyle, tint = tint)
         }
     }, deck = {
         PlayerDeck(ar, clock, playback.duration,
@@ -723,6 +736,9 @@ fun PlayerScreen(
                 PlayerTool(Icons.Filled.ClosedCaption, if (ar) "تمييز الكلمة أثناء النطق (تقديري)" else "Word highlight while spoken (estimate)", if (wordLight) on else off) {
                     wordLight = !wordLight; captionPrefs.edit().putBoolean("wordLight", wordLight).apply(); dismiss()
                 }.takeIf { cues.isNotEmpty() },
+                PlayerTool(Icons.Filled.ClosedCaption, if (ar) "لون لكل شخصية في الترجمة" else "A colour for each speaker", if (speakerColors) on else off) {
+                    speakerColors = !speakerColors; captionPrefs.edit().putBoolean("speakerColors", speakerColors).apply(); dismiss()
+                }.takeIf { speakerIndex.size >= 2 },
                 PlayerTool(Icons.Filled.Add, if (ar) "احفظ السطر الحالي ككارت مراجعة" else "Save the current line as a review card") {
                     val front = SrtCodec.cueAt(cues, at)
                     val back = SrtCodec.cueAt(cues, at, translated = true)
