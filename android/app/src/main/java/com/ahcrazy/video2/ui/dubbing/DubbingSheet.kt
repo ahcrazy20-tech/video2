@@ -515,8 +515,11 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             try {
                 pending?.join()
                 // Lines that cannot be spoken in their slot are reworded shorter first (the subtitles are untouched).
+                val scripted = com.ahcrazy.video2.data.dubbing.DubScriptPass.apply(
+                    ctx, app.translations, video.id, loadedCaptions, loadedCaptions.plan,
+                    video.subtitleFiles["orig"]?.let(::File), app.settings.dubScript.first(), app.settings.dubMeaningCheck.first())
                 val captions = loadedCaptions.copy(plan = com.ahcrazy.video2.data.dubbing.DubShorten.apply(
-                    ctx, app.translations, video.id, loadedCaptions, loadedCaptions.plan))
+                    ctx, app.translations, video.id, loadedCaptions, scripted))
                 // Fail before spending analysis quota if the complete output would not fit.
                 withContext(Dispatchers.IO) { checkDubSpace(library.dubsDir, captions.plan) }
                 val chosen = pick(captions)

@@ -36,6 +36,8 @@ class AppSettings(private val ctx: Context) {
         val OUTPUT_PROFILE = stringPreferencesKey("player.outputProfile")
         val USAGE_REPORT = booleanPreferencesKey("diag.dailyUsageReport")
         val CINEMATIC = booleanPreferencesKey("dub.cinematicEffects")
+        val DUB_SCRIPT = booleanPreferencesKey("dub.scriptAdapt")
+        val DUB_MEANING = booleanPreferencesKey("dub.meaningCheck")
         val CRASH_REPORTS = booleanPreferencesKey("diag.crashReports")
         fun resolver(type: ResolverType) = stringPreferencesKey("dl.external.${type.name.lowercase()}")
         fun model(purpose: String, provider: String) = stringPreferencesKey("model.$purpose.$provider")
@@ -80,6 +82,12 @@ class AppSettings(private val ctx: Context) {
     /** Cinematic dub touches (room echo, mic distance, lip-sync nudge, loudness). Off leaves music, effects and tones exactly as they are. */
     val cinematicEffects: Flow<Boolean> = ctx.dataStore.data.map { it[K.CINEMATIC] ?: true }
     suspend fun setCinematicEffects(v: Boolean) = ctx.dataStore.edit { it[K.CINEMATIC] = v }
+    /** Rewrite the translation as a spoken dubbing script before the voices (text requests only). */
+    val dubScript: Flow<Boolean> = ctx.dataStore.data.map { it[K.DUB_SCRIPT] ?: true }
+    suspend fun setDubScript(v: Boolean) = ctx.dataStore.edit { it[K.DUB_SCRIPT] = v }
+    /** Compare each spoken line with the source line and repair lines whose meaning drifted. */
+    val dubMeaningCheck: Flow<Boolean> = ctx.dataStore.data.map { it[K.DUB_MEANING] ?: true }
+    suspend fun setDubMeaningCheck(v: Boolean) = ctx.dataStore.edit { it[K.DUB_MEANING] = v }
     /** Optional automatic crash reports to the user's own Google project (off until they paste a service account and turn it on). */
     val crashReports: Flow<Boolean> = ctx.dataStore.data.map { it[K.CRASH_REPORTS] ?: false }
     suspend fun setCrashReports(v: Boolean) = ctx.dataStore.edit { it[K.CRASH_REPORTS] = v }
