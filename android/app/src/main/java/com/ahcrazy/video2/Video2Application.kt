@@ -67,6 +67,7 @@ class Video2Application : Application() {
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
             if (runCatching { settings.dailyUsageReport.first() }.getOrDefault(true)) com.ahcrazy.video2.data.UsageReportScheduler.schedule(this@Video2Application)
         }
+        Thread { runCatching { com.ahcrazy.video2.data.follow.ShowFollow.schedule(this) } }.start()
         com.ahcrazy.video2.core.dubbing.Pronunciation.load(getSharedPreferences("dub-pron", MODE_PRIVATE).getString("text", "").orEmpty())
         library = LibraryStore(this)
         downloads = DownloadManager(this, library, downloadCooldowns)
