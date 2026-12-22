@@ -7,6 +7,7 @@ import android.content.Context
 import com.ahcrazy.video2.core.dubbing.DubLine
 import com.ahcrazy.video2.core.dubbing.GeminiDirection
 import com.ahcrazy.video2.core.dubbing.GeminiRegister
+import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
 import com.ahcrazy.video2.core.dubbing.groqSpeechText
 import com.ahcrazy.video2.data.live.LiveSegmenter
 import kotlinx.coroutines.Dispatchers
