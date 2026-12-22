@@ -408,7 +408,9 @@ internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, p
                                      var device: GeminiSpeechFallback? = null,
                                      /** The downloaded offline voices; tried after Edge, or before it when [offlineFirst]. */
                                      private val offline: GeminiSpeechFallback? = null,
-                                     private val offlineFirst: Boolean = false) : GeminiSpeechFallback {
+                                     private val offlineFirst: Boolean = false,
+                                     /** Only the offline voices (and the phone's own voice) speak: no cloud backup at all. */
+                                     private val offlineOnly: Boolean = false) : GeminiSpeechFallback {
     private var skipFirstUntil = 0L
     private var skipLastUntil = 0L
     private var preferred: String? = null
@@ -442,6 +444,7 @@ internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, p
     override suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint {
         val phone = device
         val order = buildList {
+            if (offline != null && offlineOnly) { add(OFFLINE); if (phone != null) add(PHONE); return@buildList }
             if (first != null) add(FIRST)
             if (offline != null && offlineFirst) add(OFFLINE)
             add(EDGE)

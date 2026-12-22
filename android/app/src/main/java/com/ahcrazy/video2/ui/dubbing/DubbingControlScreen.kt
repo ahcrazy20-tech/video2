@@ -188,11 +188,16 @@ internal fun DubbingControlScreen(ar: Boolean, sheetOpen: Boolean, onBack: () ->
                             else "Runs while charging on Wi-Fi, even with the app closed."
                     }, fontSize = 12.sp, color = V2.TextDim, modifier = Modifier.padding(bottom = 10.dp))
                 }
+                val offlineReady = remember(current) { com.ahcrazy.video2.data.dubbing.SupertonicModel.isReady(ctx) }
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(current.rows, key = { it.video.id }) { row ->
-                        DubCard(row, ar, onContinue = { onContinue(row.video, row.hasCheckpoint || row.provider == DubProvider.GEMINI.id) },
+                        DubCard(row, ar, onContinue = { com.ahcrazy.video2.data.dubbing.OfflineNow.videoId = null; onContinue(row.video, row.hasCheckpoint || row.provider == DubProvider.GEMINI.id) },
                             onPlay = { onPlay(row.video) }, onRestart = { restart = row.video }, onRemoveAudio = { removeAudio = row.video },
-                            onExport = { export(row.video, it) }, exportNote = exporting?.takeIf { it.first == row.video.id }?.second)
+                            onExport = { export(row.video, it) }, exportNote = exporting?.takeIf { it.first == row.video.id }?.second,
+                            onContinueOffline = if (offlineReady) ({
+                                com.ahcrazy.video2.data.dubbing.OfflineNow.videoId = row.video.id
+                                onContinue(row.video, true)
+                            }) else null)
                     }
                 }
             }
@@ -259,7 +264,7 @@ private fun DubStatus.color(): Color = when (this) {
 
 @Composable
 internal fun DubCard(row: DubRow, ar: Boolean, onContinue: () -> Unit, onPlay: () -> Unit, onRestart: () -> Unit, onRemoveAudio: () -> Unit,
-                     onExport: (DubExportKind) -> Unit = {}, exportNote: String? = null) {
+                     onExport: (DubExportKind) -> Unit = {}, exportNote: String? = null, onContinueOffline: (() -> Unit)? = null) {
     val id = row.video.id
     GlassCard(Modifier.fillMaxWidth().testTag("dubcontrol.card.$id")) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -303,6 +308,11 @@ internal fun DubCard(row: DubRow, ar: Boolean, onContinue: () -> Unit, onPlay: (
                 }
                 if (row.video.hasDubbedAudio) OutlinedButton(onClick = onPlay, modifier = Modifier.weight(1f).testTag("dubcontrol.play.$id")) {
                     Text(if (ar) "شغّل" else "Play", fontSize = 12.sp)
+                }
+            }
+            if (onContinueOffline != null && row.canContinue && row.status in setOf(DubStatus.WAITING, DubStatus.PAUSED, DubStatus.FAILED)) {
+                OutlinedButton(onClick = onContinueOffline, modifier = Modifier.fillMaxWidth().testTag("dubcontrol.offline.$id")) {
+                    Text(if (ar) "كمّل بأصوات الموبايل (من غير كوتا ولا إنترنت)" else "Continue with the phone's voices (no quota, no internet)", fontSize = 12.sp)
                 }
             }
             if (row.video.hasDubbedAudio) {

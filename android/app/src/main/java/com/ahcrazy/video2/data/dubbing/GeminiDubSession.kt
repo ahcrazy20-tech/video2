@@ -286,8 +286,17 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         return added.size
     }
 
+    /** Same subtitle file (and language) as this session's source; the plan may differ after the script/shorten passes. */
+    fun sameFileAs(other: DubSource) = other.file == source.file && other.length == source.length && other.modified == source.modified &&
+        other.translated == source.translated && other.language == source.language
+
+    /** The same analysis (speakers, voices) over the reworded plan, so a dub started after a preview keeps the new wording. */
+    fun withSource(next: DubSource): GeminiDubSession =
+        if (next.plan == source.plan || !sameFileAs(next)) this else GeminiDubSession(next, media, direction, cache, resume)
+
     fun checkSource(other: DubSource) {
-        if (other != source || !source.stillExists()) throw DubFailure(DubIssue.SOURCE_CHANGED)
+        // Only the file counts: the reworded plan of the script/shorten passes is not "the source changed".
+        if (!sameFileAs(other) || !source.stillExists()) throw DubFailure(DubIssue.SOURCE_CHANGED)
         media.check()
     }
 

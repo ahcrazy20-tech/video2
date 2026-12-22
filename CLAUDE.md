@@ -40,6 +40,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #186 Fix dub stopping with "video or SRT changed" after a preview (session now keeps the reworded plan; only the subtitle file counts) + "Continue" carries on by itself once you agreed before (no "allow" error) + button "Continue with the phone's voices" on a waiting/stopped dub (offline voices only, no quota); untested on a phone
 - #185 Speakers found on the phone (optional 26 MB WeSpeaker model in Settings; lines grouped by voice + pitch gender, saved as dubbing notes so a dub uploads no audio and spends no Gemini requests for speakers) + the library on Android Auto / media browsers (`CarMediaService`); untested on a phone or a car screen
 - #184 On-screen text burned in place (Gemini gives each text's box, saved beside the on-screen track as .pos.json, one overlay per spot) + the knowledge backup also keeps dubbing options and speed/quota choices; untested on a phone
 - #183 Series autopilot (Settings switch): new episodes of a show you already dubbed are translated and dubbed overnight (charging + Wi-Fi, app closed) with the last Gemini dub options; does not download; untested on a phone

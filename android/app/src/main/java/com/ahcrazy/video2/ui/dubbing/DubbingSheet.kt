@@ -249,7 +249,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         if (restored == null) com.ahcrazy.video2.data.dubbing.SpeakerDiarizer.ensureNotes(ctx, captions, media)
         forceReanalyze = false
         if (restored != null) { analysisRestored = true; geminiSession = restored }
-        val session = geminiSession ?: analyzeGeminiDub(ctx.cacheDir, captions, media, api, options, resume,
+        val existing = geminiSession?.withSource(captions)
+        val session = existing ?: analyzeGeminiDub(ctx.cacheDir, captions, media, api, options, resume,
             textFallback = { lines ->
                 withContext(Dispatchers.IO) {
                     val cues = lines.map { l -> com.ahcrazy.video2.core.model.SubCue(l.number, l.start.toDouble() / com.ahcrazy.video2.core.dubbing.DUB_SAMPLE_RATE,
@@ -260,7 +261,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             withContext(Dispatchers.Main.immediate) { geminiStage = stage }
         }.let { fresh ->
             // A new analysis starts from the voices chosen for earlier episodes of the same show (never over a manual choice).
-            if (fresh === restored || fresh === geminiSession) fresh else {
+            if (fresh === restored || fresh === existing) fresh else {
                 val learned = withContext(Dispatchers.IO) { SeriesVoices(File(ctx.filesDir, "series-voices.json")).forTitle(video.title) }
                 val next = fresh.direction.withSeriesVoices(learned)
                 if (next == fresh.direction) fresh else fresh.withDirection(next)
@@ -341,7 +342,10 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             }
         } finally { lanePanel = null }
     }
-    suspend fun geminiSelection(captions: DubSource, options: GeminiOptions, otherLanguage: String? = null): DubSelection {
+    suspend fun geminiSelection(captions: DubSource, requested: GeminiOptions, otherLanguage: String? = null): DubSelection {
+        val offlineNow = com.ahcrazy.video2.data.dubbing.OfflineNow.isFor(video.id) && com.ahcrazy.video2.data.dubbing.SupertonicModel.isReady(ctx)
+        // "Continue with the phone's voices": never wait for Gemini quota, hand the lines Gemini cannot speak to the offline voices.
+        val options = if (offlineNow) requested.copy(quotaMode = QuotaMode.SWITCH) else requested
         if (!options.consented) throw DubFailure(DubIssue.GEMINI_CONSENT)
         val media = geminiMedia ?: throw DubFailure(DubIssue.GEMINI_LOCAL)
         keyNote = null; usingGroq = false; groqWait = 0
@@ -362,15 +366,15 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             session.recordPlan(options)
             resume.recordState(DubRunState.RUNNING)
         }
-        val groqFallback = loadGroqDubConfig(app.settings)?.let { groq ->
+        val groqFallback = if (offlineNow) null else loadGroqDubConfig(app.settings)?.let { groq ->
             GroqSpeechFallback(GroqDubEngine(groq, waiting = { seconds -> withContext(Dispatchers.Main.immediate) { groqWait = seconds } })) {
                 withContext(Dispatchers.Main.immediate) { usingGroq = true }
             }
         }
-        val googleFallback = loadGoogleTtsConfig(app.settings)?.let { google ->
+        val googleFallback = if (offlineNow) null else loadGoogleTtsConfig(app.settings)?.let { google ->
             GoogleCloudSpeechFallback(google) { withContext(Dispatchers.Main.immediate) { usingGroq = true } }
         }
-        val azureFallback = loadAzureSpeechFallbackConfig(app.settings)?.let { azure ->
+        val azureFallback = if (offlineNow) null else loadAzureSpeechFallbackConfig(app.settings)?.let { azure ->
             AzureSpeechFallback(AzureDubEngine(azure), usage = com.ahcrazy.video2.data.dubbing.AzureCharCounter(ctx.getSharedPreferences("azure-usage", Context.MODE_PRIVATE))) { withContext(Dispatchers.Main.immediate) { usingGroq = true } }
         }
         // Backup order when Gemini's quota is spent: Azure (official Egyptian Arabic male/female voices, 0.5M free characters a
@@ -386,7 +390,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             }
         val fallback = ChainedSpeechFallback(firstFallback, EdgeSpeechFallback(EdgeTtsEngine(ctx.cacheDir)) {
             withContext(Dispatchers.Main.immediate) { usingGroq = true }
-        }, offline = offline, offlineFirst = ctx.getSharedPreferences("offline-voices", Context.MODE_PRIVATE).getBoolean("first", false))
+        }, offline = offline, offlineFirst = ctx.getSharedPreferences("offline-voices", Context.MODE_PRIVATE).getBoolean("first", false),
+            offlineOnly = offlineNow)
         val deviceVoice = catalog?.let { c ->
             val lang = if (options.egyptianArabic) "ar" else (options.language ?: "ar").substringBefore('-').lowercase()
             val tag = c.dialects(lang).let { tags -> if ("ar-EG" in tags) "ar-EG" else tags.firstOrNull() }
