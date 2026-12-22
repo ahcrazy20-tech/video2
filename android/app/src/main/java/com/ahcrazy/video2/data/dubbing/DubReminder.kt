@@ -9,7 +9,15 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.ahcrazy.video2.MainActivity
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 /**
  * A dub that stopped on a spent daily quota keeps every finished line. This sets one quiet alarm for when the quota
@@ -48,17 +56,39 @@ object DubAutoResume {
     /** Videos still waiting after the one being dubbed ("dub the whole series in order"). Cleared when the sheet is closed. */
     val queue = MutableStateFlow<List<String>>(emptyList())
 
-    /** Starts the first of [ids] now and keeps the rest for after it finishes. */
-    fun runAll(ids: List<String>) {
-        if (ids.isEmpty()) return
-        queue.value = ids.drop(1)
-        offer(ids.first())
+    /** "Overnight" mode: the queue only starts each video while the phone is charging on an unmetered (Wi-Fi) network. */
+    val overnight = MutableStateFlow(false)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    fun conditionsMet(context: Context): Boolean {
+        val ctx = context.applicationContext
+        val battery = ctx.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val charging = (battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        val cm = ctx.getSystemService(ConnectivityManager::class.java)
+        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+        val unmetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+        return charging && unmetered
     }
 
-    /** Called when a dub finished: moves on to the next video of the queue, if any. */
-    fun advance() {
+    /** Waits (up to 12 hours) until charging + Wi-Fi hold, then returns. Returns at once when overnight mode is off. */
+    suspend fun awaitConditions(context: Context) {
+        if (!overnight.value) return
+        var waited = 0L
+        while (!conditionsMet(context) && waited < 12 * 3_600_000L) { delay(60_000L); waited += 60_000L }
+    }
+
+    /** Starts the first of [ids] (after the overnight conditions, if on) and keeps the rest for after it finishes. */
+    fun runAll(context: Context, ids: List<String>) {
+        if (ids.isEmpty()) return
+        queue.value = ids.drop(1)
+        scope.launch { awaitConditions(context); offer(ids.first()) }
+    }
+
+    /** Called when a dub finished: moves on to the next video of the queue, if any (waits for the overnight conditions). */
+    suspend fun advance(context: Context) {
         val next = queue.value.firstOrNull() ?: return
         queue.value = queue.value.drop(1)
+        awaitConditions(context)
         offer(next)
     }
 }

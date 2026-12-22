@@ -131,7 +131,7 @@ fun Video2Root() {
                 showConvert -> Box(Modifier.fillMaxSize().screenEnter()) { ConversionScreen(ar) { showConvert = false } }
                 showDubControl -> Box(Modifier.fillMaxSize().screenEnter()) { DubbingControlScreen(ar, sheetOpen = dubTarget != null, onBack = { showDubControl = false },
                     onContinue = { video, gemini -> dubPreferGemini = gemini; dubTarget = video },
-                    onRunAll = { videos -> com.ahcrazy.video2.data.dubbing.DubAutoResume.runAll(videos.map { it.id }) },
+                    onRunAll = { videos -> com.ahcrazy.video2.data.dubbing.DubAutoResume.runAll(app, videos.map { it.id }) },
                     onPlay = { playingVideo = it }) }
                 else -> AppTabs(tab, lang, tabState, onSelect = ::selectTab,
                     immersive = tab == AppTab.BROWSER && session?.current?.fullscreen != null) { active ->

@@ -578,7 +578,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                         failed = failed.isNotEmpty())
                 }
                 // "Dub the whole series": carry straight on with the next video of the queue.
-                if (gemini) com.ahcrazy.video2.data.dubbing.DubAutoResume.advance()
+                if (gemini) com.ahcrazy.video2.data.dubbing.DubAutoResume.advance(ctx)
             } catch (e: CancellationException) {
                 withContext(NonCancellable + Dispatchers.IO) { log?.recordState(DubRunState.PAUSED) }
                 notice = DubNotice(if (ar) "توليد الدبلجة اتوقف." else "Dubbing stopped.")
