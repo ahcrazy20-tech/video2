@@ -123,10 +123,12 @@ fun Video2Root() {
             if (!locked) UpdatePrompt(ar)
             when {
                 locked -> LockScreen(ar, onUnlock = { locked = false })
-                playingVideo != null || playingStream != null -> Box(Modifier.fillMaxSize().screenEnter(fade = false)) { PlayerScreen(
+                playingVideo != null || playingStream != null -> Box(Modifier.fillMaxSize().screenEnter(fade = false)) { androidx.compose.runtime.key(playingVideo?.id) { PlayerScreen(
                     video = playingVideo, streamUrl = playingStream?.media?.url, streamTitle = playingStream?.media?.title, ar = ar,
                     streamKind = playingStream?.media?.kind, streamAuth = playingStream?.auth,
-                    startAtSec = startAtSec, onBack = { playingVideo = null; playingStream = null; startAtSec = null }) }
+                    startAtSec = startAtSec, onBack = { playingVideo = null; playingStream = null; startAtSec = null },
+                    onEnded = playingVideo?.let { v -> com.ahcrazy.video2.core.util.NextEpisode.after(v, app.library.videos.value) }
+                        ?.let { next -> { startAtSec = null; playingVideo = next } }) } }
                 reviewJob != null -> Box(Modifier.fillMaxSize().screenEnter()) { SubtitleReviewScreen(reviewJob!!, ar) { reviewJob = null } }
                 showConvert -> Box(Modifier.fillMaxSize().screenEnter()) { ConversionScreen(ar) { showConvert = false } }
                 showDubControl -> Box(Modifier.fillMaxSize().screenEnter()) { DubbingControlScreen(ar, sheetOpen = dubTarget != null, onBack = { showDubControl = false },

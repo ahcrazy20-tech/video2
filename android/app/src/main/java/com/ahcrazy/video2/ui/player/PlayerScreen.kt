@@ -114,6 +114,7 @@ private fun rateLabel(rate: Float) = "${rate.toString().removeSuffix(".0")}×"
 fun PlayerScreen(
     video: SavedVideo?, streamUrl: String?, streamTitle: String?, ar: Boolean,
     streamKind: MediaKind? = null, streamAuth: DownloadAuth? = null, startAtSec: Double? = null, onBack: () -> Unit,
+    onEnded: (() -> Unit)? = null,
 ) {
     val activity = LocalContext.current as ComponentActivity
     val ctx = activity.applicationContext
@@ -158,6 +159,12 @@ fun PlayerScreen(
     var scrub by remember(player) { mutableStateOf<Float?>(null) }
     var panel by remember(player) { mutableStateOf<Panel?>(null) }
     var deadline by remember(player) { mutableLongStateOf(0L) }
+    // Sound only: the picture is not decoded, which saves battery for dubbed series listened to in the car or in bed.
+    var audioOnly by remember(player) { mutableStateOf(false) }
+    LaunchedEffect(player, audioOnly) {
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
+    }
     var notice by remember(player) { mutableStateOf<String?>(null) }
     var pip by remember(activity) { mutableStateOf(activity.isInPictureInPictureMode) }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -410,6 +417,14 @@ fun PlayerScreen(
         }
     }
     var wordLight by remember { mutableStateOf(captionPrefs.getBoolean("wordLight", false)) }
+    var autoNext by remember { mutableStateOf(captionPrefs.getBoolean("autoNext", false)) }
+    LaunchedEffect(player, playback.ended, autoNext) {
+        if (playback.ended && autoNext && onEnded != null) {
+            notice = if (ar) "الحلقة الجاية بعد ٥ ثواني…" else "Next episode in 5 seconds…"
+            delay(5_000)
+            onEnded()
+        }
+    }
     var dubGain by remember { mutableStateOf(captionPrefs.getFloat("dubGain", 1f).coerceIn(0.2f, 1f)) }
     var musicGain by remember { mutableStateOf(captionPrefs.getFloat("musicGain", 1f).coerceIn(0f, 1f)) }
     // With a separated music track under a finished dub, the original (voices included) is only needed where a caption is
@@ -721,6 +736,10 @@ fun PlayerScreen(
                     }
                     dismiss()
                 }.takeIf { cues.isNotEmpty() },
+                PlayerTool(Icons.Filled.MusicNote, if (ar) "صوت فقط (يوفّر البطارية)" else "Sound only (saves battery)", if (audioOnly) on else off) { audioOnly = !audioOnly; dismiss() },
+                PlayerTool(Icons.Filled.Speed, if (ar) "الحلقة الجاية تلقائياً (من نفس الفولدر، والشاشة شغالة)" else "Auto-play the next episode (same folder, screen on)", if (autoNext) on else off) {
+                    autoNext = !autoNext; captionPrefs.edit().putBoolean("autoNext", autoNext).apply(); dismiss()
+                }.takeIf { onEnded != null },
                 PlayerTool(Icons.Filled.School, if (ar) "راجع كروت المراجعة" else "Review cards") { showCards = true; dismiss() },
                 PlayerTool(Icons.Filled.Search, if (ar) "بحث في الترجمة" else "Search captions", enabled = playback.seekable) { panel = Panel.SEARCH }.takeIf { cues.isNotEmpty() },
                 PlayerTool(Icons.Filled.AutoAwesome, if (ar) "المساعد الذكي: ملخص وأسئلة" else "Smart assistant") { panel = Panel.ASSISTANT }
