@@ -2,6 +2,7 @@ package com.ahcrazy.video2.ui.translate
 
 import androidx.compose.material3.FilterChip
 import com.ahcrazy.video2.data.dubbing.DubExport
+import com.ahcrazy.video2.data.SubtitleTrackStore
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -48,6 +49,9 @@ internal fun SubtitleExportPanel(video: SavedVideo, cues: List<SubCue>, ar: Bool
     val mode = if (hasTranslation) "bilingual" else "original"
     var withDub by remember { mutableStateOf(video.hasDubbedAudio) }
     var textScale by remember { mutableStateOf(1f) }
+    // The on-screen text track (made from the subtitle tracks sheet), if this video has one.
+    val signsKey = video.subtitleTracks.keys.firstOrNull { it.startsWith("onscreen-") }
+    var withSigns by remember { mutableStateOf(false) }
     fun share(withVideo: Boolean) {
         scope.launch {
             val srt = withContext(Dispatchers.IO) { SubtitleExport.writeSrt(ctx, video, cues, if (hasTranslation) "translated" else "original") }
@@ -72,7 +76,8 @@ internal fun SubtitleExportPanel(video: SavedVideo, cues: List<SubCue>, ar: Bool
                                 app.musicSeparator.musicFile(video.id).takeIf { app.musicSeparator.isReady(video.id) }) { progress = it / 2 } else null
                             val saved = SubtitleExport.burn(ctx, app.library, video, cues, bilingual = mode == "bilingual",
                                 titleSuffix = if (ar) " (بترجمة)" else " (subtitled)", sourceOverride = dubbed, textScale = textScale,
-                                onProgress = { progress = if (dubbed != null) 50 + it / 2 else it })
+                                onProgress = { progress = if (dubbed != null) 50 + it / 2 else it },
+                                topCues = if (withSigns && signsKey != null) withContext(Dispatchers.IO) { SubtitleTrackStore.cues(video, signsKey) } else emptyList())
                             message = if (ar) "الفيديو بالترجمة اتحفظ في المكتبة" else "The subtitled video is in your library"
                             sharePlayerFile(ctx, saved)
                         } catch (e: CancellationException) {
@@ -89,6 +94,8 @@ internal fun SubtitleExportPanel(video: SavedVideo, cues: List<SubCue>, ar: Bool
                 listOf(0.75f to (if (ar) "خط صغير" else "Small"), 1f to (if (ar) "وسط" else "Medium"), 1.35f to (if (ar) "كبير" else "Large")).forEach { (scale, label) ->
                     FilterChip(selected = textScale == scale, onClick = { textScale = scale }, label = { Text(label, fontSize = 12.sp) })
                 }
+                if (signsKey != null) FilterChip(selected = withSigns, onClick = { withSigns = !withSigns },
+                    label = { Text(if (ar) "مع ترجمة اللافتات (فوق)" else "With translated signs (top)", fontSize = 12.sp) })
                 if (video.hasDubbedAudio) FilterChip(selected = withDub, onClick = { withDub = !withDub },
                     label = { Text(if (ar) "بصوت الدبلجة" else "With the dubbed voice", fontSize = 12.sp) })
             }

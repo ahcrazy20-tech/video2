@@ -24,13 +24,14 @@ object JobNotifier {
         return info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
     }
 
-    private fun post(context: Context, id: Int, title: String, text: String, thumb: String?) {
+    private fun post(context: Context, id: Int, title: String, text: String, thumb: String?, playVideoId: String? = null) {
         if (inForeground(context)) return
         runCatching {
             val manager = context.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(CHANNEL, "نتائج الشغل", NotificationManager.IMPORTANCE_DEFAULT))
-            val open = PendingIntent.getActivity(context, id, Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE)
+            val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            if (playVideoId != null) intent.setAction(com.ahcrazy.video2.data.dubbing.DubAutoResume.PLAY_ACTION).putExtra("videoId", playVideoId)
+            val open = PendingIntent.getActivity(context, id, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val builder = Notification.Builder(context, CHANNEL).setContentTitle(title).setContentText(text)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done).setAutoCancel(true).setContentIntent(open)
             val bitmap = thumb?.let(::File)?.takeIf { it.isFile && it.length() < 6_000_000 }?.let {
@@ -52,7 +53,7 @@ object JobNotifier {
 
     fun dubFinished(context: Context, video: SavedVideo, skipped: Int) {
         post(context, ("dubdone" + video.id).hashCode(), "الدبلجة خلصت",
-            "«${video.title}» دبلجتها جاهزة" + if (skipped > 0) " (فيه $skipped سطر فاضل بصوته الأصلي)." else ".", video.thumbnailPath)
+            "«${video.title}» دبلجتها جاهزة" + if (skipped > 0) " (فيه $skipped سطر فاضل بصوته الأصلي)." else ". دوس وشغّلها.", video.thumbnailPath, playVideoId = video.id)
     }
 
     fun dubStopped(context: Context, video: SavedVideo, reason: String) {

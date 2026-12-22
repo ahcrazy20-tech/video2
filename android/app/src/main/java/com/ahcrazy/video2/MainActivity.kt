@@ -44,6 +44,10 @@ class MainActivity : ComponentActivity() {
                 com.ahcrazy.video2.data.dubbing.DubAutoResume.offer(intent.getStringExtra("videoId"))
                 intent.action = null
             }
+            com.ahcrazy.video2.data.dubbing.DubAutoResume.PLAY_ACTION -> {
+                com.ahcrazy.video2.data.dubbing.DubAutoResume.play.value = intent.getStringExtra("videoId")
+                intent.action = null
+            }
             "com.ahcrazy.video2.PASTE_LINK" -> {
                 IncomingLink.requestPaste()
                 intent.action = null

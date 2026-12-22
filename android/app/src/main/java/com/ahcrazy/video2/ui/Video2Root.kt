@@ -115,6 +115,12 @@ fun Video2Root() {
         com.ahcrazy.video2.data.dubbing.DubAutoResume.pending.value = null
         app.library.byId(id)?.let { dubPreferGemini = true; dubAutoStart = true; showDubControl = false; dubTarget = it }
     }
+    val playRequest by com.ahcrazy.video2.data.dubbing.DubAutoResume.play.collectAsState()
+    LaunchedEffect(playRequest) {
+        val id = playRequest ?: return@LaunchedEffect
+        com.ahcrazy.video2.data.dubbing.DubAutoResume.play.value = null
+        app.library.byId(id)?.let { dubTarget = null; startAtSec = null; playingStream = null; playingVideo = it }
+    }
     val scope = rememberCoroutineScope()
     var splash by rememberSaveable { mutableStateOf(true) }
 
