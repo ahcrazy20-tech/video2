@@ -173,7 +173,9 @@ fun Video2Root() {
                     onOpenGeminiSettings = { dubTarget = null; showDubControl = false; apiKeyRequest = "gemini"; selectTab(AppTab.SETTINGS) },
                     preferGemini = dubPreferGemini, autoStart = dubAutoStart) {
                     dubTarget = null; dubAutoStart = false
-                    com.ahcrazy.video2.data.dubbing.DubAutoResume.queue.value = emptyList()
+                    // A dub running in the background keeps its series queue; closing the sheet only hides it.
+                    if (!com.ahcrazy.video2.data.dubbing.DubBackground.anyRunning())
+                        com.ahcrazy.video2.data.dubbing.DubAutoResume.queue.value = emptyList()
                 }
                 }
             }
