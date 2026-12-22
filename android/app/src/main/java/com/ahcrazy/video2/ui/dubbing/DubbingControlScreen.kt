@@ -20,6 +20,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -160,6 +161,14 @@ internal fun DubbingControlScreen(ar: Boolean, sheetOpen: Boolean, onBack: () ->
                 if (toRun.size >= 2 && current.keyCount > 0) OutlinedButton(onClick = { onRunAll(toRun) },
                     modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).testTag("dubcontrol.runall")) {
                     Text(if (ar) "دبلج الكل بالترتيب (${toRun.size} فيديو، واحد ورا التاني)" else "Dub all in order (${toRun.size} videos, one after another)")
+                }
+                if (toRun.size >= 2 && current.keyCount > 0) {
+                    val night by com.ahcrazy.video2.data.dubbing.DubAutoResume.overnight.collectAsState()
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 10.dp).testTag("dubcontrol.overnight")) {
+                        androidx.compose.material3.Checkbox(checked = night, onCheckedChange = { com.ahcrazy.video2.data.dubbing.DubAutoResume.overnight.value = it })
+                        Text(if (ar) "وضع الليل: ما يبدأش كل فيديو غير والموبايل على الشاحن وواي فاي (سيب التطبيق مفتوح)"
+                            else "Overnight: start each video only while charging on Wi-Fi (keep the app open)", fontSize = 12.sp, color = V2.TextDim)
+                    }
                 }
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(current.rows, key = { it.video.id }) { row ->
