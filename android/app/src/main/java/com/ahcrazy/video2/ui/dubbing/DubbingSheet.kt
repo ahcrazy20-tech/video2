@@ -180,6 +180,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     var progress by remember { mutableStateOf<DubProgress?>(null) }
     var renderJob by remember { mutableStateOf<Job?>(null) }
     var tightCue by remember { mutableStateOf<TightCueChoice?>(null) }
+    var offlineEngine by remember { mutableStateOf<com.ahcrazy.video2.data.dubbing.SupertonicEngine?>(null) }
     // A dub started earlier (sheet closed, app in the background) is still running: show its progress here.
     val backgroundProgress by com.ahcrazy.video2.data.dubbing.DubBackground.progress.collectAsState()
     val shownProgress = progress ?: backgroundProgress[video.id]?.let { DubProgress(it.done, it.total) }
@@ -377,9 +378,14 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         val paid = listOfNotNull(azureFallback?.let { "Azure" to it }, groqFallback?.let { "Groq" to it }, googleFallback?.let { "Google" to it })
         val firstFallback: GeminiSpeechFallback? = when (paid.size) { 0 -> null; 1 -> paid.first().second; else -> OrderedSpeechFallback(paid) }
         // The keyed engines above (if set up) come first, then Edge neural voices (no key, unofficial), so a dub never stops for lack of a voice.
+        // The downloaded offline voices (if any) work with no internet and no quota.
+        val offline = if (!com.ahcrazy.video2.data.dubbing.SupertonicModel.isReady(ctx)) null else
+            com.ahcrazy.video2.data.dubbing.SupertonicSpeechFallback(com.ahcrazy.video2.data.dubbing.SupertonicEngine(ctx).also { offlineEngine?.close(); offlineEngine = it }) {
+                withContext(Dispatchers.Main.immediate) { usingGroq = true }
+            }
         val fallback = ChainedSpeechFallback(firstFallback, EdgeSpeechFallback(EdgeTtsEngine(ctx.cacheDir)) {
             withContext(Dispatchers.Main.immediate) { usingGroq = true }
-        })
+        }, offline = offline, offlineFirst = ctx.getSharedPreferences("offline-voices", Context.MODE_PRIVATE).getBoolean("first", false))
         val deviceVoice = catalog?.let { c ->
             val lang = if (options.egyptianArabic) "ar" else (options.language ?: "ar").substringBefore('-').lowercase()
             val tag = c.dialects(lang).let { tags -> if ("ar-EG" in tags) "ar-EG" else tags.firstOrNull() }
@@ -602,6 +608,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 com.ahcrazy.video2.data.JobNotifier.dubStopped(ctx, snapshot, notice?.text.orEmpty())
             }
             finally {
+                // Frees the offline model's memory (about 400 MB) once the dub is over.
+                offlineEngine?.close(); offlineEngine = null
                 KeepAlive.release(ctx, keepKey)
                 com.ahcrazy.video2.data.dubbing.DubWatchdog.disarm(ctx, video.id)
                 progress = null; geminiRendering = false; geminiStage = null; waiting = null; overloaded = null; refreshSaved()

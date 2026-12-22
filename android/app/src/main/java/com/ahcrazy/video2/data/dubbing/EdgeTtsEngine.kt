@@ -405,12 +405,15 @@ internal class EngineChainFailure(message: String) : Exception(message)
 internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, private val last: GeminiSpeechFallback,
                                      private val validate: (File, SpeechPcmHint) -> Unit = { file, hint -> readSpeechWav(file, hint) },
                                      private val now: () -> Long = System::currentTimeMillis,
-                                     var device: GeminiSpeechFallback? = null) : GeminiSpeechFallback {
+                                     var device: GeminiSpeechFallback? = null,
+                                     /** The downloaded offline voices; tried after Edge, or before it when [offlineFirst]. */
+                                     private val offline: GeminiSpeechFallback? = null,
+                                     private val offlineFirst: Boolean = false) : GeminiSpeechFallback {
     private var skipFirstUntil = 0L
     private var skipLastUntil = 0L
     private var preferred: String? = null
     private val failures = linkedMapOf<String, String>()
-    override val active: Boolean get() = first?.active == true || last.active || device?.active == true
+    override val active: Boolean get() = first?.active == true || last.active || device?.active == true || offline?.active == true
     override var lastEngine: String? = null
         private set
 
@@ -421,7 +424,7 @@ internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, p
 
     /** Asks for one engine to be tried first (a speaker keeps the engine that spoke their earlier lines); the others stay as backups. */
     override fun prefer(engine: String?) {
-        preferred = engine?.takeIf { it == EDGE || it == PHONE }
+        preferred = engine?.takeIf { it == EDGE || it == PHONE || it == OFFLINE }
         first?.prefer(if (preferred == null) engine else null)
     }
 
@@ -438,16 +441,23 @@ internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, p
 
     override suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint {
         val phone = device
-        val order = buildList { if (first != null) add(FIRST); add(EDGE); if (phone != null) add(PHONE) }
+        val order = buildList {
+            if (first != null) add(FIRST)
+            if (offline != null && offlineFirst) add(OFFLINE)
+            add(EDGE)
+            if (offline != null && !offlineFirst) add(OFFLINE)
+            if (phone != null) add(PHONE)
+        }
             .let { all -> preferred?.takeIf { it in all }?.let { p -> listOf(p) + (all - p) } ?: all }
         for (step in order) when (step) {
             FIRST -> if (first != null && now() >= skipFirstUntil) {
                 attempt("Groq", first, line, direction, output)?.let { lastEngine = first.lastEngine ?: FIRST; return it }
                 skipFirstUntil = now() + SKIP_MS
             }
-            EDGE -> if (phone == null || now() >= skipLastUntil) {
+            OFFLINE -> if (offline != null) attempt(OFFLINE, offline, line, direction, output)?.let { lastEngine = OFFLINE; return it }
+            EDGE -> if ((phone == null && offline == null) || now() >= skipLastUntil) {
                 attempt("Edge", last, line, direction, output)?.let { lastEngine = EDGE; return it }
-                if (phone != null) skipLastUntil = now() + SKIP_MS
+                if (phone != null || offline != null) skipLastUntil = now() + SKIP_MS
             }
             PHONE -> if (phone != null) attempt("Phone", phone, line, direction, output)?.let { lastEngine = PHONE; return it }
         }
@@ -456,6 +466,6 @@ internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, p
 
     private companion object {
         const val SKIP_MS = 5 * 60_000L
-        const val FIRST = "first"; const val EDGE = "Edge"; const val PHONE = "Phone"
+        const val FIRST = "first"; const val EDGE = "Edge"; const val PHONE = "Phone"; const val OFFLINE = "Offline"
     }
 }

@@ -196,6 +196,10 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
             LiveTools(ar, hasGroqKey = app.settings.hasKey("groq"))
         }
 
+        SettingsGroup("offline", "📴", if (ar) "أصوات الدبلجة بدون إنترنت" else "Offline dubbing voices", "أصوات أوفلاين بدون إنترنت تحميل offline voices supertonic", query) {
+            OfflineVoices(ar)
+        }
+
         SettingsGroup("usage", "📊", if (ar) "الموديلات والاستهلاك" else "Models & usage", "استهلاك موديل كوتا usage quota model", query, startOpen = true) {
             UsageEntry(ar) { focus.clearFocus(); usageOpen = true }
         }
@@ -513,7 +517,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
 }
 
 /** Lower-cased title+keywords of every group, used only to decide whether the search found anything. */
-private val SETTINGS_GROUP_TEXT = listOf("ترجمة حية متابعة حلقة جديدة live captions follow episode", 
+private val SETTINGS_GROUP_TEXT = listOf("أصوات أوفلاين بدون إنترنت تحميل offline voices supertonic", "ترجمة حية متابعة حلقة جديدة live captions follow episode", 
     "مفاتيح ومزوّدين keys providers مفاتيح api gemini groq azure deepgram مزود keys provider",
     "الموديلات والاستهلاك models usage استهلاك موديل كوتا usage quota model",
     "الدبلجة والترجمة dubbing translation دبلجة ترجمة تفريغ مراجعة صوت translation transcription dubbing stt ملخص تاجات",
