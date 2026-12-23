@@ -315,10 +315,20 @@ private suspend fun saveDubOnce(context: Context, library: LibraryStore, video: 
             selection.session.plan(selection.options, preview = false)
         } else source.plan
         rendered = plan
-        val fx = if (cinematic) CinematicAnalysis.profile(context, video, plan) else emptyMap()
+        DiagLog.log("dub", "render: plan ready, ${plan.lines.size} lines")
+        val fxStart = System.currentTimeMillis()
+        // Reading the original sound must not hold the dub: after 2 minutes it is skipped (the voices are then not shaped to the room).
+        val fx = if (cinematic) (kotlinx.coroutines.withTimeoutOrNull(120_000L) { CinematicAnalysis.profile(context, video, plan) }
+            ?: run { DiagLog.log("dub", "cinematic analysis: no answer in 2 min, skipped"); emptyMap() }) else emptyMap()
+        DiagLog.log("dub", "render: effects ready in ${(System.currentTimeMillis() - fxStart) / 1000} s")
         DiagLog.log("dub", "render: started, ${plan.lines.size} lines, ${duration.toInt()} s")
         val report = try {
-            renderWithEngine(context, plan, selection, staged, fx, onUnfittable, progress)
+            val began = System.currentTimeMillis()
+            renderWithEngine(context, plan, selection, staged, fx, onUnfittable) { done, total ->
+                // One line in the log every 25 lines: shows whether a long render is moving and how fast.
+                if (done % 25 == 0 && done > 0) DiagLog.log("dub", "render: $done of $total lines, ${(System.currentTimeMillis() - began) / 1000} s")
+                progress(done, total)
+            }
         } catch (e: CancellationException) {
             DiagLog.log("dub", "render: cancelled"); throw e
         } catch (e: Exception) {
