@@ -580,7 +580,7 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
     }
 
     private suspend fun speak(api: GeminiDubApi, options: GeminiOptions, line: DubLine, output: File,
-                              fallback: GeminiSpeechFallback?, quotaWait: GeminiQuotaWait?): SpeechPcmHint {
+                              fallback: GeminiSpeechFallback?, quotaWait: GeminiQuotaWait?, retried: Boolean = false): SpeechPcmHint {
         val ctx = currentCoroutineContext()
         ctx.ensureActive()
         val base = directedTake(line, options) ?: throw DubFailure(DubIssue.SYNTHESIS, line.number)
@@ -590,7 +590,7 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         // Finished lines (this session, or a saved checkpoint from before a restart) never cost a request again.
         var wav = cache[take]
         var restored = false
-        if (wav == null) wav = resume?.takeOrNull(take)?.also { restored = true }
+        if (wav == null && !retried) wav = resume?.takeOrNull(take)?.also { restored = true }
         if (wav == null) {
             if (onBackup) return speakWithFallback(fallback!!, line, take, output)
             wav = try { api.synthesize(take, line.number) { checkSource(source) } }
@@ -610,7 +610,14 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         }
         ctx.ensureActive()
         output.writeBytes(wav)
-        validateGeminiSpeech(output, line.number, ctx::ensureActive)
+        try { validateGeminiSpeech(output, line.number, ctx::ensureActive) }
+        catch (e: DubFailure) {
+            // A saved take that is silent or damaged must not stop the dub again on every resume: forget it and speak the line once more.
+            if (!restored || retried) throw e
+            com.ahcrazy.video2.data.DiagLog.log("dub", "saved take of line ${line.number} was unusable (${e.issue.name}); speaking it again")
+            resume?.delete(take)
+            return speak(api, options, line, output, fallback, quotaWait, retried = true)
+        }
         if (cache[take] == null) {
             cache.put(take, wav)
             if (restored) resumedLines++ else resume?.save(take, wav)
