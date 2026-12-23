@@ -257,7 +257,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         if (localOnly && existing == null && com.ahcrazy.video2.core.dubbing.storedDirection(captions.plan,
                 com.ahcrazy.video2.data.dubbing.StoredAnalysisFile.read(com.ahcrazy.video2.data.dubbing.StoredAnalysisFile.forSubtitle(captions.file))) == null) {
             com.ahcrazy.video2.data.DiagLog.log("dub", "local dub: no speaker notes and no on-device speaker result (speaker model ready: ${com.ahcrazy.video2.data.dubbing.SpeakerModel.isReady(ctx)})")
-            throw DubFailure(DubIssue.OFFLINE_SETUP)
+            throw DubFailure(if (com.ahcrazy.video2.data.dubbing.VoiceProcessHealth.crashed) DubIssue.OFFLINE_CRASH else DubIssue.OFFLINE_SETUP)
         }
         val session = existing ?: analyzeGeminiDub(ctx.cacheDir, captions, media, api, options, resume,
             textFallback = { lines ->

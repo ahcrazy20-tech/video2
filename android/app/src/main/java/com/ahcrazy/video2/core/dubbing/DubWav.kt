@@ -139,7 +139,7 @@ internal class TimedDubWav(private val out: RandomAccessFile, private val endFra
             view.clear()
             repeat(count) { i ->
                 val prior = if (i < overlap) view.getShort(i * 2).toInt() else 0
-                view.putShort((prior + pcm[read + i]).coerceIn(-32768, 32767).toShort())
+                view.putShort(DubLevel.softSum(prior, pcm[read + i].toInt()).coerceIn(-32768, 32767).toShort())
             }
             out.seek(pos)
             out.write(bytes, 0, count * 2)
