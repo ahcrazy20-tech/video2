@@ -5,7 +5,7 @@ import com.ahcrazy.video2.core.net.ChatClient
 import com.ahcrazy.video2.core.net.ModelChain
 import com.ahcrazy.video2.data.dubbing.GeminiDubApi
 import com.ahcrazy.video2.data.dubbing.GeminiDubModel
-import com.ahcrazy.video2.data.dubbing.GeminiTake
+import com.ahcrazy.video2.core.dubbing.GeminiTake
 import com.ahcrazy.video2.data.dubbing.loadGeminiDubConfig
 import kotlinx.coroutines.runBlocking
 
