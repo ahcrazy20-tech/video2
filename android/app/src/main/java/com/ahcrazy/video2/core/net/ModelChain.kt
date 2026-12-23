@@ -23,8 +23,11 @@ object ModelChain {
      */
     @Volatile var verifiedExtras: List<String> = emptyList()
 
+    /** Newer Google models that answered a real request: tried before the standard chain (they have their own free quota). */
+    @Volatile var verifiedFront: List<String> = emptyList()
+
     fun modelsFor(providerId: String, default: String): List<String> =
-        if (providerId == "gemini") chains.getValue("gemini") + verifiedExtras.filterNot { it in chains.getValue("gemini") }
+        if (providerId == "gemini") (verifiedFront + chains.getValue("gemini") + verifiedExtras).distinct()
         else chains[providerId] ?: listOf(default)
 
     const val DEFAULT_COOLDOWN_MS = 60_000L
