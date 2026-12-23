@@ -27,6 +27,7 @@ import com.ahcrazy.video2.core.dubbing.GeminiTrait
 import com.ahcrazy.video2.core.dubbing.QuotaMode
 import com.ahcrazy.video2.core.dubbing.SpeakerDemand
 import com.ahcrazy.video2.core.dubbing.planBackupSpeakers
+import com.ahcrazy.video2.core.dubbing.pickUpgradeSpeakers
 import com.ahcrazy.video2.core.dubbing.directGeminiCast
 import com.ahcrazy.video2.core.dubbing.StoredCue
 import com.ahcrazy.video2.core.dubbing.storedDirection
@@ -334,6 +335,32 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         moved += added
         saveEngines()
         return added.size
+    }
+
+    /** Speakers that are on a backup voice now. */
+    fun backupSpeakers(): Set<Int> = moved.toSet()
+
+    /**
+     * Progressive dub, night step: speakers on backup voices go back to Gemini, most important first, as many whole speakers
+     * as today's quota ([capacityRequests] speech requests) covers. Their lines get Gemini takes (lines already made by Gemini
+     * cost nothing); the backup takes stay saved. Returns how many speakers were moved back.
+     */
+    fun planUpgrade(options: GeminiOptions, capacityRequests: Int): Int {
+        if (moved.isEmpty() || capacityRequests <= 0) return 0
+        val lines = runCatching { plan(options, preview = false).lines }.getOrNull() ?: return 0
+        val order = lines.map { it.number }
+        fun jobsOf(speakers: Set<Int>) = lines.filter { speakerOf(it) in speakers }.mapNotNull { l ->
+            directedTake(l, options)?.takeIf { !storedAny(it) }?.let { TtsJob(l.number, it) }
+        }
+        val demands = lines.groupBy { speakerOf(it) }.filterKeys { it in moved }.map { (speaker, own) ->
+            SpeakerDemand(speaker, own.sumOf { batchWeight(it.text) }, batchJobs(jobsOf(setOf(speaker)), order).size)
+        }
+        val back = pickUpgradeSpeakers(demands, capacityRequests) { set -> batchJobs(jobsOf(set), order).size }
+        if (back.isEmpty()) return 0
+        moved -= back
+        back.forEach { engines.remove(it) }
+        saveEngines()
+        return back.size
     }
 
     /** Same subtitle file (and language) as this session's source; the plan may differ after the script/shorten passes. */
