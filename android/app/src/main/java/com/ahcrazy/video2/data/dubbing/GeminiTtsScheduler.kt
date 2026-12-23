@@ -39,7 +39,7 @@ internal data class TtsProgress(val done: Int, val total: Int, val lanes: List<L
                                 val requests: Int = 0, val badBatches: Int = 0)
 
 internal data class TtsSettings(
-    val models: List<GeminiDubModel> = listOf(GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE, GeminiDubModel.SPEAK_31, GeminiDubModel.SPEAK_25),
+    val models: List<GeminiDubModel> = listOf(GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE),
     val maxLanes: Int = DEFAULT_MAX_LANES,
     /** true: any lane takes any line (fastest). false: a speaker's lines stay on one model (steadier voice). */
     val mixModels: Boolean = false,

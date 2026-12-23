@@ -38,8 +38,8 @@ internal object HeadlessOptions {
         if (!p.getBoolean("consented", false)) return null
         return GeminiOptions(true, true, egyptianArabic = p.getBoolean("egy", true), reactions = p.getBoolean("reactions", true),
             allowModelFallback = p.getBoolean("fallback", true), parallelLanes = p.getInt("lanes", 40).coerceIn(1, 40),
-            speechFlash = p.getBoolean("flash", true), speechLite = p.getBoolean("lite", true), speech31 = p.getBoolean("s31", true),
-            speech25 = p.getBoolean("s25", true), mixModels = p.getBoolean("mix", false),
+            speechFlash = p.getBoolean("flash", true), speechLite = p.getBoolean("lite", true), speech31 = false,
+            speech25 = false, mixModels = p.getBoolean("mix", false),
             quotaMode = runCatching { QuotaMode.valueOf(p.getString("quota", "SWITCH") ?: "SWITCH") }.getOrDefault(QuotaMode.SWITCH),
             quotaWaitMinutes = p.getInt("wait", DEFAULT_QUOTA_WAIT_MINUTES))
     }

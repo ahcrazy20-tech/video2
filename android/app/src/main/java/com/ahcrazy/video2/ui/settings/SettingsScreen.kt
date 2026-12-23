@@ -142,8 +142,10 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
     }
     if (keysOpen) {
         val checks = remember(app) {
-            GeminiKeyChecks(models = { GeminiDubApi(loadGeminiDubConfig(app.settings)).unavailableModels() },
-                speech = { testGeminiSpeech(app.cacheDir, GeminiDubApi(loadGeminiDubConfig(app.settings))) })
+            val timings = java.util.concurrent.ConcurrentHashMap<String, Long>()
+            GeminiKeyChecks(models = { timings.clear(); GeminiDubApi(loadGeminiDubConfig(app.settings)).unavailableModels { m, ms -> timings[m.id] = ms } },
+                speech = { testGeminiSpeech(app.cacheDir, GeminiDubApi(loadGeminiDubConfig(app.settings))) },
+                timings = { timings.entries.sortedBy { it.value }.joinToString("\n") { "\u2066${it.key}\u2069: ${it.value} ms" } })
         }
         ApiKeysScreen(ar, app.settings::hasKey, app.settings::setKey, app.settings::deleteKey,
             initialProvider = initialKey, geminiChecks = checks,

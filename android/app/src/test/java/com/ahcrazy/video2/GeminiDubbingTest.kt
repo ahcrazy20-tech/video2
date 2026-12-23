@@ -252,10 +252,10 @@ class GeminiDubbingTest {
         }.build()
         val api = GeminiDubApi(newConfig, http)
         assertEquals(listOf(GeminiDubModel.SPEAK), api.unavailableModels())
-        assertEquals(GeminiDubModel.entries.map { it.id }, checked)
+        assertEquals(GeminiDubModel.live.map { it.id }, checked)
         missing = null
         assertTrue(api.unavailableModels().isEmpty())
-        assertEquals(2 * GeminiDubModel.entries.size, checked.size)
+        assertEquals(2 * GeminiDubModel.live.size, checked.size)
     }
 
     @Test fun keyCheckDistinguishesRejectedKeyQuotaNetworkAndMalformedMetadata() = runBlocking<Unit> {

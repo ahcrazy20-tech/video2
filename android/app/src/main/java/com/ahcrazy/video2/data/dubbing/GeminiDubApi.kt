@@ -239,7 +239,8 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
         else router.runKeyed(task) { model, key -> request(model, configs[key.coerceIn(configs.indices)]) }
 
     /** Metadata only: no generation, no audio, no subtitle text. A successful GET cannot prove quota. */
-    suspend fun unavailableModels(): List<GeminiDubModel> = GeminiDubModel.entries.filterNot { model ->
+    suspend fun unavailableModels(onTiming: (GeminiDubModel, Long) -> Unit = { _, _ -> }): List<GeminiDubModel> = GeminiDubModel.live.filterNot { model ->
+        val t0 = System.nanoTime()
         val response = try {
             withTimeoutOrNull(15_000) { fetch(model, config.request(model), 64 * 1024L) }
                 ?: throw DubFailure(DubIssue.GEMINI_NETWORK)
@@ -247,6 +248,7 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
             if (e.issue == DubIssue.GEMINI_MODEL) return@filterNot false
             throw e
         }
+        onTiming(model, (System.nanoTime() - t0) / 1_000_000)
         val json = parseObject(response, DubIssue.GEMINI_SERVICE)
         val name = json.optString("name")
         if (name != "models/${model.id}" && !(name.startsWith("models/") && json.optString("baseModelId") == model.id)) {
