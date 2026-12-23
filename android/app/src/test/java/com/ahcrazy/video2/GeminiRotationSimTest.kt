@@ -27,7 +27,7 @@ class GeminiRotationSimTest {
     private fun router(send: (String, String) -> GeminiAttempt) = GeminiTranslateRouter(
         secrets = (1..9).map { "s$it" }, models = models,
         pool = GeminiKeyPool((1..9).map { "k$it" }, wallClock = { now }),
-        paceMs = 0, wallClock = { now }, sleep = { waits += it; now += it }, spread = true,
+        paceMs = 0, wallClock = { now }, ledger = { null }, sleep = { waits += it; now += it }, spread = true,
         send = { secret, model, _, _ -> send(secret, model) })
 
     @Test fun theStrongestModelIsUsedOnEveryKeyBeforeAWeakerOne() {
