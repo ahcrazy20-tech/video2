@@ -75,7 +75,7 @@ class EdgeTtsTest {
         val d = direction(List(4) { GeminiRegister.MASCULINE })
         val names = (1..4).map { edgeVoiceFor(d, it, true).name }
         assertEquals("ar-EG-ShakirNeural", names[0]); assertEquals("ar-EG-ShakirNeural", names[1])
-        assertEquals("ar-SA-HamedNeural", names[2]); assertEquals("ar-EG-ShakirNeural", names[3])
+        assertEquals("ar-SA-HamedNeural", names[2]); assertEquals("ar-AE-HamdanNeural", names[3])
         assertEquals(edgeVoiceFor(d, 3, true), edgeVoiceFor(d, 3, true))
         assertNotEquals(edgeVoiceFor(d, 2, true), edgeVoiceFor(d, 4, true))
     }

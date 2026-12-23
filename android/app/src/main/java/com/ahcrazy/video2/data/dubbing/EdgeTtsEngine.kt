@@ -70,9 +70,10 @@ internal data class EdgeVoice(val name: String, val pitchHz: Int)
 private val edgeArabic = GeminiRegister.entries.associateWith { reg ->
     if (reg == GeminiRegister.FEMININE) listOf("ar-EG-SalmaNeural") else listOf("ar-EG-ShakirNeural")
 }
-/** Extra Arabic voices (Saudi) for the third speaker onward, so a crowded scene is not only pitch-shifted copies of one voice. */
+/** Extra Arabic voices (Saudi, Gulf, Levant) for the third speaker onward, so a crowded scene is not only pitch-shifted copies of one voice. */
 private val edgeArabicExtra = GeminiRegister.entries.associateWith { reg ->
-    if (reg == GeminiRegister.FEMININE) listOf("ar-SA-ZariyahNeural", "ar-EG-SalmaNeural") else listOf("ar-SA-HamedNeural", "ar-EG-ShakirNeural")
+    if (reg == GeminiRegister.FEMININE) listOf("ar-SA-ZariyahNeural", "ar-AE-FatimaNeural", "ar-JO-SanaNeural", "ar-KW-NouraNeural", "ar-LB-LaylaNeural", "ar-QA-AmalNeural", "ar-EG-SalmaNeural")
+    else listOf("ar-SA-HamedNeural", "ar-AE-HamdanNeural", "ar-JO-TaimNeural", "ar-KW-FahedNeural", "ar-LB-RamiNeural", "ar-QA-MoazNeural", "ar-EG-ShakirNeural")
 }
 private val edgeEnglishFeminine = listOf("en-US-AriaNeural", "en-US-JennyNeural", "en-US-MichelleNeural")
 private val edgeEnglishMasculine = listOf("en-US-GuyNeural", "en-US-ChristopherNeural", "en-US-EricNeural")
@@ -94,7 +95,7 @@ internal fun edgeVoiceFor(direction: GeminiDirection, cue: Int, arabic: Boolean)
         else {
             val extra = edgeArabicExtra.getValue(character.preset.register)
             val k = index - 2
-            EdgeVoice(extra[k % extra.size], pitchSteps[(k / extra.size + (k % extra.size) * 2) % pitchSteps.size])
+            EdgeVoice(extra[k % extra.size], pitchSteps[(k / extra.size * 2) % pitchSteps.size])
         }
     } else {
         val voices = if (feminine) edgeEnglishFeminine else edgeEnglishMasculine

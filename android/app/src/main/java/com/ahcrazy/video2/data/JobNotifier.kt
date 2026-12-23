@@ -52,6 +52,7 @@ object JobNotifier {
     }
 
     fun dubFinished(context: Context, video: SavedVideo, skipped: Int) {
+        com.ahcrazy.video2.data.dubbing.DubUpgrade.noteFinished(context, video.id)
         post(context, ("dubdone" + video.id).hashCode(), "الدبلجة خلصت",
             "«${video.title}» دبلجتها جاهزة" + if (skipped > 0) " (فيه $skipped سطر فاضل بصوته الأصلي)." else ". دوس وشغّلها.", video.thumbnailPath, playVideoId = video.id)
     }

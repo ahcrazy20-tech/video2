@@ -277,6 +277,13 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                     ToggleRow(if (ar) "مخرج الدبلجة: تعليمات أداء لكل مشهد (طلبات نصية)" else "Dubbing director: acting notes per scene (text requests)", dubDirector) { scope.launch { app.settings.setDubDirector(it) } }
                     ToggleRow(if (ar) "فحص المعنى وإصلاح الأسطر" else "Meaning check and line repair", dubMeaning) { scope.launch { app.settings.setDubMeaningCheck(it) } }
                     SelfTestCard(ar)
+                    var upgrade by remember { mutableStateOf(com.ahcrazy.video2.data.dubbing.DubUpgrade.enabled(ctx)) }
+                    ToggleRow(if (ar) "ترقية الدبلجة بالليل: متحدث كامل لصوت Gemini كل ليلة" else "Night dub upgrade: whole speakers move to Gemini voices", upgrade) {
+                        upgrade = it; com.ahcrazy.video2.data.dubbing.DubUpgrade.setEnabled(ctx, it)
+                    }
+                    Text(if (ar) "لو كوتة Gemini ما كفتش الحلقة كلها، الدبلجة بتخلص في نفس اليوم بأصوات احتياطية. بالليل والموبايل على الشاحن وواي فاي، التطبيق بينقل متحدث كامل (الأهم الأول) لصوت Gemini بقدر الكوتة، ويعيد تركيب الدبلجة. الأسطر اللي Gemini عملها قبل كده ما بتتكلفش تاني."
+                        else "When Gemini's quota cannot cover a whole episode, the dub still finishes the same day with backup voices. Overnight, while charging on Wi-Fi, whole speakers (most important first) move to Gemini voices as far as the quota goes and the dub is rendered again. Lines Gemini already made cost nothing.",
+                        fontSize = 11.sp, color = V2.TextDim)
                     var autopilot by remember { mutableStateOf(com.ahcrazy.video2.data.dubbing.Autopilot.enabled(ctx)) }
                     ToggleRow(if (ar) "طيار آلي للمسلسلات: ترجمة ودبلجة الحلقة الجديدة بالليل" else "Series autopilot: translate and dub new episodes overnight", autopilot) {
                         autopilot = it; com.ahcrazy.video2.data.dubbing.Autopilot.setEnabled(ctx, it)

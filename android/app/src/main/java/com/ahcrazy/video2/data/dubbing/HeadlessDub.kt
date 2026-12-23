@@ -51,18 +51,20 @@ internal object HeadlessOptions {
  * background worker, so a queue of videos can be dubbed at night with the app closed.
  */
 internal object HeadlessDub {
+    /** Returned by an upgrade run that found no quota or no speaker to move: nothing was changed. */
+    const val UPGRADE_NOTHING = -1
     private const val GEMINI_PACE_MS = 4_500L
     private const val GEMINI_LANE_PACE_MS = 20_500L
     private const val PREFETCH_ROUNDS = 2
     private const val AUTO_REPAIR_WAIT_MS = 65_000L
 
     /** Dubs [videoId]. Returns the number of lines left unspoken; throws on failure (progress stays saved for a resume). */
-    suspend fun run(context: Context, videoId: String): Int {
+    suspend fun run(context: Context, videoId: String, upgrade: Boolean = false): Int {
         val ctx = context.applicationContext
         val app = ctx as Video2Application
         val library = app.library
         val video = library.byId(videoId) ?: throw DubFailure(DubIssue.SOURCE_CHANGED)
-        val options = HeadlessOptions.load(ctx) ?: throw DubFailure(DubIssue.GEMINI_CONSENT)
+        val options = (HeadlessOptions.load(ctx) ?: throw DubFailure(DubIssue.GEMINI_CONSENT)).let { if (upgrade) it.copy(quotaMode = QuotaMode.SWITCH) else it }
         val source = loadDubSource(video)
         val media = withContext(Dispatchers.IO) { GeminiDubMedia.from(video, source, File(ctx.cacheDir, "dub-hls/${video.id}")) }
         val resume = DubResume.forVideo(ctx, video.id)
@@ -100,10 +102,18 @@ internal object HeadlessDub {
         val models = listOfNotNull(GeminiDubModel.SPEAK.takeIf { options.speechFlash }, GeminiDubModel.SPEAK_LITE.takeIf { options.speechLite },
             GeminiDubModel.SPEAK_31.takeIf { options.speech31 }, GeminiDubModel.SPEAK_25.takeIf { options.speech25 })
         val ttsSettings = TtsSettings(models = models, maxLanes = options.parallelLanes, mixModels = options.mixModels)
-        runCatching {
+        val capacity = runCatching {
             val lanes = buildTtsLanes(api.keyCount, TtsSettings(models = models, maxLanes = options.parallelLanes)) { projects.getOrNull(it) }
-            session.planQuota(options, lanes.size * com.ahcrazy.video2.core.dubbing.GEMINI_REQUESTS_PER_LANE_PER_DAY)
-        }
+            // An upgrade only counts lanes that are not resting now: a night with no quota left must not start a dub.
+            (if (upgrade) lanes.count { pool.isLaneAvailable(it.key, it.model.id) } else lanes.size) *
+                com.ahcrazy.video2.core.dubbing.GEMINI_REQUESTS_PER_LANE_PER_DAY
+        }.getOrDefault(0)
+        if (upgrade) {
+            // Progressive dub: speakers on backup voices go back to Gemini while today's quota lasts; nothing to spend, nothing to do.
+            val back = session.planUpgrade(options, capacity)
+            DiagLog.log("dub", "upgrade: $back speaker(s) back to Gemini, ${session.backupSpeakers().size} still on backup voices, capacity $capacity requests")
+            if (back == 0) return UPGRADE_NOTHING
+        } else runCatching { session.planQuota(options, capacity) }
         withContext(Dispatchers.IO) { session.recordPlan(options); resume.recordState(DubRunState.RUNNING) }
 
         // 3. The backup voices, in the same order as on the sheet.
@@ -155,7 +165,7 @@ internal object HeadlessDub {
             withContext(Dispatchers.IO) { resume.recordState(DubRunState.DONE, skipped = report.skipped + report.unspoken) }
             DubReminder.cancel(ctx, video.id)
             withContext(Dispatchers.IO) { runCatching { SeriesVoices(File(ctx.filesDir, "series-voices.json")).learn(video.title, session.direction) } }
-            JobNotifier.dubFinished(ctx, video, report.skipped.size + report.unspoken.size)
+            if (!upgrade) JobNotifier.dubFinished(ctx, video, report.skipped.size + report.unspoken.size)
             return report.skipped.size + report.unspoken.size
         } catch (e: CancellationException) {
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { resume.recordState(DubRunState.PAUSED) }
