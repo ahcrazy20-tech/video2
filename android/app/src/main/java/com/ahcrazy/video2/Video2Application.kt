@@ -43,9 +43,18 @@ class Video2Application : Application() {
     internal val assistant by lazy { com.ahcrazy.video2.data.VideoAssistant(this, settings) }
     val videoNotes by lazy { com.ahcrazy.video2.data.VideoNotes(this, library, assistant, settings) }
 
+    private fun isVoiceProcess(): Boolean {
+        val name = if (android.os.Build.VERSION.SDK_INT >= 28) getProcessName()
+        else runCatching { java.io.File("/proc/self/cmdline").readText().trim('\u0000') }.getOrNull()
+        return name.orEmpty().endsWith(":tts")
+    }
+
     override fun onCreate() {
         super.onCreate()
+        // The offline voice model runs in its own process (":tts"); it needs none of the app's stores.
+        if (isVoiceProcess()) return
         com.ahcrazy.video2.data.DiagLog.init(this)
+        Thread { runCatching { com.ahcrazy.video2.data.CrashTrail.report(this) } }.start()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching { com.ahcrazy.video2.data.DiagLog.log("crash", "uncaught on ${thread.name}", error) }

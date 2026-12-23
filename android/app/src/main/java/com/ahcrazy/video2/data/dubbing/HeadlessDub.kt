@@ -114,8 +114,8 @@ internal object HeadlessDub {
         }
         val paid = listOfNotNull(azure?.let { "Azure" to it }, groq?.let { "Groq" to it }, google?.let { "Google" to it })
         val firstFallback: GeminiSpeechFallback? = when (paid.size) { 0 -> null; 1 -> paid.first().second; else -> OrderedSpeechFallback(paid) }
-        var offlineEngine: SupertonicEngine? = null
-        val offline = if (!SupertonicModel.isReady(ctx)) null else SupertonicSpeechFallback(SupertonicEngine(ctx).also { offlineEngine = it }) { }
+        var offlineEngine: SupertonicVoice? = null
+        val offline = if (!SupertonicModel.isReady(ctx)) null else SupertonicSpeechFallback(SupertonicRemote(ctx).also { offlineEngine = it }) { }
         val fallback = ChainedSpeechFallback(firstFallback, EdgeSpeechFallback(EdgeTtsEngine(ctx.cacheDir)) { }, offline = offline,
             offlineFirst = ctx.getSharedPreferences("offline-voices", Context.MODE_PRIVATE).getBoolean("first", false))
         val quotaWait = if (options.quotaMode != QuotaMode.WAIT) null else GeminiQuotaWait { minutes ->

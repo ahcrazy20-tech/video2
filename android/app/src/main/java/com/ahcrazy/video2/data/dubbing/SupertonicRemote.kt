@@ -1,0 +1,156 @@
+package com.ahcrazy.video2.data.dubbing
+
+import android.app.Service
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import com.ahcrazy.video2.core.dubbing.DubFailure
+import com.ahcrazy.video2.core.dubbing.DubIssue
+import com.ahcrazy.video2.data.DiagLog
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/** Speaks one prepared line with the offline voices. */
+internal interface SupertonicVoice : AutoCloseable {
+    fun speak(prepared: String, voice: String, output: File, check: () -> Unit = {})
+}
+
+/** The voice process died (a crash in the native model runtime) instead of answering. */
+internal class SupertonicProcessDied : DubFailure(DubIssue.OFFLINE_CRASH)
+
+/** How cautious the model runtime is run, escalated after every crash: 0 = default, 1 = basic graph optimisation, 2 = none and one thread. */
+internal object SupertonicSafety {
+    private const val PREFS = "offline-voices"
+    fun level(context: Context): Int = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("safety", 0).coerceIn(0, 2)
+    fun escalate(context: Context): Int {
+        val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val next = (p.getInt("safety", 0) + 1).coerceAtMost(2)
+        p.edit().putInt("safety", next).apply()
+        return next
+    }
+    fun reset(context: Context) { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("safety").apply() }
+}
+
+/**
+ * The offline voice model runs in its own process (":tts"), so a native crash in the model runtime ends only that process:
+ * the dub gets [SupertonicProcessDied] for the line, the app stays open and the next try uses a more cautious setting.
+ */
+internal class SupertonicService : Service() {
+    private val thread = HandlerThread("supertonic").apply { start() }
+    private var engine: SupertonicEngine? = null
+    private var level = -1
+
+    private val handler = object : Handler(thread.looper) {
+        override fun handleMessage(msg: Message) {
+            if (msg.what != MSG_SPEAK) return
+            val reply = msg.replyTo ?: return
+            val data = msg.data
+            val answer = Message.obtain(null, MSG_RESULT, msg.arg1, 0)
+            try {
+                val wanted = data.getInt("level")
+                if (engine == null || level != wanted) { engine?.close(); engine = SupertonicEngine(applicationContext, wanted); level = wanted }
+                engine!!.speak(data.getString("text")!!, data.getString("voice")!!, File(data.getString("out")!!))
+                answer.data = Bundle().apply { putBoolean("ok", true) }
+            } catch (e: Throwable) {
+                answer.data = Bundle().apply { putBoolean("ok", false); putString("error", "${e.javaClass.simpleName}: ${e.message}") }
+            }
+            try { reply.send(answer) } catch (_: Exception) { }
+        }
+    }
+    private val messenger = Messenger(handler)
+
+    override fun onBind(intent: Intent?): IBinder = messenger.binder
+
+    override fun onDestroy() {
+        runCatching { engine?.close() }
+        thread.quitSafely()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val MSG_SPEAK = 1
+        const val MSG_RESULT = 2
+    }
+}
+
+/** The app side of [SupertonicService]: blocking calls (use from a background dispatcher), one at a time. */
+internal class SupertonicRemote(context: Context) : SupertonicVoice {
+    private val app = context.applicationContext
+    private val level = SupertonicSafety.level(app)
+    private val ids = AtomicInteger()
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile private var service: Messenger? = null
+    @Volatile private var died = false
+    @Volatile private var pending: Pair<Int, CountDownLatch>? = null
+    @Volatile private var result: Bundle? = null
+    private var bound = false
+
+    private val replies = Messenger(object : Handler(Looper.getMainLooper()) {
+        override fun handleMessage(msg: Message) {
+            if (msg.what != SupertonicService.MSG_RESULT) return
+            val waiting = pending ?: return
+            if (waiting.first != msg.arg1) return
+            result = msg.data
+            waiting.second.countDown()
+        }
+    })
+
+    private val connection = object : android.content.ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) { service = Messenger(binder); connected.countDown() }
+        override fun onServiceDisconnected(name: ComponentName?) {
+            // Called when the voice process dies (a native crash), not only when it is stopped on purpose.
+            died = true; service = null
+            pending?.second?.countDown()
+        }
+    }
+    private val connected = CountDownLatch(1)
+
+    private fun connect() {
+        if (service != null) return
+        if (!bound) {
+            bound = app.bindService(Intent(app, SupertonicService::class.java), connection, Context.BIND_AUTO_CREATE)
+            if (!bound) throw IllegalStateException("can't start the voice process")
+        }
+        if (!connected.await(20, TimeUnit.SECONDS)) throw IllegalStateException("the voice process did not start")
+    }
+
+    @Synchronized override fun speak(prepared: String, voice: String, output: File, check: () -> Unit) {
+        if (died) throw SupertonicProcessDied()
+        connect()
+        val id = ids.incrementAndGet()
+        val latch = CountDownLatch(1)
+        result = null
+        pending = id to latch
+        val message = Message.obtain(null, SupertonicService.MSG_SPEAK, id, 0).apply {
+            replyTo = replies
+            data = Bundle().apply { putString("text", prepared); putString("voice", voice); putString("out", output.absolutePath); putInt("level", level) }
+        }
+        try {
+            (service ?: throw SupertonicProcessDied()).send(message)
+            while (!latch.await(250, TimeUnit.MILLISECONDS)) check()
+        } catch (e: android.os.RemoteException) {
+            died = true
+        } finally { pending = null }
+        val answer = result
+        if (died || answer == null) {
+            val next = SupertonicSafety.escalate(app)
+            DiagLog.log("dub", "offline voice process died (native crash); next try uses safety level $next")
+            throw SupertonicProcessDied()
+        }
+        if (!answer.getBoolean("ok")) throw IllegalStateException(answer.getString("error") ?: "voice error")
+    }
+
+    override fun close() {
+        if (bound) runCatching { app.unbindService(connection) }
+        bound = false
+    }
+}

@@ -103,6 +103,11 @@
             android:foregroundServiceType="mediaProjection" />
 
         <service
+            android:name=".data.dubbing.SupertonicService"
+            android:exported="false"
+            android:process=":tts" />
+
+        <service
             android:name=".data.DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />

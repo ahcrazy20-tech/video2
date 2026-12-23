@@ -21,7 +21,8 @@ import java.nio.LongBuffer
 import kotlin.coroutines.coroutineContext
 
 /** Runs the downloaded Supertonic 3 model on the phone. No network and no quota. */
-internal class SupertonicEngine(context: Context) : AutoCloseable {
+/** [level]: 0 = default, 1 = basic graph optimisation and two threads, 2 = no optimisation and one thread (used after a native crash). */
+internal class SupertonicEngine(context: Context, private val level: Int = 0) : AutoCloseable {
     private val root = SupertonicModel.dir(context)
     private val env = OrtEnvironment.getEnvironment()
     private val indexer: JSONArray by lazy { JSONArray(File(root, "onnx/unicode_indexer.json").readText()) }
@@ -31,8 +32,8 @@ internal class SupertonicEngine(context: Context) : AutoCloseable {
 
     private fun session(name: String): OrtSession {
         val options = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 6))
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            setIntraOpNumThreads(when (level) { 0 -> Runtime.getRuntime().availableProcessors().coerceIn(2, 6); 1 -> 2; else -> 1 })
+            setOptimizationLevel(when (level) { 0 -> OrtSession.SessionOptions.OptLevel.ALL_OPT; 1 -> OrtSession.SessionOptions.OptLevel.BASIC_OPT; else -> OrtSession.SessionOptions.OptLevel.NO_OPT })
         }
         return env.createSession(File(root, "onnx/$name").absolutePath, options).also { opened += it }
     }
@@ -122,7 +123,7 @@ internal class SupertonicEngine(context: Context) : AutoCloseable {
 }
 
 /** The offline voices as a backup engine of the Gemini dub: gender from the cast, the line's laugh or sigh kept. */
-internal class SupertonicSpeechFallback(private val engine: SupertonicEngine, private val onSwitch: suspend () -> Unit = {}) : GeminiSpeechFallback {
+internal class SupertonicSpeechFallback(private val engine: SupertonicVoice, private val onSwitch: suspend () -> Unit = {}) : GeminiSpeechFallback {
     override var active: Boolean = false
         private set
 
