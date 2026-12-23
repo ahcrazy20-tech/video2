@@ -118,13 +118,14 @@ class GeminiTranslateRouter internal constructor(
 
     private fun pick(skip: Set<String> = emptySet()): Pick? = synchronized(lock) {
         val now = wallClock()
-        // Key by key: the first key tries each of its working models in order, and only then does the next key start.
+        // Strongest model first, on every key that still has its quota, and only then the next (weaker) model: a model that
+        // rests (daily limit, 404) simply drops out of the list, and it is first again as soon as its rest ends (the reset).
         // A model that keeps failing today (by the ledger's own counts) is tried after the ones that work; others keep their order.
         val usable = models.filter { it !in skip }.let { ms ->
             val l = ledger() ?: return@let ms
             ms.filterNot { l.modelFailing(stage, it) } + ms.filter { l.modelFailing(stage, it) }
         }
-        val candidates = secrets.indices.flatMap { off -> val k = (preferred + off) % secrets.size; usable.map { m -> k to m } }
+        val candidates = usable.flatMap { m -> secrets.indices.map { off -> ((preferred + off) % secrets.size) to m } }
             .filter { (k, m) -> usable(k, m) }
         if (candidates.isEmpty()) return null
         val ready = candidates.associateWith { maxOf(cooling[it] ?: 0L, nextSlot[it] ?: 0L) }

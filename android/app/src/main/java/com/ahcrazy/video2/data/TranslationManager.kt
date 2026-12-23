@@ -730,7 +730,7 @@ class TranslationManager internal constructor(
         val lastGemini = java.util.concurrent.atomic.AtomicReference<GeminiTranslateEvent?>(null)
         val wantsGemini = job.sttProvider == "auto" || job.sttProvider == "gemini"
         val router = if (wantsGemini) translator.geminiRouter(geminiHealth, check = { ensureActive() },
-            models = GeminiTranscriber.MODELS, paceMs = GeminiTranscriber.PACE_MS,
+            models = GeminiTranscriber.models(), paceMs = GeminiTranscriber.PACE_MS,
             stage = UsageStage.TRANSCRIBE) { ev ->
             if (ev !is GeminiTranslateEvent.Waiting) lastGemini.set(ev)
             patch(job.id, progressOnly = true) { it.copy(message = geminiTranscribeStatus(ev, finished.get(), parts.size)) }
