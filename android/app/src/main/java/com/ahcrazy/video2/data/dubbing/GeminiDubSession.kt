@@ -27,6 +27,7 @@ import com.ahcrazy.video2.core.dubbing.GeminiTrait
 import com.ahcrazy.video2.core.dubbing.QuotaMode
 import com.ahcrazy.video2.core.dubbing.SpeakerDemand
 import com.ahcrazy.video2.core.dubbing.planBackupSpeakers
+import com.ahcrazy.video2.core.dubbing.pickUpgradeSpeakers
 import com.ahcrazy.video2.core.dubbing.directGeminiCast
 import com.ahcrazy.video2.core.dubbing.StoredCue
 import com.ahcrazy.video2.core.dubbing.storedDirection
