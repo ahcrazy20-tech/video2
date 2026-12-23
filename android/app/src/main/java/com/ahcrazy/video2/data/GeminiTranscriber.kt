@@ -115,10 +115,25 @@ internal object GeminiTranscriber {
     internal fun incomplete(cues: List<SubCue>, durationSec: Double): String? = TranscriptCoverage.check(cues, durationSec)?.text
 
     const val TRANSCRIBE_MODEL = "gemini-3.5-transcribe"
-    /** Google's newer speech model (same request schema, up to 8 h per request); used first once ExtraModels proved it is reachable. */
+    /** Google's newer speech model (same request schema, up to 8 h per request); used once ExtraModels proved it is reachable. */
     const val TRANSCRIBE_MODEL_1 = "gemini-transcribe-1"
     internal fun isTranscribeModel(model: String) = model == TRANSCRIBE_MODEL || model == TRANSCRIBE_MODEL_1
-    fun models(): List<String> = if (com.ahcrazy.video2.data.ExtraModels.isVerified(TRANSCRIBE_MODEL_1)) listOf(TRANSCRIBE_MODEL_1) + MODELS else MODELS
+
+    /**
+     * Which model transcribes first. The dedicated speech models give text and times only: no speaker, no male/female, no tone,
+     * which the dub needs to give men men's voices and women women's. So they go first only when the phone's own speaker model is
+     * installed (it tells the speakers from the sound); otherwise the prompt-based flash models, which do give them, go first and
+     * the dedicated ones are the last resort.
+     */
+    fun models(speakersOnDevice: Boolean = false): List<String> =
+        orderModels(MODELS, com.ahcrazy.video2.data.ExtraModels.isVerified(TRANSCRIBE_MODEL_1), speakersOnDevice)
+
+    internal fun orderModels(base: List<String>, extraVerified: Boolean, speakersOnDevice: Boolean): List<String> {
+        val flash = base.filterNot(::isTranscribeModel)
+        val dedicated = base.filter(::isTranscribeModel)
+        val all = (if (extraVerified) listOf(TRANSCRIBE_MODEL_1) else emptyList()) + dedicated
+        return if (speakersOnDevice) all + flash else flash + all
+    }
 
     /**
      * gemini-3.5-transcribe is a dedicated speech model: it takes no prompt, schema or JSON mime type (those make it

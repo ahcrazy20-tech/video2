@@ -730,7 +730,7 @@ class TranslationManager internal constructor(
         val lastGemini = java.util.concurrent.atomic.AtomicReference<GeminiTranslateEvent?>(null)
         val wantsGemini = job.sttProvider == "auto" || job.sttProvider == "gemini"
         val router = if (wantsGemini) translator.geminiRouter(geminiHealth, check = { ensureActive() },
-            models = GeminiTranscriber.models(), paceMs = GeminiTranscriber.PACE_MS,
+            models = GeminiTranscriber.models(speakersOnDevice = com.ahcrazy.video2.data.dubbing.SpeakerModel.isReady(appContext)), paceMs = GeminiTranscriber.PACE_MS,
             stage = UsageStage.TRANSCRIBE) { ev ->
             if (ev !is GeminiTranslateEvent.Waiting) lastGemini.set(ev)
             patch(job.id, progressOnly = true) { it.copy(message = geminiTranscribeStatus(ev, finished.get(), parts.size)) }
@@ -785,6 +785,8 @@ class TranslationManager internal constructor(
         // Long utterances become several short cues so each subtitle fits the screen and is translated on its own.
         // The same person gets the same speaker label in every 15-minute part (and so the same dubbing voice).
         val unified = com.ahcrazy.video2.core.dubbing.unifySpeakerLabels(all)
+        if (all.none { it.speaker.isNotBlank() }) DiagLog.log("transcribe", "speakers: this transcript has no speaker labels (speech-only model or other engine); " +
+            "the dub uses the on-device speaker model if it is installed, else guesses from the text")
         // Watch this number: a film with 3 characters should end with about 3 speakers, not one per part and cut.
         DiagLog.log("transcribe", "speakers: ${all.map { it.speaker }.filter { it.isNotBlank() }.toSet().size} labels from the model, " +
             "${unified.map { it.speaker }.filter { it.isNotBlank() }.toSet().size} after matching them across parts and cuts")

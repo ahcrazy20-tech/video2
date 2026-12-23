@@ -13,4 +13,18 @@ class TranscribeModelTest {
         assertEquals("Hello world.", cues[0].original)
         assertTrue(cues[1].startSec >= 5.0)
     }
+
+    private val base = listOf("flash-a", "flash-b", GeminiTranscriber.TRANSCRIBE_MODEL)
+
+    @Test fun speechOnlyModelsComeLastWhenThePhoneCannotTellTheSpeakers() {
+        assertEquals(listOf("flash-a", "flash-b", GeminiTranscriber.TRANSCRIBE_MODEL_1, GeminiTranscriber.TRANSCRIBE_MODEL),
+            GeminiTranscriber.orderModels(base, extraVerified = true, speakersOnDevice = false))
+        assertEquals(listOf("flash-a", "flash-b", GeminiTranscriber.TRANSCRIBE_MODEL),
+            GeminiTranscriber.orderModels(base, extraVerified = false, speakersOnDevice = false))
+    }
+
+    @Test fun speechOnlyModelsGoFirstWhenTheSpeakerModelIsOnThePhone() {
+        assertEquals(listOf(GeminiTranscriber.TRANSCRIBE_MODEL_1, GeminiTranscriber.TRANSCRIBE_MODEL, "flash-a", "flash-b"),
+            GeminiTranscriber.orderModels(base, extraVerified = true, speakersOnDevice = true))
+    }
 }
