@@ -18,6 +18,16 @@ internal object ExtraModels {
         ModelChain.verifiedExtras = CANDIDATES.filter { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(it, false) }
     }
 
+    /** Runs [probe] by itself at most once a day (and once right after an update), so nobody has to find a button. */
+    fun probeIfDue(context: Context, settings: AppSettings, now: Long = System.currentTimeMillis()) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (now - prefs.getLong("lastProbe", 0L) < 24 * 3_600_000L) return
+        val keys = AppSettings.geminiSlots.mapNotNull { settings.getKey(it) }.distinct()
+        if (keys.isEmpty()) return
+        probe(context, keys)
+        prefs.edit().putLong("lastProbe", now).apply()
+    }
+
     /** Tries each candidate with one tiny request on each key until one answers; saves and applies the verified set. */
     fun probe(context: Context, keys: List<String>, chat: ChatClient = ChatClient()): List<String> {
         if (keys.isEmpty()) return emptyList()
