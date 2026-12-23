@@ -1,6 +1,7 @@
 package com.ahcrazy.video2.data.dubbing
 
 import com.ahcrazy.video2.core.dubbing.GeminiReaction
+import com.ahcrazy.video2.core.util.SubtitleText
 import java.text.Normalizer
 
 /** Text rules of the Supertonic model (a port of the publisher's own preprocessing). */
@@ -9,7 +10,8 @@ internal object SupertonicText {
     private val languages = setOf("ar", "en", "fr", "es", "de", "it", "pt", "tr")
 
     fun prepare(text: String, language: String): String {
-        var t = Normalizer.normalize(text, Normalizer.Form.NFKD)
+        // Subtitle formatting ({\an8}, <i>) would otherwise be read out; the model's own tags (<laugh>) are not touched.
+        var t = Normalizer.normalize(SubtitleText.stripMarkup(text), Normalizer.Form.NFKD)
         val out = StringBuilder(t.length)
         var i = 0
         while (i < t.length) {

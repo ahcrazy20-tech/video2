@@ -14,35 +14,94 @@ object SubtitleText {
     fun numbered(texts: List<String>): String =
         texts.mapIndexed { i, t -> "${i + 1}. ${oneLine(t)}" }.joinToString("\n")
 
+    private val captionMarkup = Regex("</?(?:b|i|u|s|font|c|v|ruby|rt)(?:[\\s.][^<>]*)?>|\\{\\\\[^}]*}", RegexOption.IGNORE_CASE)
+
+    /**
+     * Subtitle formatting that a voice would read out or choke on: HTML-like tags (<i>, <font color=..>) and ASS/SSA
+     * override blocks ({\an8}, {\i1}). Sound tags such as [door] and the voice engines' own tags (<laugh>) stay.
+     */
+    fun stripMarkup(text: String): String =
+        text.replace(captionMarkup, "").replace(Regex("\\\\[Nn]"), " ").replace(Regex("[ \\t]{2,}"), " ").trim()
+
     fun oneLine(text: String): String = text.replace(Regex("\\s*[\\r\\n]+\\s*"), " ").trim()
 
-    private val numberedLine = Regex("^\\**\\s*(\\d{1,4})\\s*[.):\\-]\\**\\s+(.+)$")
+    private val numberedLine = Regex("^\\**\\s*(\\d{1,4})\\s*[.):\\-\\u2013\\u2014\\u060C]\\**\\s+(.+)$")
+    /** A number with nothing after it ("2."): the model answered that line with an empty string. */
+    private val bareNumber = Regex("^\\**\\s*(\\d{1,4})\\s*[.):\\-\\u2013\\u2014\\u060C]\\**\\s*$")
+    /** A note the model adds about its own work; it is never the rest of a translated line. */
+    private val commentary = Regex("^[\\[(]?\\s*(?:notes?|translator|ملاحظة|ملاحظات|تنبيه)\\s*[:：]", RegexOption.IGNORE_CASE)
+    /** Invisible direction marks that Arabic replies often carry next to the number (LRM, RLM, ALM, embeddings, isolates, BOM). */
+    private const val DIRECTION_MARKS = "\u200E\u200F\u061C\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069\uFEFF"
 
     /**
      * Reads the model reply back by line NUMBER, so an extra greeting or note cannot shift
      * subtitles. Returns null unless every number 1..count appears exactly once.
+     *
+     * Models do not always answer in the plain "N. text" shape, and each of these used to lose or reject the reply:
+     * a translation wrapped onto a second line (the continuation is joined to its line, unless it is a note after the
+     * last line), direction marks or "،" next to the number, numbering that starts at 0, and a bare "N." for a line
+     * with nothing to say (it becomes [keep] of that line when given, else an empty string).
      */
-    fun parseNumbered(output: String, count: Int): List<String>? {
+    fun parseNumbered(output: String, count: Int, keep: List<String>? = null): List<String>? {
         if (count <= 0) return emptyList()
-        val found = HashMap<Int, String>()
+        val numbers = ArrayList<Int>()
+        val texts = ArrayList<StringBuilder>()
+        val pending = ArrayList<String>()
         for (raw in output.lines()) {
-            val match = numberedLine.find(asciiDigitPrefix(raw.trim())) ?: continue
-            val number = match.groupValues[1].toInt()
-            val text = match.groupValues[2].trim()
-            if (number !in 1..count || text.isEmpty()) return null
-            if (found.put(number, text) != null) return null
+            val line = raw.trim()
+            val head = normaliseHead(line)
+            val match = numberedLine.find(head)
+            val bare = if (match == null) bareNumber.find(head) else null
+            if (match == null && bare == null) {
+                // Not a numbered line: the rest of a wrapped line, or a greeting/note/code fence.
+                if (line.isNotEmpty() && !line.startsWith("```") && line.trim(*DIRECTION_MARKS.toCharArray()).isNotEmpty() &&
+                    !commentary.containsMatchIn(line)) pending += line
+                continue
+            }
+            if (numbers.isNotEmpty() && pending.isNotEmpty()) pending.forEach { texts.last().append(' ').append(it) }
+            pending.clear()
+            numbers += (match ?: bare!!).groupValues[1].toInt()
+            texts += StringBuilder(match?.groupValues?.get(2)?.trim(*DIRECTION_MARKS.toCharArray(), ' ') ?: "")
         }
-        if (found.size == count) return (1..count).map { found.getValue(it) }
+        if (numbers.isNotEmpty()) {
+            // Some models count from 0.
+            val offset = if (numbers.contains(0) && !numbers.contains(count) && numbers.all { it in 0 until count }) 1 else 0
+            val found = HashMap<Int, String>()
+            for (i in numbers.indices) {
+                val n = numbers[i] + offset
+                if (n !in 1..count) return null
+                val text = texts[i].toString().trim()
+                if (found.put(n, text.ifEmpty { keep?.getOrNull(n - 1) ?: "" }) != null) return null
+            }
+            return if (found.size == count) (1..count).map { found.getValue(it) } else null
+        }
         // A single line is often answered without its number.
         val lines = output.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("```") }
-        return if (count == 1 && found.isEmpty() && lines.size == 1) lines else null
+        return if (count == 1 && lines.size == 1) lines else null
     }
 
-    /** Converts Arabic-Indic digits in the leading line number only; the text is left as is. */
-    private fun asciiDigitPrefix(line: String): String {
-        val end = line.indexOfFirst { !(it.isDigit() || it == '*' || it == ' ') }.let { if (it < 0) line.length else it }
-        val head = line.substring(0, end).map { if (it.isDigit()) Character.digit(it, 10).toString() else it.toString() }
-        return head.joinToString("") + line.substring(end)
+    /**
+     * The start of a reply line with the direction marks removed and Arabic-Indic digits turned into ASCII digits, up to
+     * and including the delimiter after the number; the text after it is left exactly as it was.
+     */
+    private fun normaliseHead(line: String): String {
+        val sb = StringBuilder(line.length)
+        var i = 0
+        var state = 0 // 0 = before the number, 1 = inside it, 2 = after its delimiter
+        loop@ while (i < line.length) {
+            val ch = line[i]
+            when {
+                ch in DIRECTION_MARKS -> Unit
+                state == 0 && (ch == '*' || ch.isWhitespace()) -> sb.append(ch)
+                state <= 1 && ch.isDigit() -> { sb.append(Character.digit(ch, 10)); state = 1 }
+                state == 1 && (ch == '*' || ch.isWhitespace()) -> sb.append(ch)
+                state == 1 && ch in ".):-\u2013\u2014\u060C" -> { sb.append(ch); state = 2 }
+                state == 2 && (ch == '*' || ch.isWhitespace()) -> sb.append(ch)
+                else -> break@loop
+            }
+            i++
+        }
+        return sb.toString() + line.substring(i)
     }
 
     // ---- Loading and searching ----

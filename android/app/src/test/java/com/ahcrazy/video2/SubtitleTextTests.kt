@@ -23,6 +23,53 @@ class SubtitleTextTests {
         assertNull(SubtitleText.parseNumbered("1. a\n2. b\n3. c", 2))
     }
 
+    @Test fun aTranslationWrappedOntoASecondLineIsJoinedNotLost() {
+        val reply = "1. أهلا يا أحمد، إزيك\nوإزي الأولاد\n2. تمام"
+        assertEquals(listOf("أهلا يا أحمد، إزيك وإزي الأولاد", "تمام"), SubtitleText.parseNumbered(reply, 2))
+    }
+
+    @Test fun aNoteAfterTheLastLineIsStillIgnored() {
+        assertEquals(listOf("a", "b"), SubtitleText.parseNumbered("Sure!\n1. a\n2. b\nNote: I kept the names.", 2))
+    }
+
+    @Test fun aNoteBetweenLinesIsNotMistakenForTheRestOfALine() {
+        assertEquals(listOf("a", "b"), SubtitleText.parseNumbered("1. a\n(Note: 'bank' means riverbank)\n2. b", 2))
+        assertEquals(listOf("a", "b"), SubtitleText.parseNumbered("1. a\nملاحظة: الاسم ثابت\n2. b", 2))
+    }
+
+    @Test fun directionMarksAndArabicCommaNextToTheNumberAreAccepted() {
+        val rlm = "\u200F"
+        assertEquals(listOf("أ", "ب", "ج"), SubtitleText.parseNumbered("${rlm}1. أ\n2${rlm}. ب\n3،  ج", 3))
+        assertEquals(listOf("أ", "ب"), SubtitleText.parseNumbered("1، أ\n2 – ب", 2))
+        // direction marks inside the text itself are left alone
+        assertEquals(listOf("نعم${rlm}!"), SubtitleText.parseNumbered("1. نعم${rlm}!", 1))
+    }
+
+    @Test fun numberingThatStartsAtZeroIsShifted() {
+        assertEquals(listOf("a", "b", "c"), SubtitleText.parseNumbered("0. a\n1. b\n2. c", 3))
+        // a real gap is still refused
+        assertNull(SubtitleText.parseNumbered("0. a\n2. c", 3))
+        assertNull(SubtitleText.parseNumbered("0. a\n1. b\n2. c\n3. d", 3))
+    }
+
+    @Test fun aBareNumberKeepsTheOriginalLineWhenAskedTo() {
+        assertEquals(listOf("hello", "♪", "bye"), SubtitleText.parseNumbered("1. hello\n2.\n3. bye", 3, keep = listOf("x", "♪", "y")))
+        assertEquals(listOf("hello", "", "bye"), SubtitleText.parseNumbered("1. hello\n2.\n3. bye", 3))
+    }
+
+    @Test fun textAfterTheNumberIsNotTouched() {
+        assertEquals(listOf("٣٠ شخصا", "1.5 مليون"), SubtitleText.parseNumbered("1. ٣٠ شخصا\n٢. 1.5 مليون", 2))
+        // a wrapped line that starts with digits is joined with them unchanged
+        assertEquals(listOf("دفعوا ٣٠ جنيه", "تمام"), SubtitleText.parseNumbered("1. دفعوا\n٣٠ جنيه\n2. تمام", 2))
+    }
+
+    @Test fun markupIsStrippedButSoundTagsStay() {
+        assertEquals("مش ممكن [باب]", SubtitleText.stripMarkup("{\\an8}<i>مش ممكن</i> [باب]"))
+        assertEquals("Hello <laugh> there", SubtitleText.stripMarkup("<font color=\"#ffff00\">Hello</font> <laugh> there"))
+        assertEquals("a b", SubtitleText.stripMarkup("a\\Nb"))
+        assertEquals("<sigh> ok", SubtitleText.stripMarkup("<sigh> ok"))
+    }
+
     @Test fun singleLineMayComeWithoutNumber() {
         assertEquals(listOf("أهلا"), SubtitleText.parseNumbered("أهلا", 1))
     }

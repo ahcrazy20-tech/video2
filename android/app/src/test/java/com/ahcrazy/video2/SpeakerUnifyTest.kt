@@ -33,4 +33,52 @@ class SpeakerUnifyTest {
         val out = unifySpeakerLabels(cues)
         assertNotEquals(out[0].speaker, out[1].speaker)
     }
+
+    @Test fun linesHeardAgainAtACutTakeTheNameOfTheirNeighbourNotANewSpeaker() {
+        val cues = listOf(
+            // part 0: a man (talks most) and a woman
+            cue(0, 0.0, 300.0, "p0:Speaker_1", "male"), cue(1, 300.0, 400.0, "p0:Speaker_2", "female"),
+            cue(2, 880.0, 895.0, "p0:Speaker_1", "male"),
+            // heard again around the cut at 900 s: this request called the woman Speaker_1 and the man Speaker_2
+            cue(3, 896.0, 899.0, "s0:Speaker_2", "male"), cue(4, 901.0, 903.0, "s0:Speaker_1", "female"),
+            // part 1
+            cue(5, 905.0, 1000.0, "p1:Speaker_1", "female"), cue(6, 1000.0, 1300.0, "p1:Speaker_2", "male"))
+        val out = unifySpeakerLabels(cues)
+        assertEquals(out[2].speaker, out[3].speaker)   // the man next to the cut
+        assertEquals(out[5].speaker, out[4].speaker)   // the woman next to the cut
+        assertEquals(setOf("male#1", "female#1"), out.map { it.speaker }.toSet())
+    }
+
+    @Test fun twoPeopleOfOneWindowNeverTakeTheSameName() {
+        val cues = listOf(
+            cue(0, 0.0, 100.0, "p0:Speaker_1", "male"), cue(1, 100.0, 120.0, "p0:Speaker_2", "male"),
+            // both window lines lie next to the first man's line, but they are two different people
+            cue(2, 121.0, 125.0, "g0:Speaker_1", "male"), cue(3, 125.0, 128.0, "g0:Speaker_2", "male"))
+        val out = unifySpeakerLabels(cues)
+        assertNotEquals(out[2].speaker, out[3].speaker)
+    }
+
+    @Test fun aWindowLabelWithoutAnyNeighbourOfItsVoiceKeepsItsOwnName() {
+        val cues = listOf(cue(0, 0.0, 100.0, "p0:Speaker_1", "male"), cue(1, 101.0, 104.0, "g0:Speaker_1", "female"))
+        val out = unifySpeakerLabels(cues)
+        assertEquals("g0:Speaker_1", out[1].speaker)
+    }
+
+    @Test fun aThreeCharacterFilmKeepsThreeVoicesAcrossManyCuts() {
+        val cast = listOf("male" to 1, "female" to 2, "male" to 3)
+        val cues = ArrayList<SubCue>()
+        var t = 0.0
+        for (part in 0 until 4) {
+            // each part names the three people differently
+            cast.forEachIndexed { i, (voice, _) ->
+                cues += cue(cues.size, t, t + 100.0 - i * 20, "p$part:Speaker_${(i + part) % 3 + 1}", voice); t += 100.0 - i * 20
+            }
+            // the cut after the part is heard again, with a third naming
+            if (part < 3) cast.forEachIndexed { i, (voice, _) ->
+                cues += cue(cues.size, t, t + 2.0, "s$part:Speaker_${(i + 2 * part + 1) % 3 + 1}", voice); t += 2.0
+            }
+        }
+        val people = unifySpeakerLabels(cues).map { it.speaker }.toSet()
+        assertEquals(setOf("male#1", "male#2", "female#1"), people)
+    }
 }

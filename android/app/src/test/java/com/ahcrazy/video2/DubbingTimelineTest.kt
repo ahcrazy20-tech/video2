@@ -225,8 +225,9 @@ class DubbingTimelineTest {
         assertEquals(listOf("العيّنة", "وتاني سطر"), sample.lines.map { it.text })
         assertEquals(64_500L * 24, plan.lines.first().start)
         assertEquals(100_000L * 24, plan.frames)
+        // a start that is not a number cannot be placed at all
         assertEquals(DubIssue.TIMING, assertThrows(DubFailure::class.java) {
-            planDub(listOf(SubCue(0, 1.0, .3, "غير صالح")))
+            planDub(listOf(SubCue(0, Double.NaN, .3, "غير صالح")))
         }.issue)
     }
 

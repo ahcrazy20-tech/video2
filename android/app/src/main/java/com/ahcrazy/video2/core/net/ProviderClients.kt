@@ -292,7 +292,7 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
             TranslationPrompts.translatorSystem(target.englishName, source.takeUnless { it == SubLang.AUTO }?.englishName, context),
             SubtitleText.numbered(cues.map { it.original }))
         usage?.used("gemini", out.model)
-        return SubtitleText.parseNumbered(out.text, cues.size) ?: throw AlignmentException()
+        return SubtitleText.parseNumbered(out.text, cues.size, keep = cues.map { it.original }) ?: throw AlignmentException()
     }
 
     private fun translateWith(p: TranslatorProvider, cues: List<SubCue>, source: SubLang, target: SubLang,
@@ -303,7 +303,7 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
             system = TranslationPrompts.translatorSystem(target.englishName,
                 source.takeUnless { it == SubLang.AUTO }?.englishName, context),
             user = SubtitleText.numbered(cues.map { it.original }), usage = usage)
-        return SubtitleText.parseNumbered(out, cues.size) ?: throw AlignmentException()
+        return SubtitleText.parseNumbered(out, cues.size, keep = cues.map { it.original }) ?: throw AlignmentException()
     }
 
     /** MyMemory — no key at all, the always-available last resort (5K words/day). */
