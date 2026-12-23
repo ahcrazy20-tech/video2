@@ -235,12 +235,15 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         if (!cacheOnly && todo.isNotEmpty()) {
             val language = options.language?.let { code -> com.ahcrazy.video2.core.model.SubLang.entries.firstOrNull { it.code == code }?.englishName } ?: "the same language as the lines"
             try {
-                for (batch in todo.chunked(DubDirector.BATCH_BEATS)) {
-                    currentCoroutineContext().ensureActive()
-                    val reply = try { translations.askAnyChat(DubDirector.system(language), DubDirector.user(batch)) }
-                        catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-                    found.putAll(DubDirector.lineNotes(batch, DubDirector.parse(reply, batch)))
-                }
+                // A few minutes at most: the voices must not wait for acting notes (what was found is kept, the rest stay stock tones).
+                kotlinx.coroutines.withTimeoutOrNull(DIRECTOR_NOTES_TIMEOUT_MS) {
+                    for (batch in todo.chunked(DubDirector.BATCH_BEATS)) {
+                        currentCoroutineContext().ensureActive()
+                        val reply = try { translations.askAnyChat(DubDirector.system(language), DubDirector.user(batch)) }
+                            catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                        found.putAll(DubDirector.lineNotes(batch, DubDirector.parse(reply, batch)))
+                    }
+                } ?: com.ahcrazy.video2.data.DiagLog.log("dub", "director notes: stopped after the time limit, ${found.size} lines directed")
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { com.ahcrazy.video2.data.DiagLog.log("dub", "director notes failed", e) }
             if (found.size > saved.size) DubDirectorStore.write(file, found)
@@ -248,7 +251,8 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         // A line already spoken in its stock tone by an earlier run keeps it: a new style would be a new take and cost quota again.
         val byNumber = lines.associateBy { it.number }
         directions.putAll(found.filter { (number, _) ->
-            byNumber[number]?.let { l -> direction.take(l, options)?.let { !storedAny(it) } } ?: false
+            // A line any engine already spoke in its stock tone (Gemini, or a backup voice) keeps it: a new style is a new take.
+            byNumber[number]?.let { l -> direction.take(l, options)?.let { !storedAny(it) && !storedAny(it.asBackupTake()) } } ?: false
         })
         com.ahcrazy.video2.data.DiagLog.log("dub", "director notes: ${found.size} of ${lines.size} lines directed")
     }
@@ -845,3 +849,5 @@ internal fun batchJobs(jobs: List<TtsJob>, order: List<Int>): List<TtsJob> {
 /** Outcome of the dubbing director's review: lines checked, lines flagged, redone, redone and now clean, reported as too fast. */
 internal data class DirectorReport(val checked: Int, val flagged: Int, val redone: Int, val fixed: Int, val tooFast: Int,
                                    val toneChecked: Int = 0, val toneRedone: Int = 0)
+
+private const val DIRECTOR_NOTES_TIMEOUT_MS = 3 * 60_000L

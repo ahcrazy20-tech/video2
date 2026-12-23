@@ -57,6 +57,7 @@ internal object HeadlessDub {
     private const val GEMINI_LANE_PACE_MS = 20_500L
     private const val PREFETCH_ROUNDS = 2
     private const val AUTO_REPAIR_WAIT_MS = 65_000L
+    private const val WORDING_STEP_TIMEOUT_MS = 4 * 60_000L
 
     /** Dubs [videoId]. Returns the number of lines left unspoken; throws on failure (progress stays saved for a resume). */
     suspend fun run(context: Context, videoId: String, upgrade: Boolean = false): Int {
@@ -141,9 +142,16 @@ internal object HeadlessDub {
         val chosen = DubSelection.Gemini(session, api, options, fallback, null, null, quotaWait)
         try {
             // 4. The spoken script, then lines that cannot fit are shortened.
-            val scripted = DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan,
-                video.subtitleFiles["orig"]?.let(::File), app.settings.dubScript.first(), app.settings.dubMeaningCheck.first())
-            val captions = source.copy(plan = DubShorten.apply(ctx, app.translations, video.id, source, scripted))
+            val origTrack = video.subtitleFiles["orig"]?.let(::File)
+            val scriptOn = app.settings.dubScript.first(); val checkOn = app.settings.dubMeaningCheck.first()
+            // A language model that never answers must not hold the dub: after a few minutes the saved wording is used.
+            val scripted = kotlinx.coroutines.withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
+                DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn)
+            } ?: DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, cacheOnly = true)
+            val shortened = kotlinx.coroutines.withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
+                DubShorten.apply(ctx, app.translations, video.id, source, scripted)
+            } ?: DubShorten.apply(ctx, app.translations, video.id, source, scripted, cacheOnly = true)
+            val captions = source.copy(plan = shortened)
             withContext(Dispatchers.IO) { checkDubSpace(library.dubsDir, captions.plan) }
             // 5. Parallel speech, director review, render.
             if (app.settings.dubDirector.first()) try { withContext(Dispatchers.IO) { session.directLines(ctx, app.translations, video.id, options) } }
