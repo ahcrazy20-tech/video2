@@ -145,7 +145,12 @@ internal fun fitSpeech(pcm: SpeechPcm, frames: Int, line: Int, check: () -> Unit
 
 internal data class DubRenderReport(val fittedInGap: Int, val skipped: List<Int>, val unspoken: List<Int> = emptyList(),
                                     /** Why lines were left unspoken (engine failure text) and how many lines each reason covers. */
-                                    val reasons: Map<String, Int> = emptyMap())
+                                    val reasons: Map<String, Int> = emptyMap(),
+                                    /** Lines squeezed by more than [FAST_SPEEDUP] to fit their time, and the largest squeeze (1 = none). */
+                                    val fast: Int = 0, val fastest: Float = 1f)
+
+/** A voice sped up more than this sounds hurried: the number of such lines is logged after each render. */
+internal const val FAST_SPEEDUP = 1.35f
 
 internal fun checkDubSpace(directory: File, plan: DubPlan) {
     if (directory.usableSpace < plan.frames * 2 + 16L * 1024 * 1024) throw DubFailure(DubIssue.DISK)
@@ -164,6 +169,8 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
     val unspoken = mutableListOf<Int>()
     val reasons = linkedMapOf<String, Int>()
     var fittedInGap = 0
+    var fast = 0
+    var fastest = 1f
     try {
         checkDubSpace(output.absoluteFile.parentFile ?: throw DubFailure(DubIssue.DISK), plan)
         RandomAccessFile(output, "rw").use { sink ->
@@ -214,6 +221,9 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                     } catch (e: Exception) { fitted }
                     timeline.add(at, styled)
                     if (at + fitted.size > line.end) fittedInGap++
+                    val squeeze = speech.size / fitted.size.coerceAtLeast(1).toFloat()
+                    if (squeeze > FAST_SPEEDUP) fast++
+                    if (squeeze > fastest) fastest = squeeze
                 }
                 reservedEnd = maxOf(reservedEnd, line.end, line.start + shift + (fitted?.size ?: 0))
                 progress(i + 1, plan.lines.size)
@@ -222,7 +232,7 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
             if (skipped.size + unspoken.size == plan.lines.size) throw DubFailure(DubIssue.CUE_TOO_LONG, skipped.firstOrNull())
             timeline.finish()
         }
-        return DubRenderReport(fittedInGap, skipped.toList(), unspoken.toList(), reasons.toMap())
+        return DubRenderReport(fittedInGap, skipped.toList(), unspoken.toList(), reasons.toMap(), fast, fastest)
     } finally { scratch.delete() }
 }
 
@@ -343,6 +353,7 @@ private suspend fun saveDubOnce(context: Context, library: LibraryStore, video: 
         val peak = runCatching { wavPeak(staged) }.getOrDefault(-1)
         DiagLog.log("dub", "render: finished, ${plan.lines.size - report.skipped.size - report.unspoken.size} of ${plan.lines.size} lines spoken, " +
             "skipped ${report.skipped.size}, unspoken ${report.unspoken.size}, file ${staged.length() / 1024} KB, loudest sample $peak of 32767")
+        DiagLog.log("dub", "pace: ${report.fast} lines sped up more than ${FAST_SPEEDUP}x to fit, fastest ${"%.2f".format(report.fastest)}x")
         report
     }
 }

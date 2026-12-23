@@ -104,6 +104,7 @@ internal object GeminiTranscriber {
                 }
                 DiagLog.log("transcribe", "accepted a reply that stops at ${at.toInt()} s of ${durationSec.toInt()} s: an earlier reply stopped there too")
             }
+            DiagLog.log("transcribe", "$model: ${parsed.size} lines for ${durationSec.toInt()} s, last ends at ${(parsed.lastOrNull()?.endSec ?: 0.0).toInt()} s")
             cues = parsed
             r
         }

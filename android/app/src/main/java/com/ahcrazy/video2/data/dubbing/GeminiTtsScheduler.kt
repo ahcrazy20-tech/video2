@@ -76,7 +76,9 @@ internal class TtsJob(val number: Int, val take: GeminiTake, val members: List<T
 internal class BatchSplitFailure(val members: List<TtsJob>) : RuntimeException("batch split rejected")
 
 /** [leftover] never reached a lane (all retired); [failed] had their own error. Both fall back to the normal path. */
-internal class TtsOutcome(val done: Set<Int>, val failed: Map<Int, Throwable>, val leftover: List<Int>)
+internal class TtsOutcome(val done: Set<Int>, val failed: Map<Int, Throwable>, val leftover: List<Int>,
+                          /** Batches that were cut back into their lines, and batches that were rejected (asked again smaller). */
+                          val batchesCut: Int = 0, val batchesRejected: Int = 0)
 
 /** A request that has not answered after this long is treated as a dropped connection and moved to another lane. */
 private const val SYNTH_TIMEOUT_MS = 120_000L
@@ -238,7 +240,7 @@ internal class TtsScheduler(
             for (lane in lanes) launch { worker(runtime.getValue(lane), synth, onDone, onProgress) }
         }
         return lock.withLock {
-            TtsOutcome(doneLines.toSet(), failed.toMap(), pending.flatMap { it.numbers })
+            TtsOutcome(doneLines.toSet(), failed.toMap(), pending.flatMap { it.numbers }, batchesOk, batchesBad)
         }
     }
 
@@ -297,10 +299,10 @@ internal class TtsScheduler(
 
     private fun handleFailure(job: TtsJob, r: LaneRuntime, error: Throwable) {
         if (error is BatchSplitFailure) {
-            // The spoken batch could not be cut reliably: ask for its lines one by one. After two such failures with no
-            // success, every waiting batch is taken apart too (the model is not leaving usable pauses).
+            // The spoken batch could not be cut reliably: ask for it again as two smaller batches (a pair is asked line by line).
+            // After two such failures with no success, every waiting batch is taken apart too (the model is not leaving usable pauses).
             batchesBad++
-            error.members.reversed().forEach(::requeue)
+            halveBatch(error.members).reversed().forEach(::requeue)
             if (batchesBad >= 2 && batchesOk == 0) {
                 val waiting = pending.filter { it.isBatch }
                 pending.removeAll(waiting.toSet())
