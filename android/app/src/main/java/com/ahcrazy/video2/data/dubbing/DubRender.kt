@@ -8,6 +8,7 @@ import androidx.media3.common.audio.SonicAudioProcessor
 import com.ahcrazy.video2.core.dubbing.DUB_SAMPLE_RATE
 import com.ahcrazy.video2.core.dubbing.MouthSync
 import com.ahcrazy.video2.core.dubbing.DubFailure
+import com.ahcrazy.video2.core.dubbing.DubLevel
 import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.dubbing.DubLine
 import com.ahcrazy.video2.core.dubbing.DubPlan
@@ -170,7 +171,9 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                 catch (e: SkipDubLine) { unspoken += line.number; reasons.merge(e.reason, 1, Int::plus); progress(i + 1, plan.lines.size); return@forEachIndexed }
                 val pcm = try { readSpeechWav(scratch, hint, check) }
                 catch (e: DubFailure) { throw DubFailure(e.issue, line.number) }
-                val speech = prepareSpeech(pcm, line.number, check)
+                val prepared = prepareSpeech(pcm, line.number, check)
+                // Every voice at the same speech level (part of the cinematic switch); the acting gain below is then relative to it.
+                val speech = if (cinematic.isNotEmpty()) DubLevel.apply(prepared) else prepared
                 val next = plan.lines.getOrNull(i + 1)?.start ?: plan.frames
                 val endWithGap = if (reservedEnd <= line.end) {
                     minOf(next, plan.frames, line.end + MAX_GAP_FRAMES).coerceAtLeast(line.end)
