@@ -17,7 +17,9 @@ import com.ahcrazy.video2.core.dubbing.GeminiMatch
 import com.ahcrazy.video2.core.dubbing.GeminiOptions
 import com.ahcrazy.video2.core.dubbing.GeminiPerformance
 import com.ahcrazy.video2.core.dubbing.MAX_QUOTA_WAIT_TOTAL_MS
+import com.ahcrazy.video2.core.dubbing.DubDirector
 import com.ahcrazy.video2.core.dubbing.GeminiRegister
+import com.ahcrazy.video2.core.dubbing.GeminiTone
 import com.ahcrazy.video2.core.dubbing.GeminiSpeakerTracker
 import com.ahcrazy.video2.core.dubbing.GeminiTake
 import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
@@ -204,6 +206,54 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         resume?.loadSpeakerEngines()?.let { (savedMoved, savedEngines) -> moved += savedMoved; engines.putAll(savedEngines) }
     }
 
+    /** Acting directions per line number (see [DubDirector]); empty until [directLines] ran or when the setting is off. */
+    private val directions = java.util.concurrent.ConcurrentHashMap<Int, String>()
+
+    /** The take for [line] with its director's note as the speech style, when it has one. */
+    private fun directedTake(line: DubLine, options: GeminiOptions): GeminiTake? =
+        direction.take(line, options)?.let { t -> directions[line.number]?.let { t.copy(style = it) } ?: t }
+
+    /**
+     * Asks a text model for one acting direction per beat of this plan and keeps them for the speech requests. Saved per video
+     * and wording, so a resumed or repeated dub speaks every line with the same style (a changed style would be a new take).
+     * Any failure leaves the stock tones in place.
+     */
+    suspend fun directLines(context: android.content.Context, translations: com.ahcrazy.video2.data.TranslationManager, videoId: String,
+                            options: GeminiOptions, cacheOnly: Boolean = false) {
+        val lines = source.plan.lines
+        val beats = DubDirector.beats(lines, { speakerOf(it) }, { l ->
+            val reg = direction.cast.firstOrNull { it.id == speakerOf(l) }?.register
+            listOfNotNull(when (reg) { GeminiRegister.MASCULINE -> "male"; GeminiRegister.FEMININE -> "female"; else -> null },
+                direction.performance[l.number]?.tone?.takeIf { it != GeminiTone.NATURAL }?.name?.lowercase()).joinToString(", ").ifEmpty { "voice unknown" }
+        }, { l -> direction.take(l, options) != null && matchesSpeech(l) })
+        if (beats.isEmpty()) return
+        val file = DubDirectorStore.file(context, videoId, lines)
+        val saved = DubDirectorStore.read(file)
+        val found = LinkedHashMap<Int, String>(saved)
+        val todo = beats.filter { b -> b.lines.any { it !in saved } }
+        if (!cacheOnly && todo.isNotEmpty()) {
+            val language = options.language?.let { code -> com.ahcrazy.video2.core.model.SubLang.entries.firstOrNull { it.code == code }?.englishName } ?: "the same language as the lines"
+            try {
+                for (batch in todo.chunked(DubDirector.BATCH_BEATS)) {
+                    currentCoroutineContext().ensureActive()
+                    val reply = try { translations.askAnyChat(DubDirector.system(language), DubDirector.user(batch)) }
+                        catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                    found.putAll(DubDirector.lineNotes(batch, DubDirector.parse(reply, batch)))
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { com.ahcrazy.video2.data.DiagLog.log("dub", "director notes failed", e) }
+            if (found.size > saved.size) DubDirectorStore.write(file, found)
+        }
+        // A line already spoken in its stock tone by an earlier run keeps it: a new style would be a new take and cost quota again.
+        val byNumber = lines.associateBy { it.number }
+        directions.putAll(found.filter { (number, _) ->
+            byNumber[number]?.let { l -> direction.take(l, options)?.let { !storedAny(it) } } ?: false
+        })
+        com.ahcrazy.video2.data.DiagLog.log("dub", "director notes: ${found.size} of ${lines.size} lines directed")
+    }
+
+    private fun matchesSpeech(line: DubLine) = direction.matches[line.number] != null
+
     private fun speakerOf(line: DubLine): Int = direction.matches[line.number]?.speaker ?: -1
 
     private fun storedAny(take: GeminiTake): Boolean = cache[take] != null || resume?.has(take) == true
@@ -212,7 +262,7 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
 
     /** The take under which this line is saved: the Gemini take, or the backup take once its speaker has been moved. */
     private fun takeFor(line: DubLine, options: GeminiOptions, backupAllowed: Boolean = true): GeminiTake? {
-        val base = direction.take(line, options) ?: return null
+        val base = directedTake(line, options) ?: return null
         return if (backupAllowed && speakerOf(line) in moved) base.asBackupTake() else base
     }
 
@@ -236,7 +286,7 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         if (options == null) return
         val lines = runCatching { plan(options, preview = false).lines }.getOrNull() ?: return
         val keep = lines.groupBy { speakerOf(it) }.filter { (speaker, own) ->
-            val takes = own.mapNotNull { direction.take(it, options) }
+            val takes = own.mapNotNull { directedTake(it, options) }
             val backup = takes.count { storedAny(it.asBackupTake()) }
             val gemini = takes.count { storedAny(it) }
             speaker in moved && backup > 0 && gemini < takes.size && backup * 2 >= takes.size
@@ -251,7 +301,7 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
      */
     private fun moveSpeakersToBackup(options: GeminiOptions, current: DubLine) {
         val lines = plan(options, preview = false).lines
-        val pending = lines.filter { l -> direction.take(l, options)?.let { !storedAny(it) } == true }.map { speakerOf(it) }.toSet() + speakerOf(current)
+        val pending = lines.filter { l -> directedTake(l, options)?.let { !storedAny(it) } == true }.map { speakerOf(it) }.toSet() + speakerOf(current)
         val added = pending - moved
         if (added.isEmpty()) return
         moved += added
@@ -271,10 +321,10 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         val lines = runCatching { plan(options, preview = false).lines }.getOrNull() ?: return 0
         val order = lines.map { it.number }
         fun jobsOf(speakers: Set<Int>) = lines.filter { speakerOf(it) in speakers }.mapNotNull { l ->
-            direction.take(l, options)?.takeIf { !storedAny(it) && !storedAny(it.asBackupTake()) }?.let { TtsJob(l.number, it) }
+            directedTake(l, options)?.takeIf { !storedAny(it) && !storedAny(it.asBackupTake()) }?.let { TtsJob(l.number, it) }
         }
         val demands = lines.groupBy { speakerOf(it) }.filterKeys { it !in moved && it >= 0 }.map { (speaker, own) ->
-            val locked = own.any { l -> direction.take(l, options)?.let { storedAny(it) } == true }
+            val locked = own.any { l -> directedTake(l, options)?.let { storedAny(it) } == true }
             SpeakerDemand(speaker, own.sumOf { batchWeight(it.text) }, batchJobs(jobsOf(setOf(speaker)), order).size, locked)
         }
         val backup = planBackupSpeakers(demands, capacityRequests) { set -> batchJobs(jobsOf(set), order).size }
@@ -300,7 +350,7 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
      */
     fun moveAllToBackup(options: GeminiOptions) {
         val lines = plan(options, preview = false).lines
-        val pending = lines.filter { l -> direction.take(l, options)?.let { !storedAny(it) } == true }.map { speakerOf(it) }.toSet()
+        val pending = lines.filter { l -> directedTake(l, options)?.let { !storedAny(it) } == true }.map { speakerOf(it) }.toSet()
         val added = pending - moved
         if (added.isEmpty()) return
         moved += added
@@ -314,7 +364,7 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
     }
 
     fun plan(options: GeminiOptions, preview: Boolean): DubPlan {
-        val lines = source.plan.lines.filter { direction.take(it, options) != null }
+        val lines = source.plan.lines.filter { directedTake(it, options) != null }
         if (lines.isEmpty()) throw DubFailure(DubIssue.NO_SUBTITLES)
         val plan = source.plan.copy(lines = lines)
         return if (preview) direction.preview(plan) else plan
@@ -333,7 +383,7 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         val seen = mutableSetOf<GeminiTake>()
         val jobs = plan(options, preview = false).lines.mapNotNull { line ->
             if (speakerOf(line) in moved) return@mapNotNull null
-            val take = direction.take(line, options) ?: return@mapNotNull null
+            val take = directedTake(line, options) ?: return@mapNotNull null
             if (!seen.add(take) || cache[take] != null || store.takeOrNull(take) != null) null else TtsJob(line.number, take)
         }
         if (jobs.isEmpty()) return null
@@ -502,7 +552,7 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
                               fallback: GeminiSpeechFallback?, quotaWait: GeminiQuotaWait?): SpeechPcmHint {
         val ctx = currentCoroutineContext()
         ctx.ensureActive()
-        val base = direction.take(line, options) ?: throw DubFailure(DubIssue.SYNTHESIS, line.number)
+        val base = directedTake(line, options) ?: throw DubFailure(DubIssue.SYNTHESIS, line.number)
         // A moved speaker's lines are saved apart from the Gemini ones, so the two voices are never mixed up.
         val onBackup = fallback != null && speakerOf(line) in moved
         var take = if (onBackup) base.asBackupTake() else base

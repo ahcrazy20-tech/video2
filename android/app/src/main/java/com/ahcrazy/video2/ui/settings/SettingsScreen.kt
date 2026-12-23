@@ -97,6 +97,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
     val backgroundPlayback by app.settings.backgroundPlayback.collectAsStateWithLifecycle(true)
     val cinematic by app.settings.cinematicEffects.collectAsStateWithLifecycle(true)
     val dubScript by app.settings.dubScript.collectAsStateWithLifecycle(true)
+    val dubDirector by app.settings.dubDirector.collectAsStateWithLifecycle(true)
     val dubMeaning by app.settings.dubMeaningCheck.collectAsStateWithLifecycle(true)
     val usageReport by app.settings.dailyUsageReport.collectAsStateWithLifecycle(true)
     val autoPip by app.settings.autoPip.collectAsStateWithLifecycle(true)
@@ -271,6 +272,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                         fontSize = 11.sp, color = V2.TextDim)
                     ToggleRow(if (ar) "مؤثرات الدبلجة السينمائية" else "Cinematic dubbing effects", cinematic) { scope.launch { app.settings.setCinematicEffects(it) } }
                     ToggleRow(if (ar) "سيناريو دبلجة بلغة منطوقة (طلبات نصية)" else "Spoken dubbing script (text requests)", dubScript) { scope.launch { app.settings.setDubScript(it) } }
+                    ToggleRow(if (ar) "مخرج الدبلجة: تعليمات أداء لكل مشهد (طلبات نصية)" else "Dubbing director: acting notes per scene (text requests)", dubDirector) { scope.launch { app.settings.setDubDirector(it) } }
                     ToggleRow(if (ar) "فحص المعنى وإصلاح الأسطر" else "Meaning check and line repair", dubMeaning) { scope.launch { app.settings.setDubMeaningCheck(it) } }
                     SelfTestCard(ar)
                     var autopilot by remember { mutableStateOf(com.ahcrazy.video2.data.dubbing.Autopilot.enabled(ctx)) }

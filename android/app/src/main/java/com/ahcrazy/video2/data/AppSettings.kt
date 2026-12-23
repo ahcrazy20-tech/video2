@@ -37,6 +37,7 @@ class AppSettings(private val ctx: Context) {
         val USAGE_REPORT = booleanPreferencesKey("diag.dailyUsageReport")
         val CINEMATIC = booleanPreferencesKey("dub.cinematicEffects")
         val DUB_SCRIPT = booleanPreferencesKey("dub.scriptAdapt")
+        val DUB_DIRECTOR = booleanPreferencesKey("dub.directorNotes")
         val DUB_MEANING = booleanPreferencesKey("dub.meaningCheck")
         val CRASH_REPORTS = booleanPreferencesKey("diag.crashReports")
         fun resolver(type: ResolverType) = stringPreferencesKey("dl.external.${type.name.lowercase()}")
@@ -85,6 +86,9 @@ class AppSettings(private val ctx: Context) {
     /** Rewrite the translation as a spoken dubbing script before the voices (text requests only). */
     val dubScript: Flow<Boolean> = ctx.dataStore.data.map { it[K.DUB_SCRIPT] ?: true }
     suspend fun setDubScript(v: Boolean) = ctx.dataStore.edit { it[K.DUB_SCRIPT] = v }
+    /** One acting direction per run of lines (scene-aware delivery) sent to the Gemini voices as their style. Off keeps the twelve stock tones. */
+    val dubDirector: Flow<Boolean> = ctx.dataStore.data.map { it[K.DUB_DIRECTOR] ?: true }
+    suspend fun setDubDirector(v: Boolean) = ctx.dataStore.edit { it[K.DUB_DIRECTOR] = v }
     /** Compare each spoken line with the source line and repair lines whose meaning drifted. */
     val dubMeaningCheck: Flow<Boolean> = ctx.dataStore.data.map { it[K.DUB_MEANING] ?: true }
     suspend fun setDubMeaningCheck(v: Boolean) = ctx.dataStore.edit { it[K.DUB_MEANING] = v }
