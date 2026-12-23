@@ -373,8 +373,8 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
             if (e.status == 429 && q != null) {
                 val reset = nextGeminiDailyReset(System.currentTimeMillis())
                 when {
-                    q.kind == GeminiQuotaKind.PROJECT || q.projectWide -> GeminiDubModel.entries.forEach { l.parkModel(slot, it.id, reset) }
-                    q.kind == GeminiQuotaKind.DAILY || q.kind == GeminiQuotaKind.ZERO -> l.parkModel(slot, model.id, reset)
+                    q.kind == GeminiQuotaKind.PROJECT || q.projectWide -> GeminiDubModel.entries.forEach { l.parkModel(slot, it.id, reset, "project") }
+                    q.kind == GeminiQuotaKind.DAILY || q.kind == GeminiQuotaKind.ZERO -> l.parkModel(slot, model.id, reset, if (q.kind == GeminiQuotaKind.ZERO) "zero" else "daily")
                 }
             }
             throw e

@@ -159,7 +159,8 @@ internal fun UsageScreen(ar: Boolean, ledger: UsageLedger?, probe: (suspend () -
                 if (parked.isEmpty()) Text(if (ar) "ولا واحد." else "None.", fontSize = 12.sp, color = V2.TextDim)
                 val hours = { until: Long -> ((until - System.currentTimeMillis()) / 3_600_000L).coerceAtLeast(0) }
                 parked.forEach { (key, model, until) ->
-                    Text("${keyName(key, ar)} · $model · " + (if (ar) "يرجع بعد ${hours(until)} ساعة" else "back in ${hours(until)} h"), fontSize = 12.sp)
+                    Text("${keyName(key, ar)} · $model · " + (if (ar) "يرجع بعد ${hours(until)} ساعة" else "back in ${hours(until)} h") +
+                        ledger.parkedReason(key, model).takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty(), fontSize = 12.sp)
                 }
                 OutlinedButton(onClick = {
                     ledger.clearToday()

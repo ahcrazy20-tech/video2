@@ -30,6 +30,7 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
     private val lock = Any()
     private val counts = HashMap<String, IntArray>() // "STAGE|key|model" -> ok, limited, error
     private val parked = HashMap<String, Long>()     // "key|model" -> until (ms)
+    private val parkedWhy = HashMap<String, String>() // "key|model" -> why it rests (short plain words, never a key)
     private val notes = HashMap<String, String>()   // "STAGE|key|model" -> last error reason (short, never a key)
     private val log = ArrayDeque<String>()          // newest last: "epochMs|STAGE|key|model|note"
     private val history = LinkedHashMap<String, Int>() // "yyyy-MM-dd" -> requests that day (finished days only)
@@ -49,6 +50,7 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
             JSONObject(p.getString("counts", "{}") ?: "{}").let { o -> o.keys().forEach { k -> o.getJSONArray(k).let { a ->
                 counts[k] = intArrayOf(a.optInt(0), a.optInt(1), a.optInt(2)) } } }
             JSONObject(p.getString("parked", "{}") ?: "{}").let { o -> o.keys().forEach { k -> parked[k] = o.optLong(k) } }
+            JSONObject(p.getString("parkedWhy", "{}") ?: "{}").let { o -> o.keys().forEach { k -> parkedWhy[k] = o.optString(k) } }
             org.json.JSONArray(p.getString("log", "[]") ?: "[]").let { a -> for (i in 0 until a.length()) log.addLast(a.optString(i)) }
             JSONObject(p.getString("history", "{}") ?: "{}").let { o -> o.keys().forEach { k -> history[k] = o.optInt(k) } }
             JSONObject(p.getString("notes", "{}") ?: "{}").let { o -> o.keys().forEach { k -> notes[k] = o.optString(k) } }
@@ -66,6 +68,7 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
         }
         val n = now()
         parked.entries.removeAll { it.value <= n }
+        parkedWhy.keys.removeAll { it !in parked }
     }
 
     private fun save() {
@@ -73,6 +76,7 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
         val c = JSONObject().also { o -> counts.forEach { (k, v) -> o.put(k, org.json.JSONArray(v.toList())) } }
         val q = JSONObject().also { o -> parked.forEach { (k, v) -> o.put(k, v) } }
         p.edit().putString("day", day).putString("counts", c.toString()).putString("parked", q.toString())
+            .putString("parkedWhy", JSONObject().also { o -> parkedWhy.forEach { (k, v) -> o.put(k, v) } }.toString())
             .putString("log", org.json.JSONArray(log.toList()).toString())
             .putString("history", JSONObject().also { o -> history.forEach { (k, v) -> o.put(k, v) } }.toString())
             .putString("notes", JSONObject().also { o -> notes.forEach { (k, v) -> o.put(k, v) } }.toString()).apply()
@@ -143,11 +147,17 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
 
     // ---- shared knowledge of exhausted key+model pairs ----
     /** Parks [model] on [key] and on every key of the same project, for every stage. */
-    fun parkModel(key: String, model: String, untilMs: Long) = synchronized(lock) {
+    fun parkModel(key: String, model: String, untilMs: Long, why: String = "") = synchronized(lock) {
         rollover()
-        (peers(key) + key).distinct().forEach { parked["$it|$model"] = maxOf(parked["$it|$model"] ?: 0L, untilMs) }
+        (peers(key) + key).distinct().forEach {
+            val id = "$it|$model"
+            if ((parked[id] ?: 0L) <= untilMs) { parked[id] = untilMs; if (why.isNotEmpty()) parkedWhy[id] = if (it == key) why else "$why (${usageKey(key)})" }
+        }
         save()
     }
+
+    /** Why a key+model rests, in plain words ("" when the parking stage did not say). */
+    fun parkedReason(key: String, model: String): String = synchronized(lock) { parkedWhy["$key|$model"].orEmpty() }
 
     fun isModelParked(key: String, model: String): Boolean = synchronized(lock) {
         rollover(); (parked["$key|$model"] ?: 0L) > now()
@@ -157,7 +167,7 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
         rollover(); parked.map { (k, v) -> Triple(k.substringBefore('|'), k.substringAfter('|'), v) }.sortedBy { it.first }
     }
 
-    fun clearToday() = synchronized(lock) { counts.clear(); parked.clear(); notes.clear(); log.clear(); save() }
+    fun clearToday() = synchronized(lock) { counts.clear(); parked.clear(); parkedWhy.clear(); notes.clear(); log.clear(); save() }
 }
 
 /** The app-wide ledger; null in unit tests, where recording and limits are skipped. */
