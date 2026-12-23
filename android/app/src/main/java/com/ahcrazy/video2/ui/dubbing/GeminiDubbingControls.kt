@@ -418,11 +418,9 @@ private fun SpeedControls(ar: Boolean, state: GeminiPanelState, options: GeminiO
     Text(if (ar) "كل مفتاح مع كل موديل صوت بيشتغل في «مسار» لوحده وله حدّه المستقل. المسارات بتشتغل مع بعض وبتسحب من نفس قايمة السطور، فالسرعة بتزيد مع عدد المسارات."
         else "Each key with each speech model is its own lane with its own limit. Lanes run together and pull lines from one shared list, so speed grows with the number of lanes.",
         style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
-    val speechOn = listOf(options.speechFlash, options.speechLite, options.speech31, options.speech25).count { it }
+    val speechOn = listOf(options.speechFlash, options.speechLite).count { it }
     GeminiToggle("speechFlash", "gemini-3.8-flash-tts", options.speechFlash, enabled && (speechOn > 1 || !options.speechFlash)) { onOptions(options.copy(speechFlash = it)) }
     GeminiToggle("speechLite", "gemini-3.8-flash-lite-tts", options.speechLite, enabled && (speechOn > 1 || !options.speechLite)) { onOptions(options.copy(speechLite = it)) }
-    GeminiToggle("speech25", "gemini-2.5-flash-preview-tts", options.speech25, enabled && (speechOn > 1 || !options.speech25)) { onOptions(options.copy(speech25 = it)) }
-    GeminiToggle("speech31", "gemini-3.1-flash-tts-preview", options.speech31, enabled && (speechOn > 1 || !options.speech31)) { onOptions(options.copy(speech31 = it)) }
     // Measured on real free-tier keys: every speech model allows 10 requests a day per key (one request = one line)
     // and only 3 a minute. So a day's capacity is about keys x models x 10 lines; the rest resumes after the reset.
     val keyCount = maxOf(state.keyCount, state.keys.size, 1)

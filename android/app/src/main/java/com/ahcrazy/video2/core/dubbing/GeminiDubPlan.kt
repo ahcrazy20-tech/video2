@@ -116,7 +116,7 @@ internal data class GeminiDirection(val cast: List<GeminiCharacter>, val matches
 internal data class GeminiOptions(val allowAudio: Boolean, val allowText: Boolean, val egyptianArabic: Boolean,
                                   val reactions: Boolean = true, val allowModelFallback: Boolean = true,
                                   /** Speech speed-up: how many (key, model) lanes run at once, which speech models, and one-model-per-speaker. */
-                                  val parallelLanes: Int = 40, val speechFlash: Boolean = true, val speechLite: Boolean = true, val speech31: Boolean = true, val speech25: Boolean = true,
+                                  val parallelLanes: Int = 40, val speechFlash: Boolean = true, val speechLite: Boolean = true, val speech31: Boolean = false, val speech25: Boolean = false,
                                   val mixModels: Boolean = false,
                                   /** What to do when Gemini's speech quota runs out part-way: hand over to a backup voice now, or wait and retry Gemini. */
                                   val quotaMode: QuotaMode = QuotaMode.SWITCH, val quotaWaitMinutes: Int = DEFAULT_QUOTA_WAIT_MINUTES) {

@@ -12,10 +12,14 @@ import org.json.JSONObject
 import kotlin.math.ceil
 
 /** Allowlist from the Gemini Developer API Free Tier, not a promise of quota or price for a given key. */
-internal enum class GeminiDubModel(val id: String) {
+internal enum class GeminiDubModel(val id: String, val retired: Boolean = false) {
     TRANSCRIBE("gemini-3.5-transcribe"), DIRECT("gemini-3.8-flash"), SPEAK("gemini-3.8-flash-tts"),
-    DIRECT_LITE("gemini-3.5-flash-lite"), SPEAK_LITE("gemini-3.8-flash-lite-tts"), SPEAK_31("gemini-3.1-flash-tts-preview"), SPEAK_25("gemini-2.5-flash-preview-tts"),
-    DIRECT_36("gemini-3.6-flash"),
+    DIRECT_LITE("gemini-3.5-flash-lite"), SPEAK_LITE("gemini-3.8-flash-lite-tts"), 
+    // Google shut both previews down on 17 Nov 2026 (ai.google.dev/gemini-api/docs/deprecations): never used, kept so old saved choices still parse.
+    SPEAK_31("gemini-3.1-flash-tts-preview", retired = true), SPEAK_25("gemini-2.5-flash-preview-tts", retired = true),
+    DIRECT_36("gemini-3.6-flash");
+
+    companion object { val live: List<GeminiDubModel> = entries.filterNot { it.retired } }
 }
 
 internal enum class GeminiTask(val primary: GeminiDubModel, val alternate: GeminiDubModel, val extra: GeminiDubModel? = null) {

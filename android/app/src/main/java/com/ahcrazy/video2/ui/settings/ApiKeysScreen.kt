@@ -80,7 +80,9 @@ private val keyNotes = (2..10).associate { "gemini$it" to backupGeminiNote } + m
     "assemblyai" to ("رصيد مجاني بدون بطاقة" to "Free credit, no card"),
 )
 
-internal class GeminiKeyChecks(val models: suspend () -> List<GeminiDubModel>, val speech: suspend () -> Unit)
+internal class GeminiKeyChecks(val models: suspend () -> List<GeminiDubModel>, val speech: suspend () -> Unit,
+                               /** One line of "model: ms" for the models the last [models] call reached (empty when none). */
+                               val timings: () -> String = { "" })
 private data class KeyTestNotice(val message: String, val ok: Boolean = false)
 
 private fun keyTitle(ar: Boolean) = if (ar) "مفاتيح الـAPI" else "API keys"
@@ -377,15 +379,16 @@ private fun KeyEditor(ar: Boolean, provider: KeyProvider, saved: Boolean, busy: 
                         else "Speech test passed. Gemini generated the sample; this doesn't guarantee quota for the whole video.", true)
                 } else {
                     val missing = client.models()
-                    if (missing.isEmpty()) KeyTestNotice(if (ar) "المفتاح صالح: Google قبلته وموديلات الدبلجة ظاهرة. حصة التوليد لسه ما اتفحصتش."
-                        else "Key valid: Google accepted it and the dubbing models are visible. Generation quota hasn't been tested.", true)
+                    val times = client.timings().let { if (it.isBlank()) "" else "\n" + it }
+                    if (missing.isEmpty()) KeyTestNotice((if (ar) "المفتاح صالح: Google قبلته وموديلات الدبلجة ظاهرة. حصة التوليد لسه ما اتفحصتش."
+                        else "Key valid: Google accepted it and the dubbing models are visible. Generation quota hasn't been tested.") + times, true)
                     else {
                         val names = missing.joinToString(", ") { "\u2066${it.id}\u2069" }
-                        val accepted = missing.size < GeminiDubModel.entries.size
+                        val accepted = missing.size < GeminiDubModel.live.size
                         val result = if (ar) "موديلات مش متاحة للمشروع: $names" else "Models unavailable to this project: $names"
                         val prefix = if (!accepted) "" else if (ar) "Google قبلت المفتاح. الإتاحة مش ضمان لحصة التوليد.\n" else
                             "Google accepted the key. Model visibility doesn't guarantee generation quota.\n"
-                        KeyTestNotice(prefix + result, GeminiTask.entries.none { it.primary in missing })
+                        KeyTestNotice(prefix + result + times, GeminiTask.entries.none { it.primary in missing })
                     }
                 }
             } catch (e: CancellationException) { throw e }
