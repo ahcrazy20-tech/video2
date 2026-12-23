@@ -170,7 +170,7 @@ class ParallelDubbingTest {
         assertEquals(listOf(1, 4), requests) // two requests for five lines
     }
 
-    @Test fun aBatchThatCannotBeSplitIsAskedForLineByLine() = runBlocking<Unit> {
+    @Test fun aBatchThatCannotBeSplitIsAskedAgainAsHalvesAndAPairLineByLine() = runBlocking<Unit> {
         val clock = Clock()
         val requests = mutableListOf<List<Int>>()
         val stored = mutableListOf<Int>()
@@ -179,7 +179,19 @@ class ParallelDubbingTest {
         assertEquals((1..3).toSet(), outcome.done)
         assertEquals(listOf(1, 2, 3), stored.sorted())
         assertEquals(listOf(1, 2, 3), requests.first())
-        assertEquals(setOf(listOf(1), listOf(2), listOf(3)), requests.drop(1).toSet())
+        // three lines -> a pair and a single; the pair cannot be split either, so its two lines are asked for one by one
+        assertEquals(setOf(listOf(1, 2), listOf(3), listOf(1), listOf(2)), requests.drop(1).toSet())
+    }
+
+    @Test fun aRejectedBatchCostsTwoRequestsNotOnePerLineWhenTheHalvesAreCutRight() = runBlocking<Unit> {
+        val clock = Clock()
+        val requests = mutableListOf<List<Int>>()
+        val outcome = scheduler(clock, listOf(TtsLane(0, flash))).run(listOf(batchOf(1, 2, 3, 4, 5, 6)), { j, _ -> requests += j.numbers; ok },
+            { j, _ -> if (j.isBatch && j.numbers.size > 3) throw BatchSplitFailure(j.members) })
+        assertEquals((1..6).toSet(), outcome.done)
+        assertEquals(listOf(listOf(1, 2, 3, 4, 5, 6), listOf(1, 2, 3), listOf(4, 5, 6)), requests)
+        assertEquals(1, outcome.batchesRejected)
+        assertEquals(2, outcome.batchesCut)
     }
 
     @Test fun afterTwoUnsplittableBatchesTheWaitingBatchesAreTakenApartToo() = runBlocking<Unit> {
