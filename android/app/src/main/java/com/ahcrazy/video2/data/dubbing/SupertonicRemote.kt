@@ -21,7 +21,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Speaks one prepared line with the offline voices. */
 internal interface SupertonicVoice : AutoCloseable {
-    fun speak(prepared: String, voice: String, output: File, check: () -> Unit = {})
+    /** [slotSeconds] > 0: the room the line has; the voice then speaks at the pace that fits it (within natural limits). */
+    fun speak(prepared: String, voice: String, output: File, check: () -> Unit = {}, slotSeconds: Double = 0.0)
 }
 
 /** The voice process died (a crash in the native model runtime) instead of answering. */
@@ -60,7 +61,7 @@ internal class SupertonicService : Service() {
                     MSG_SPEAK -> {
                         val wanted = data.getInt("level")
                         if (engine == null || level != wanted) { engine?.close(); engine = SupertonicEngine(applicationContext, wanted); level = wanted }
-                        engine!!.speak(data.getString("text")!!, data.getString("voice")!!, File(data.getString("out")!!))
+                        engine!!.speak(data.getString("text")!!, data.getString("voice")!!, File(data.getString("out")!!), slotSeconds = data.getDouble("slot", 0.0))
                         answer.data = Bundle().apply { putBoolean("ok", true) }
                     }
                     MSG_EMBED -> {
@@ -171,9 +172,9 @@ internal open class OnnxRemote(context: Context) : AutoCloseable {
 internal class SupertonicRemote(context: Context) : OnnxRemote(context), SupertonicVoice {
     private val level = SupertonicSafety.level(app)
 
-    override fun speak(prepared: String, voice: String, output: File, check: () -> Unit) {
+    override fun speak(prepared: String, voice: String, output: File, check: () -> Unit, slotSeconds: Double) {
         request(SupertonicService.MSG_SPEAK, Bundle().apply {
-            putString("text", prepared); putString("voice", voice); putString("out", output.absolutePath); putInt("level", level)
+            putString("text", prepared); putString("voice", voice); putString("out", output.absolutePath); putInt("level", level); putDouble("slot", slotSeconds)
         }, check)
     }
 }

@@ -5,6 +5,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
+import com.ahcrazy.video2.core.dubbing.DUB_SAMPLE_RATE
 import com.ahcrazy.video2.core.dubbing.DubLine
 import com.ahcrazy.video2.core.dubbing.GeminiDirection
 import com.ahcrazy.video2.core.dubbing.GeminiRegister
@@ -66,7 +67,7 @@ internal class SupertonicEngine(context: Context, private val level: Int = 0) : 
     }
 
     /** Speaks [prepared] (see [SupertonicText.prepare]) into a 16-bit mono WAV. */
-    @Synchronized fun speak(prepared: String, voice: String, output: File, speed: Float = 1.05f, steps: Int = 8, check: () -> Unit = {}) {
+    @Synchronized fun speak(prepared: String, voice: String, output: File, speed: Float = 1.05f, steps: Int = 8, check: () -> Unit = {}, slotSeconds: Double = 0.0) {
         val ids = prepared.map { c -> indexer.optLong(c.code, -1L) }.filter { it >= 0 }.toLongArray()
         require(ids.isNotEmpty()) { "no speakable text" }
         val (ttl, dp) = style(voice)
@@ -77,7 +78,11 @@ internal class SupertonicEngine(context: Context, private val level: Int = 0) : 
         OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(1, length)).use { textIds ->
             floats(FloatArray(ids.size) { 1f }, 1, 1, length).use { textMask ->
                 val seconds = durations.run(mapOf("text_ids" to textIds, "style_dp" to dp, "text_mask" to textMask)).use { result ->
-                    (result[0] as OnnxTensor).floatBuffer.get(0) / speed
+                    val predicted = (result[0] as OnnxTensor).floatBuffer.get(0)
+                    // A slot is given: speak at the pace that fits it (never slower than a relaxed 0.92x, never faster than 1.3x),
+                    // so the later pitch-keeping squeeze has little left to do and the voice stays natural.
+                    val pace = if (slotSeconds > 0.2) (predicted / slotSeconds).toFloat().coerceIn(0.92f, 1.3f) else speed
+                    predicted / pace
                 }
                 check()
                 val samples = (seconds * rate).toInt().coerceIn(1, rate * 60)
@@ -146,7 +151,7 @@ internal class SupertonicSpeechFallback(private val engine: SupertonicVoice, pri
         withContext(Dispatchers.Default) {
             val job = coroutineContext
             engine.speak(SupertonicText.prepare(text, edgeLanguageOf(spoken)), SupertonicText.voiceName(feminine, speaker, sameGender),
-                output, check = { job.ensureActive() })
+                output, check = { job.ensureActive() }, slotSeconds = line.frames.toDouble() / DUB_SAMPLE_RATE)
         }
         return SpeechPcmHint.HEADER
     }
