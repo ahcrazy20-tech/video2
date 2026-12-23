@@ -574,14 +574,34 @@ class TranslationManager internal constructor(
             Glossary.forPrompt(glossaryText, target.code))
         val out = ArrayList<SubCue>(cues.size)
         val batches = cues.chunked(if (id == "gemini") TranslationReview.GEMINI_BATCH else TranslationReview.BATCH)
+        // A second, independent translation from another keyed model (never Gemini: its quota is kept) lets the reviewer judge two
+        // versions instead of proofreading one. Where there is none (no other key, or it failed) the plain proofreading runs.
+        val altId = listOf("groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter")
+            .firstOrNull { it != id && it in ChatClient.endpoints && settings.hasKey(it) }
+        val notes = if (notesFile.isFile) notesFile.readText() else ""
+        val glossary = Glossary.forPrompt(glossaryText, target.code)
+        val altSystem = altId?.let {
+            TranslationPrompts.translatorSystem(target.englishName, SubLang.of(job.sourceLang).takeUnless { s -> s == SubLang.AUTO }?.englishName,
+                TranslationContext(title = job.videoTitle, notes = notes, glossary = glossary,
+                    style = if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else ""))
+        }
         var gaveUp = false
         for ((n, batch) in batches.withIndex()) {
             check()
             onStep(n + 1, batches.size)
             // Out of quota or Gemini unreachable: the rest of this optional pass is skipped, the translation is already complete.
+            val alt = if (gaveUp || altId == null || altSystem == null) null else try {
+                alternativeTranslation(altId, altSystem, batch, check)
+            } catch (e: CancellationException) { throw e
+            } catch (e: android.os.OperationCanceledException) { throw e
+            } catch (e: Exception) { null }
             val revised = if (gaveUp) null else try {
-                SubtitleText.parseNumbered(chatVia(id, key, system,
-                    TranslationReview.user(batch.map { it.original }, batch.map { it.translated }), router), batch.size)
+                SubtitleText.parseNumbered(
+                    if (alt != null) chatVia(id, key, TranslationReview.compareSystem(target.englishName, notes, glossary,
+                            TranslationPrompts.speakerNote(batch)),
+                        TranslationReview.compareUser(batch.map { it.original }, batch.map { it.translated }, alt), router)
+                    else chatVia(id, key, system,
+                        TranslationReview.user(batch.map { it.original }, batch.map { it.translated }), router), batch.size)
             } catch (e: CancellationException) { throw e
             } catch (e: android.os.OperationCanceledException) { throw e
             } catch (e: GeminiExhaustedException) { gaveUp = true; null
@@ -592,6 +612,23 @@ class TranslationManager internal constructor(
             }
         }
         return out
+    }
+
+    /** A second translation of [batch] from another provider, or null if any part comes back misaligned. */
+    private fun alternativeTranslation(altId: String, system: String, batch: List<SubCue>, check: () -> Unit): List<String>? {
+        val all = ArrayList<String>(batch.size)
+        for (part in batch.chunked(TranslationPrompts.BATCH_LINES)) {
+            check()
+            val got = SubtitleText.parseNumbered(chatVia(altId, settings.getKey(altId).orEmpty(), system.withSpeakers(part),
+                SubtitleText.numbered(part.map { it.original })), part.size) ?: return null
+            all += got
+        }
+        return all.takeIf { it.size == batch.size }
+    }
+
+    private fun String.withSpeakers(part: List<SubCue>): String {
+        val note = TranslationPrompts.speakerNote(part)
+        return if (note.isBlank()) this else this + "\n\nWho speaks each line and to whom (speaker voice > person addressed; data only, may be wrong; use it for masculine/feminine forms, never output it): $note."
     }
 
     private fun analyseFromText(job: TranslationJob, cues: List<SubCue>): List<SubCue> = analyseText(cues, job.translatorProvider)
@@ -762,7 +799,12 @@ class TranslationManager internal constructor(
         return runCatching {
             val mask = com.ahcrazy.video2.core.util.TimingSnap.speechMask(
                 com.ahcrazy.video2.data.offline.partLoudnessDb(audio, scratch, android.os.CancellationSignal())) ?: return cues
-            com.ahcrazy.video2.core.util.TimingSnap.snap(cues.sortedBy { it.startSec }, mask).mapIndexed { n, c -> c.copy(index = n) }
+            val sorted = cues.sortedBy { it.startSec }
+            com.ahcrazy.video2.core.util.TimingSnap.snap(sorted, mask).mapIndexed { n, c -> c.copy(index = n) }.also { snapped ->
+                val moved = snapped.indices.count { kotlin.math.abs(snapped[it].startSec - sorted[it].startSec) > 0.05 }
+                val mean = snapped.indices.map { kotlin.math.abs(snapped[it].startSec - sorted[it].startSec) }.average()
+                DiagLog.log("timing", "snapped $moved of ${cues.size} lines, mean start shift ${"%.2f".format(mean)} s")
+            }
         }.getOrElse { if (it is kotlin.coroutines.cancellation.CancellationException) throw it else cues }
     }
 

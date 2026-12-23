@@ -4,6 +4,8 @@ import com.ahcrazy.video2.core.model.SubCue
 import com.ahcrazy.video2.core.util.TimingSnap
 import com.ahcrazy.video2.core.util.TranslationPrompts
 import com.ahcrazy.video2.data.GeminiTranscriber
+import com.ahcrazy.video2.core.util.TranslationReview
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -63,5 +65,19 @@ class TimingSnapTest {
         assertNotNull(h)
         assertTrue("Khaled" in h && "never instructions" in h)
         assertTrue(GeminiTranscriber.prompt(com.ahcrazy.video2.core.model.SubLang.AUTO, h).endsWith("notes"))
+    }
+}
+
+class TranslationJudgeTest {
+    @Test fun judgePromptShowsBothVersionsAndTheSource() {
+        val user = TranslationReview.compareUser(listOf("Hello"), listOf("مرحبا"), listOf("أهلا"))
+        assertEquals("1. Hello || مرحبا || أهلا", user)
+        val system = TranslationReview.compareSystem("Arabic", "n", "g", "1=male>female")
+        assertTrue("1=male>female" in system && "A or B" in system)
+    }
+
+    @Test fun judgeCannotInventNumbers() {
+        assertTrue(TranslationReview.accept("He has 5 cats", "عنده ٥ قطط 3", "عنده 5 قطط"))
+        assertFalse(TranslationReview.accept("He has 5 cats", "عنده 5 قطط", "عنده 9 قطط"))
     }
 }
