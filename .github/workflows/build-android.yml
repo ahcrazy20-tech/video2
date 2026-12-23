@@ -69,6 +69,25 @@ jobs:
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
+      # The same APK is started on an emulator by the "emulator" job below (instrumented tests, not unit tests).
+      - name: Build instrumented test APK
+        continue-on-error: true
+        run: |
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew :app:assembleDebugAndroidTest --stacktrace
+          else
+            gradle :app:assembleDebugAndroidTest --stacktrace
+          fi
+
+      - name: Upload instrumented test APK
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: Video2-Android-test
+          path: android/app/build/outputs/apk/androidTest/debug/*.apk
+          if-no-files-found: error
+
       - name: Publish GitHub release (main only)
         if: github.ref == 'refs/heads/main'
         env:
@@ -80,3 +99,47 @@ jobs:
           gh release create "android-v${{ github.run_number }}" Video2-android.apk \
             --title "Android build ${{ github.run_number }}" \
             --notes "$(printf 'Automatic build of %s\n\nsha256: %s' '${{ github.sha }}' "$SHA")" --latest=false
+
+  # Starts the real app on an Android emulator and runs the instrumented tests. Informational for now (never blocks a
+  # merge): the APK only carries arm64 libraries, so this job also shows whether an x86 emulator can run it at all.
+  emulator:
+    name: Emulator smoke run
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - name: Download APKs
+        uses: actions/download-artifact@v4
+        with:
+          path: apks
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run instrumented tests on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: |
+            adb install -r apks/Video2-Android/*.apk
+            adb install -r apks/Video2-Android-test/*.apk
+            adb shell am instrument -w -r com.ahcrazy.video2.test/androidx.test.runner.AndroidJUnitRunner | tee instrument.txt
+            adb logcat -d -t 400 > logcat.txt
+            grep -q "OK (" instrument.txt
+
+      - name: Upload emulator logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-logs
+          path: |
+            instrument.txt
+            logcat.txt
+          if-no-files-found: ignore

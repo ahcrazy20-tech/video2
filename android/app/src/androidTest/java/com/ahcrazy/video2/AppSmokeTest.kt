@@ -1,0 +1,55 @@
+package com.ahcrazy.video2
+
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.ahcrazy.video2.core.dubbing.DUB_SAMPLE_RATE
+import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
+import com.ahcrazy.video2.core.dubbing.TimedDubWav
+import com.ahcrazy.video2.core.dubbing.planDub
+import com.ahcrazy.video2.core.model.SubCue
+import com.ahcrazy.video2.data.dubbing.renderDub
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.io.RandomAccessFile
+
+/**
+ * Runs on a real Android (an emulator in CI), not on the JVM: what Robolectric cannot show. The app must start and stay up,
+ * and the dub renderer (SonicAudioProcessor, file I/O) must produce a finished track for a short scene with a fake voice.
+ */
+@RunWith(AndroidJUnit4::class)
+class AppSmokeTest {
+    @Test fun appStartsAndStaysUp() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            Thread.sleep(8_000)
+            assertNotEquals(Lifecycle.State.DESTROYED, scenario.state)
+        }
+    }
+
+    @Test fun dubRenderFinishesAShortSceneOnADevice() {
+        val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.resolve("smoke-dub").apply { deleteRecursively(); mkdirs() }
+        val cues = listOf(SubCue(0, 0.5, 2.5, "first line"), SubCue(1, 3.0, 5.0, "second line"), SubCue(2, 5.2, 6.5, "third line"))
+        val plan = planDub(cues, 8.0)
+        val out = File(dir, "dub.wav")
+        var spoken = 0
+        val report = runBlocking {
+            renderDub(plan, out, File(dir, "cue.wav"), { _, file ->
+                spoken++
+                // 1.5 s of tone: longer than the first slot allows at natural pace, so the speed-up path runs too.
+                val tone = ShortArray(DUB_SAMPLE_RATE * 3 / 2) { i -> (9_000 * Math.sin(2 * Math.PI * 220 * i / DUB_SAMPLE_RATE)).toInt().toShort() }
+                RandomAccessFile(file, "rw").use { s -> TimedDubWav(s, tone.size.toLong()).apply { add(0L, tone); finish() } }
+                SpeechPcmHint.HEADER
+            })
+        }
+        assertEquals(3, spoken)
+        assertTrue(report.skipped.isEmpty() && report.unspoken.isEmpty())
+        assertTrue("dub track should be about 8 s of 16-bit mono", out.length() > 8L * DUB_SAMPLE_RATE * 2 - 4_000)
+        dir.deleteRecursively()
+    }
+}
