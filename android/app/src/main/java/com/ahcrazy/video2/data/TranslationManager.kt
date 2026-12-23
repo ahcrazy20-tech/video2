@@ -468,11 +468,14 @@ class TranslationManager internal constructor(
                         if (ev !is GeminiTranslateEvent.Waiting) lastGemini.set(ev)
                         patch(job.id, progressOnly = true) { it.copy(message = status(ev)) }
                     }
+                    val pastLines = com.ahcrazy.video2.core.util.SeriesLines(File(root, "series-lines")).recall(job.videoTitle)
                     CloudSpeed.mapParallel(batches, limit = if (router.hasKeys) (router.projectCount * 2).coerceIn(CloudSpeed.PARALLEL, 12) else CloudSpeed.PARALLEL) { _, range ->
                         // Copies: other batches are being saved while this one is still being filled.
                         val pending = range.map { cues[it] }.filter { !done.containsKey(it.index) }.map { it.copy() }
                         translateCloud(pending, SubLang.of(job.sourceLang), target, TranslatorProvider.of(job.translatorProvider),
-                            TranslationPrompts.around(cues, range.first(), range.last(), base), usage = usage, gemini = router,
+                            TranslationPrompts.around(cues, range.first(), range.last(), base)
+                                .let { it.copy(similar = TranslationPrompts.similarNote(pastLines, pending.map { c -> c.original })) },
+                            usage = usage, gemini = router,
                             fallbackAfterGemini = choices.getBoolean("fallback-${job.id}", false))
                         synchronized(lock) {
                             pending.forEach { done[it.index] = it }
@@ -507,6 +510,7 @@ class TranslationManager internal constructor(
                     ensureActive()
                     patch(job.id) { it.copy(phase = TranslationPhase.SAVING, progress = 0.97) }
                     exportSubtitles(job, video.localPath, cues, target)
+                    com.ahcrazy.video2.core.util.SeriesLines(File(root, "series-lines")).remember(job.videoTitle, cues)
                     dir.listFiles { f -> f.name.startsWith("hls-audio.") }?.forEach { it.delete() }
                     patch(job.id) { it.copy(phase = TranslationPhase.DONE, progress = 1.0, cueCount = cues.size, message = usage.summary()) }
                     choices.edit().remove("autoresume-${job.id}").apply()
