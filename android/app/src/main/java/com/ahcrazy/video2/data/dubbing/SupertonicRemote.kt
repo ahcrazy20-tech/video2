@@ -47,19 +47,29 @@ internal object SupertonicSafety {
 internal class SupertonicService : Service() {
     private val thread = HandlerThread("supertonic").apply { start() }
     private var engine: SupertonicEngine? = null
+    private var embedder: SpeakerEmbedder? = null
     private var level = -1
 
     private val handler = object : Handler(thread.looper) {
         override fun handleMessage(msg: Message) {
-            if (msg.what != MSG_SPEAK) return
             val reply = msg.replyTo ?: return
             val data = msg.data
             val answer = Message.obtain(null, MSG_RESULT, msg.arg1, 0)
             try {
-                val wanted = data.getInt("level")
-                if (engine == null || level != wanted) { engine?.close(); engine = SupertonicEngine(applicationContext, wanted); level = wanted }
-                engine!!.speak(data.getString("text")!!, data.getString("voice")!!, File(data.getString("out")!!))
-                answer.data = Bundle().apply { putBoolean("ok", true) }
+                when (msg.what) {
+                    MSG_SPEAK -> {
+                        val wanted = data.getInt("level")
+                        if (engine == null || level != wanted) { engine?.close(); engine = SupertonicEngine(applicationContext, wanted); level = wanted }
+                        engine!!.speak(data.getString("text")!!, data.getString("voice")!!, File(data.getString("out")!!))
+                        answer.data = Bundle().apply { putBoolean("ok", true) }
+                    }
+                    MSG_EMBED -> {
+                        val e = embedder ?: SpeakerEmbedder(applicationContext).also { embedder = it }
+                        val vector = e.embed(data.getShortArray("pcm")!!)
+                        answer.data = Bundle().apply { putBoolean("ok", true); if (vector != null) putFloatArray("vector", vector) }
+                    }
+                    else -> return
+                }
             } catch (e: Throwable) {
                 answer.data = Bundle().apply { putBoolean("ok", false); putString("error", "${e.javaClass.simpleName}: ${e.message}") }
             }
@@ -72,6 +82,7 @@ internal class SupertonicService : Service() {
 
     override fun onDestroy() {
         runCatching { engine?.close() }
+        runCatching { embedder?.close() }
         thread.quitSafely()
         super.onDestroy()
     }
@@ -79,15 +90,17 @@ internal class SupertonicService : Service() {
     companion object {
         const val MSG_SPEAK = 1
         const val MSG_RESULT = 2
+        const val MSG_EMBED = 3
     }
 }
 
+/** Set when the voice process died during this app run, so a later step can say why something it needed is missing. */
+internal object VoiceProcessHealth { @Volatile var crashed = false }
+
 /** The app side of [SupertonicService]: blocking calls (use from a background dispatcher), one at a time. */
-internal class SupertonicRemote(context: Context) : SupertonicVoice {
-    private val app = context.applicationContext
-    private val level = SupertonicSafety.level(app)
+internal open class OnnxRemote(context: Context) : AutoCloseable {
+    protected val app: Context = context.applicationContext
     private val ids = AtomicInteger()
-    private val main = Handler(Looper.getMainLooper())
     @Volatile private var service: Messenger? = null
     @Volatile private var died = false
     @Volatile private var pending: Pair<Int, CountDownLatch>? = null
@@ -123,17 +136,15 @@ internal class SupertonicRemote(context: Context) : SupertonicVoice {
         if (!connected.await(20, TimeUnit.SECONDS)) throw IllegalStateException("the voice process did not start")
     }
 
-    @Synchronized override fun speak(prepared: String, voice: String, output: File, check: () -> Unit) {
+    /** Sends one request and waits for its answer. Throws [SupertonicProcessDied] when the process dies meanwhile. */
+    @Synchronized protected fun request(what: Int, data: Bundle, check: () -> Unit): Bundle {
         if (died) throw SupertonicProcessDied()
         connect()
         val id = ids.incrementAndGet()
         val latch = CountDownLatch(1)
         result = null
         pending = id to latch
-        val message = Message.obtain(null, SupertonicService.MSG_SPEAK, id, 0).apply {
-            replyTo = replies
-            data = Bundle().apply { putString("text", prepared); putString("voice", voice); putString("out", output.absolutePath); putInt("level", level) }
-        }
+        val message = Message.obtain(null, what, id, 0).apply { replyTo = replies; this.data = data }
         try {
             (service ?: throw SupertonicProcessDied()).send(message)
             while (!latch.await(250, TimeUnit.MILLISECONDS)) check()
@@ -142,15 +153,33 @@ internal class SupertonicRemote(context: Context) : SupertonicVoice {
         } finally { pending = null }
         val answer = result
         if (died || answer == null) {
+            VoiceProcessHealth.crashed = true
             val next = SupertonicSafety.escalate(app)
-            DiagLog.log("dub", "offline voice process died (native crash); next try uses safety level $next")
+            DiagLog.log("dub", "voice process died (native crash); next try uses safety level $next")
             throw SupertonicProcessDied()
         }
-        if (!answer.getBoolean("ok")) throw IllegalStateException(answer.getString("error") ?: "voice error")
+        if (!answer.getBoolean("ok")) throw IllegalStateException(answer.getString("error") ?: "voice process error")
+        return answer
     }
 
     override fun close() {
         if (bound) runCatching { app.unbindService(connection) }
         bound = false
     }
+}
+
+internal class SupertonicRemote(context: Context) : OnnxRemote(context), SupertonicVoice {
+    private val level = SupertonicSafety.level(app)
+
+    override fun speak(prepared: String, voice: String, output: File, check: () -> Unit) {
+        request(SupertonicService.MSG_SPEAK, Bundle().apply {
+            putString("text", prepared); putString("voice", voice); putString("out", output.absolutePath); putInt("level", level)
+        }, check)
+    }
+}
+
+/** The speaker model, run in the voice process. */
+internal class SupertonicRemoteEmbedder(context: Context) : OnnxRemote(context) {
+    fun embed(pcm: ShortArray): FloatArray? = request(SupertonicService.MSG_EMBED, Bundle().apply { putShortArray("pcm", pcm) }, {})
+        .getFloatArray("vector")
 }
