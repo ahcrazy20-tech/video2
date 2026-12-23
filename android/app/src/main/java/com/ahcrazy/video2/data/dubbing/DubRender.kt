@@ -1,5 +1,6 @@
 package com.ahcrazy.video2.data.dubbing
 
+import com.ahcrazy.video2.data.DiagLog
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import androidx.media3.common.C
@@ -315,9 +316,20 @@ private suspend fun saveDubOnce(context: Context, library: LibraryStore, video: 
         } else source.plan
         rendered = plan
         val fx = if (cinematic) CinematicAnalysis.profile(context, video, plan) else emptyMap()
-        renderWithEngine(context, plan, selection, staged, fx, onUnfittable, progress).also {
-            if (selection is DubSelection.Gemini) selection.session.checkSource(source)
+        DiagLog.log("dub", "render: started, ${plan.lines.size} lines, ${duration.toInt()} s")
+        val report = try {
+            renderWithEngine(context, plan, selection, staged, fx, onUnfittable, progress)
+        } catch (e: CancellationException) {
+            DiagLog.log("dub", "render: cancelled"); throw e
+        } catch (e: Exception) {
+            DiagLog.log("dub", "render: failed — ${e::class.java.simpleName}: ${e.message?.take(120)}"); throw e
         }
+        if (selection is DubSelection.Gemini) selection.session.checkSource(source)
+        // How the render ended and whether the track is really audible (size, loudest sample), so a silent dub shows in the log.
+        val peak = runCatching { wavPeak(staged) }.getOrDefault(-1)
+        DiagLog.log("dub", "render: finished, ${plan.lines.size - report.skipped.size - report.unspoken.size} of ${plan.lines.size} lines spoken, " +
+            "skipped ${report.skipped.size}, unspoken ${report.unspoken.size}, file ${staged.length() / 1024} KB, loudest sample $peak of 32767")
+        report
     }
 }
 
@@ -385,4 +397,23 @@ internal suspend fun <T> publishDub(library: LibraryStore, video: SavedVideo, so
         staged.delete()
         if (!attached) result.delete()
     }
+}
+
+/** Loudest 16-bit sample of a PCM wav (header skipped), read in chunks. */
+internal fun wavPeak(file: File): Int {
+    var peak = 0
+    file.inputStream().buffered().use { input ->
+        input.skip(44)
+        val buf = ByteArray(1 shl 16)
+        while (true) {
+            val n = input.read(buf); if (n <= 0) break
+            var i = 0
+            while (i + 1 < n) {
+                val v = Math.abs(((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toInt())
+                if (v > peak) peak = v
+                i += 2
+            }
+        }
+    }
+    return peak
 }

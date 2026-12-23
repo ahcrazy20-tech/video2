@@ -990,14 +990,27 @@ class TranslationManager internal constructor(
         val ids = ChatClient.endpoints.keys.filter { settings.hasKey(it) }.sortedBy { order.indexOf(it) }
         for (id in ids) {
             ctx.ensureActive()
+            // Gemini's router waits (up to 35 min) when every key rests; a dub's text steps must not sit there, so a resting
+            // Gemini is skipped for a few minutes and every request goes straight to the other providers.
+            if (id == "gemini" && System.currentTimeMillis() < geminiTextSkipUntil) continue
             val key = settings.getKey(id) ?: continue
-            val router = if (id == "gemini") translator.geminiRouter(geminiHealth, check = { ctx.ensureActive() }, stage = UsageStage.REVIEW) else null
-            val reply = runCatching { chatVia(id, key, system, user, router) }
-                .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }.getOrNull()
+            val reply = kotlinx.coroutines.withTimeoutOrNull(ASK_ANY_TIMEOUT_MS) {
+                val inner = currentCoroutineContext()
+                val router = if (id == "gemini") translator.geminiRouter(geminiHealth, check = { inner.ensureActive() }, stage = UsageStage.REVIEW) else null
+                runCatching { chatVia(id, key, system, user, router) }
+                    .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }.getOrNull()
+            }
             if (!reply.isNullOrBlank()) return@withContext reply
+            if (id == "gemini") {
+                geminiTextSkipUntil = System.currentTimeMillis() + GEMINI_TEXT_SKIP_MS
+                com.ahcrazy.video2.data.DiagLog.log("text", "Gemini gave no answer for a dub text step; other providers are used for the next few minutes")
+            }
         }
         null
     }
+
+    /** Until when [askAnyChat] does not try Gemini (it just failed or timed out). */
+    @Volatile private var geminiTextSkipUntil = 0L
 
     private suspend fun refine(cues: List<SubCue>, job: TranslationJob): List<SubCue> {
         val p = RefinerProvider.of(job.refinerProvider)
@@ -1173,3 +1186,6 @@ class TranslationManager internal constructor(
         }
     }
 }
+
+private const val ASK_ANY_TIMEOUT_MS = 100_000L
+private const val GEMINI_TEXT_SKIP_MS = 10 * 60_000L
