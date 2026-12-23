@@ -92,7 +92,7 @@ android {
     }
     packaging {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
-        // Moonshine and the ONNX Runtime AAR both ship libonnxruntime.so (same 1.23.2 version).
+        // Moonshine and the ONNX Runtime AAR both ship libonnxruntime.so (Moonshine's copy is replaced by the full one, 1.25.1).
         jniLibs { pickFirsts += "**/libonnxruntime.so" }
     }
 }
@@ -183,9 +183,10 @@ dependencies {
     implementation(libs.okhttp)
     // Bundles ORT 1.23.2. Re-audit the CPU guard in MoonshineCompatibility.kt before upgrading.
     implementation("ai.moonshine:moonshine-voice:0.1.6")
-    // Same ONNX Runtime version Moonshine bundles; used to run the optional music-separation model.
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
-    ortAar("com.microsoft.onnxruntime:onnxruntime-android:1.23.2@aar")
+    // Runs the optional music-separation model, the offline dubbing voices and the speaker model. 1.25+ has the session switch
+    // "mlas.disable_kleidiai" (see CpuFeatures.avoidSmeKernels): 1.23.2 ends the process with SIGILL on phones that advertise SME.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.25.1")
+    ortAar("com.microsoft.onnxruntime:onnxruntime-android:1.25.1@aar")
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.security.crypto)

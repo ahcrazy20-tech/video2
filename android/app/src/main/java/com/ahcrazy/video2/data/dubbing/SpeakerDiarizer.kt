@@ -1,8 +1,5 @@
 package com.ahcrazy.video2.data.dubbing
 
-import ai.onnxruntime.OnnxTensor
-import ai.onnxruntime.OrtEnvironment
-import ai.onnxruntime.OrtSession
 import android.content.Context
 import com.ahcrazy.video2.core.dubbing.DUB_SAMPLE_RATE
 import com.ahcrazy.video2.core.dubbing.DubLine
@@ -20,7 +17,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.nio.FloatBuffer
 
 /**
  * Tells who speaks each line from the voices themselves, on the phone: every line's sound goes through a small speaker model,
@@ -40,11 +36,11 @@ internal object SpeakerDiarizer {
         if (storedDirection(source.plan, StoredAnalysisFile.read(notes)) != null) return@withContext false
         val job = currentCoroutineContext()
         val pcm = File.createTempFile("kadr-spk-", ".pcm", ctx.cacheDir)
-        val env = OrtEnvironment.getEnvironment()
-        var session: OrtSession? = null
+        var embedder: SupertonicRemoteEmbedder? = null
         try {
             decodeLocalPcmBounded(media.file, pcm, MAX_DUB_SECONDS, job::ensureActive)
-            session = env.createSession(SpeakerModel.file(ctx).absolutePath, OrtSession.SessionOptions().apply { setIntraOpNumThreads(4) })
+            // The model runs in the voice process: a crash in the native runtime must not end the app.
+            val remote = SupertonicRemoteEmbedder(ctx).also { embedder = it }
             val lines = source.plan.lines
             val embeddings = ArrayList<FloatArray?>(lines.size)
             val weights = ArrayList<Double>(lines.size)
@@ -54,7 +50,7 @@ internal object SpeakerDiarizer {
                 val seconds = ((line.end - line.start).toDouble() / DUB_SAMPLE_RATE)
                 weights.add(seconds)
                 val count = (seconds * Fbank.RATE).toInt().coerceAtMost(MAX_SECONDS * Fbank.RATE)
-                embeddings.add(if (i >= MAX_CLIPS || count < MIN_SAMPLES) null else embed(env, session, readPcm16(pcm, from, count)))
+                embeddings.add(if (i >= MAX_CLIPS || count < MIN_SAMPLES) null else remote.embed(readPcm16(pcm, from, count)))
             }
             val who = SpeakerCluster.assign(embeddings, weights)
             if (who.all { it < 0 }) return@withContext false
@@ -69,20 +65,7 @@ internal object SpeakerDiarizer {
             true
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { DiagLog.log("dub", "on-device speakers failed", e); false }
-        finally { runCatching { session?.close() }; pcm.delete() }
-    }
-
-    private fun embed(env: OrtEnvironment, session: OrtSession, pcm: ShortArray): FloatArray? {
-        val rows = Fbank.compute(pcm)
-        if (rows.size < 50) return null
-        val flat = FloatArray(rows.size * Fbank.MELS)
-        rows.forEachIndexed { i, r -> System.arraycopy(r, 0, flat, i * Fbank.MELS, Fbank.MELS) }
-        OnnxTensor.createTensor(env, FloatBuffer.wrap(flat), longArrayOf(1, rows.size.toLong(), Fbank.MELS.toLong())).use { input ->
-            session.run(mapOf(session.inputNames.first() to input)).use { result ->
-                @Suppress("UNCHECKED_CAST")
-                return (result[0].value as Array<FloatArray>)[0]
-            }
-        }
+        finally { runCatching { embedder?.close() }; pcm.delete() }
     }
 
     /** "male" or "female" for each speaker from the median pitch of its longest lines; null when the pitch does not say. */
