@@ -53,6 +53,13 @@ internal const val DUB_STALE_MS = 5L * 60_000L
 
 internal fun classifyDub(done: Int, state: DubRunState?, hasDub: Boolean, skipped: Int, retryAtMs: Long,
                          quotaResetMs: Long, updatedAt: Long, now: Long, total: Int = 0, partialDub: Boolean = false): DubStatus {
+    val status = classifyDubState(done, state, hasDub, skipped, retryAtMs, quotaResetMs, updatedAt, now, total, partialDub)
+    // "Complete" with planned lines still missing (and none skipped on purpose) is an unfinished dub: it must offer Continue.
+    return if (status == DubStatus.COMPLETE && total > 0 && done < total && skipped == 0) DubStatus.PAUSED else status
+}
+
+private fun classifyDubState(done: Int, state: DubRunState?, hasDub: Boolean, skipped: Int, retryAtMs: Long,
+                         quotaResetMs: Long, updatedAt: Long, now: Long, total: Int, partialDub: Boolean): DubStatus {
     val fresh = now - updatedAt <= DUB_STALE_MS
     // Every planned line is generated and a complete dub file exists, but the last state write never landed
     // (the render was cut off after saving). That is a finished dub, not a paused one.

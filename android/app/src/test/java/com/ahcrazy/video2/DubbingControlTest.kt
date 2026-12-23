@@ -77,6 +77,9 @@ class DubbingControlTest {
         assertEquals(DubStatus.PARTIAL, classifyDub(112, DubRunState.FAILED, true, 2, 0L, 0L, stale, now, 112))
         // Still paused when lines are missing, when there is no dub file, or when the saved dub is only a partial preview.
         assertEquals(DubStatus.PAUSED, classifyDub(100, DubRunState.RUNNING, true, 0, 0L, 0L, stale, now, 112))
+        // 375 of 425 lines but marked done / no state: not complete, Continue must show
+        assertEquals(DubStatus.PAUSED, classifyDub(375, DubRunState.DONE, true, 0, 0L, 0L, stale, now, 425))
+        assertEquals(DubStatus.PAUSED, classifyDub(375, null, true, 0, 0L, 0L, stale, now, 425))
         assertEquals(DubStatus.PAUSED, classifyDub(112, DubRunState.RUNNING, false, 0, 0L, 0L, stale, now, 112))
         assertEquals(DubStatus.PAUSED, classifyDub(112, DubRunState.RUNNING, true, 0, 0L, 0L, stale, now, 112, partialDub = true))
         assertEquals(DubStatus.RUNNING, classifyDub(112, DubRunState.RUNNING, true, 0, 0L, 0L, now - 1000, now, 112))
