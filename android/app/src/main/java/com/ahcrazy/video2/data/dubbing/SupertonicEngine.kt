@@ -1,5 +1,6 @@
 package com.ahcrazy.video2.data.dubbing
 
+import com.ahcrazy.video2.data.avoidSmeKernels
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -34,6 +35,7 @@ internal class SupertonicEngine(context: Context, private val level: Int = 0) : 
         val options = OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(when (level) { 0 -> Runtime.getRuntime().availableProcessors().coerceIn(2, 6); 1 -> 2; else -> 1 })
             setOptimizationLevel(when (level) { 0 -> OrtSession.SessionOptions.OptLevel.ALL_OPT; 1 -> OrtSession.SessionOptions.OptLevel.BASIC_OPT; else -> OrtSession.SessionOptions.OptLevel.NO_OPT })
+            avoidSmeKernels()
         }
         return env.createSession(File(root, "onnx/$name").absolutePath, options).also { opened += it }
     }

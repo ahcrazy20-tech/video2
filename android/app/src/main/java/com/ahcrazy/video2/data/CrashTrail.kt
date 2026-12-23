@@ -25,6 +25,7 @@ internal object CrashTrail {
 
     fun report(context: Context) {
         val app = context.applicationContext
+        DiagLog.log("cpu", "${Build.MANUFACTURER} ${Build.MODEL} (${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else ""}) ${CpuFeatures.describe()}")
         val trail = runCatching { file(app).readText() }.getOrNull()
         val prefs = app.getSharedPreferences("crash-trail", Context.MODE_PRIVATE)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -39,12 +40,25 @@ internal object CrashTrail {
                 // The user swiping the app away or the app's own update is normal, not a problem.
                 val normal = e.reason == ApplicationExitInfo.REASON_USER_REQUESTED || e.reason == ApplicationExitInfo.REASON_EXIT_SELF
                 DiagLog.log("exit", "${if (normal) "ended" else "DIED"}: process=${e.processName} reason=${reasonName(e.reason)} status=${e.status} " +
-                    "importance=${e.importance} rss=${e.rss / 1024}MB description=${e.description.orEmpty()} at ${stamp(e.timestamp)}")
+                    "importance=${e.importance} rss=${e.rss / 1024}MB description=${e.description.orEmpty()} at ${stamp(e.timestamp)}" +
+                    (if (!normal && e.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) " signal=${signalName(e.status)} trace=${tombstoneHints(e)}" else ""))
             }
             if (exits.isNotEmpty()) prefs.edit().putLong("seen", exits.maxOf { it.timestamp }).apply()
         }.onFailure { DiagLog.log("exit", "could not read the process exit record", it) }
         if (trail != null) DiagLog.log("exit", "last stage marked before the previous run ended: ${describe(trail)}")
     }
+
+    private fun signalName(status: Int) = when (status) { 4 -> "SIGILL (illegal instruction)"; 6 -> "SIGABRT"; 7 -> "SIGBUS"; 11 -> "SIGSEGV"; else -> "signal $status" }
+
+    /** A native crash leaves a tombstone (protobuf); its readable text names the library and function that failed. */
+    private fun tombstoneHints(e: ApplicationExitInfo): String = runCatching {
+        val bytes = e.traceInputStream?.use { it.readBytes() }?.let { if (it.size > 400_000) it.copyOf(400_000) else it } ?: return@runCatching "none"
+        val text = String(bytes, Charsets.ISO_8859_1)
+        val strings = Regex("[ -~]{6,}").findAll(text).map { it.value }
+            .filter { s -> listOf("libonnxruntime", "libc.so", ".so", "Mlas", "Kleidi", "onnxruntime", "SIGILL", "ILL_", "Abort").any { s.contains(it) } }
+            .distinct().take(14).toList()
+        if (strings.isEmpty()) "no readable frames" else strings.joinToString(" | ").take(1800)
+    }.getOrElse { "unreadable (${it.javaClass.simpleName})" }
 
     private fun describe(trail: String): String {
         val at = trail.substringBefore('|').toLongOrNull()

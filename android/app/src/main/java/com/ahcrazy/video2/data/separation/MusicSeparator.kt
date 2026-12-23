@@ -1,5 +1,6 @@
 package com.ahcrazy.video2.data.separation
 
+import com.ahcrazy.video2.data.avoidSmeKernels
 import com.ahcrazy.video2.data.HlsAudioJoin
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
@@ -277,6 +278,7 @@ class MusicSeparator(private val ctx: Context, private val musicDir: File) {
             setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 6))
             setInterOpNumThreads(1)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            avoidSmeKernels()
         }
         val session = try { env.createSession(model.absolutePath, options) } catch (e: Throwable) { throw SeparationException(SeparationFailure.MODEL, e) }
         try {
