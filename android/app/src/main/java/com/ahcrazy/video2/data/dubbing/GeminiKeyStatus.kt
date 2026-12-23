@@ -32,7 +32,10 @@ internal fun keyStatusLine(rests: List<KeyRest>, nowMs: Long, zone: ZoneId = Zon
     val fmt = DateTimeFormatter.ofPattern("HH:mm").withZone(zone)
     val parts = active.groupBy { it.untilMs to it.why }.map { (k, v) ->
         val names = v.map { it.model }.sorted().let { if (it.size > 3) it.take(3).joinToString("، ") + " +${it.size - 3}" else it.joinToString("، ") }
-        "$names واقف لحد ${fmt.format(Instant.ofEpochMilli(k.first))}، السبب: ${whyAr(k.second.substringBefore(' ('))}${k.second.substringAfter(' (', '').takeIf { it.isNotEmpty() }?.let { " (من مفتاح تاني بنفس المشروع: ${it.removeSuffix(")")})" }.orEmpty()}"
+        val reason = k.second.substringBefore(" (")
+        val peer = k.second.substringAfter(" (", "").removeSuffix(")")
+        val note = if (peer.isEmpty()) "" else " (من مفتاح تاني بنفس المشروع: $peer)"
+        "$names واقف لحد ${fmt.format(Instant.ofEpochMilli(k.first))}، السبب: ${whyAr(reason)}$note"
     }
     return parts.joinToString(" | ")
 }
