@@ -624,7 +624,7 @@ class TranslationManager internal constructor(
         for (part in batch.chunked(TranslationPrompts.BATCH_LINES)) {
             check()
             val got = SubtitleText.parseNumbered(chatVia(altId, settings.getKey(altId).orEmpty(), system.withSpeakers(part),
-                SubtitleText.numbered(part.map { it.original })), part.size) ?: return null
+                SubtitleText.numbered(part.map { it.original })), part.size)?.takeIf { l -> l.none { it.isBlank() } } ?: return null
             all += got
         }
         return all.takeIf { it.size == batch.size }
@@ -1034,7 +1034,7 @@ class TranslationManager internal constructor(
             val user = SubtitleText.numbered(batch.map { it.original })
             val lines = (listOf(providerId to key) + others.mapNotNull { id -> settings.getKey(id)?.let { id to it } }).firstNotNullOfOrNull { (id, k) ->
                 job0.ensureActive()
-                runCatching { SubtitleText.parseNumbered(chatVia(id, k, system, user, if (id == providerId) router else null), batch.size) }
+                runCatching { SubtitleText.parseNumbered(chatVia(id, k, system, user, if (id == providerId) router else null), batch.size, keep = batch.map { it.original }) }
                     .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }.getOrNull()
             }
             lines?.let { l -> batch.mapIndexed { i, c -> c.copy(original = l[i]) } } ?: batch

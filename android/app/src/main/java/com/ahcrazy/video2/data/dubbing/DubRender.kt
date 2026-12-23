@@ -53,7 +53,11 @@ internal suspend fun loadDubSource(video: SavedVideo): DubSource = withContext(D
     if (length > 8L * 1024 * 1024) throw DubFailure(DubIssue.TOO_LARGE)
     val modified = file.lastModified()
     val duration = video.durationSec?.takeIf { it.isFinite() && it > 0 } ?: readLocalDuration(video)
-    DubSource(planDub(SrtCodec.parse(file), duration), video.subtitleTargetLang.takeIf { translated != null },
+    val plan = planDub(SrtCodec.parse(file), duration)
+    if (plan.repaired > 0 || plan.skipped > 0)
+        DiagLog.log("dub", "subtitle file: ${plan.repaired} lines had no usable end time and got one from their text, " +
+            "${plan.skipped} had no start time and were left out")
+    DubSource(plan, video.subtitleTargetLang.takeIf { translated != null },
         translated != null, file, length, modified).also { if (!it.stillExists()) throw DubFailure(DubIssue.SOURCE_CHANGED) }
 }
 

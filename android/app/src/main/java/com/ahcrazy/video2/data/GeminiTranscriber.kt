@@ -3,6 +3,7 @@ package com.ahcrazy.video2.data
 import com.ahcrazy.video2.core.media.retryAfterMillis
 import com.ahcrazy.video2.core.model.SubCue
 import com.ahcrazy.video2.core.model.SubLang
+import com.ahcrazy.video2.core.util.TranscriptCoverage
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -86,12 +87,23 @@ internal object GeminiTranscriber {
      */
     fun transcribe(router: GeminiTranslateRouter, audio: File, source: SubLang, durationSec: Double, hint: String = ""): List<SubCue> {
         var cues: List<SubCue> = emptyList()
+        // Where earlier rejected replies stopped: a second reply that stops at the same place is the audio's end (credits,
+        // music), not a model giving up, and is kept instead of asking every model again.
+        val stopped = ArrayList<Double>()
         router.runWith(maxFailuresPerModel = 2) { secret, model ->
             val r = attempt(secret, model, audio, source, hint)
             if (r !is GeminiAttempt.Text) return@runWith r
             val parsed = runCatching { parseCues(r.value, durationSec) }.getOrNull()
                 ?: return@runWith GeminiAttempt.Error(0, "reply was not valid JSON")
-            incomplete(parsed, durationSec)?.let { return@runWith GeminiAttempt.Error(0, it) }
+            val problem = TranscriptCoverage.check(parsed, durationSec)
+            if (problem != null) {
+                val at = problem.at
+                if (at == null || !TranscriptCoverage.agrees(stopped, at, durationSec)) {
+                    if (at != null) stopped += at
+                    return@runWith GeminiAttempt.Error(0, problem.text)
+                }
+                DiagLog.log("transcribe", "accepted a reply that stops at ${at.toInt()} s of ${durationSec.toInt()} s: an earlier reply stopped there too")
+            }
             cues = parsed
             r
         }
@@ -99,14 +111,7 @@ internal object GeminiTranscriber {
     }
 
     /** Why the lines cannot be the whole part (null when they look complete). Short clips and silence are not judged. */
-    internal fun incomplete(cues: List<SubCue>, durationSec: Double): String? {
-        if (durationSec < 120) return null
-        if (cues.isEmpty()) return "no lines for ${durationSec.toInt()} s of audio"
-        val covered = cues.last().endSec
-        if (covered < durationSec * 0.8) return "lines end at ${covered.toInt()} s of ${durationSec.toInt()} s"
-        val gap = (listOf(0.0) + cues.map { it.endSec }).zip(cues.map { it.startSec }).maxOf { (end, next) -> next - end }
-        return if (gap > 150) "no lines for ${gap.toInt()} s in the middle" else null
-    }
+    internal fun incomplete(cues: List<SubCue>, durationSec: Double): String? = TranscriptCoverage.check(cues, durationSec)?.text
 
     const val TRANSCRIBE_MODEL = "gemini-3.5-transcribe"
     /** Google's newer speech model (same request schema, up to 8 h per request); used first once ExtraModels proved it is reachable. */

@@ -13,14 +13,21 @@ object SrtCodec {
     }
 
     private fun parseTime(s: String): Double {
-        val p = s.trim().replace(',', '.').split(":")
-        if (p.size != 3) return 0.0
-        return (p[0].toDoubleOrNull() ?: 0.0) * 3600 + (p[1].toDoubleOrNull() ?: 0.0) * 60 + (p[2].toDoubleOrNull() ?: 0.0)
+        // Some players add screen coordinates after the end time ("00:00:02,000 X1:100 X2:300"): only the first word is a time.
+        val p = s.trim().split(Regex("\\s+")).first().replace(',', '.').split(":")
+        val n = p.map { it.trim().toDoubleOrNull() ?: 0.0 }
+        // "01:02:03,500" is the standard shape; files without the hours ("02:03.500") are common in hand-made subtitles.
+        return when (p.size) {
+            3 -> n[0] * 3600 + n[1] * 60 + n[2]
+            2 -> n[0] * 60 + n[1]
+            else -> 0.0
+        }
     }
 
     fun parse(text: String): List<SubCue> {
         val cues = mutableListOf<SubCue>()
-        val blocks = text.replace("\r\n", "\n").split(Regex("\n\\s*\n"))
+        // Old Mac files end their lines with a lone CR; a byte order mark may sit in front of the first number.
+        val blocks = text.replace("\r\n", "\n").replace('\r', '\n').removePrefix("\uFEFF").split(Regex("\n\\s*\n"))
         for (block in blocks) {
             val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
             val timeLine = lines.firstOrNull { it.contains("-->") } ?: continue

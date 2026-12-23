@@ -20,7 +20,12 @@ internal data class DubLine(val number: Int, val start: Long, val end: Long, val
     val frames: Int get() = (end - start).toInt()
 }
 
-internal data class DubPlan(val lines: List<DubLine>, val frames: Long, val originalStart: Long = 0L) {
+/**
+ * [repaired] counts subtitle lines whose end was missing or not after their start (they got a length from their text),
+ * [skipped] lines that had no usable start at all; both are only reported, the dub goes on.
+ */
+internal data class DubPlan(val lines: List<DubLine>, val frames: Long, val originalStart: Long = 0L,
+                            val repaired: Int = 0, val skipped: Int = 0) {
     /** Short, timed, real subtitle audio. Avoid synthesizing a whole scene just to audition a voice. */
     fun preview(): DubPlan {
         val limit = 15L * DUB_SAMPLE_RATE
@@ -37,24 +42,48 @@ internal data class DubPlan(val lines: List<DubLine>, val frames: Long, val orig
     }
 }
 
+/** Speaking time of a line whose subtitle end is unusable: about 14 characters a second, between 0.8 and 6 seconds. */
+internal fun estimatedLineSeconds(text: String): Double = (text.trim().length / 14.0).coerceIn(0.8, 6.0)
+
 internal fun planDub(cues: List<SubCue>, videoDurationSec: Double? = null): DubPlan {
     if (cues.size > 25_000) throw DubFailure(DubIssue.TOO_LARGE)
+    val starts = cues.filter { it.startSec.isFinite() && it.startSec >= 0 }.map { it.startSec }.sorted()
+    var repaired = 0
+    var skipped = 0
+    var firstBad: Int? = null
     val lines = cues.mapIndexedNotNull { index, cue ->
         val text = cue.original.trim()
         if (text.isBlank()) return@mapIndexedNotNull null
-        if (!cue.startSec.isFinite() || !cue.endSec.isFinite() || cue.startSec < 0 || cue.endSec <= cue.startSec) {
-            throw DubFailure(DubIssue.TIMING, index + 1)
+        if (!cue.startSec.isFinite()) {
+            skipped++; if (firstBad == null) firstBad = index + 1
+            return@mapIndexedNotNull null
         }
-        if (cue.endSec > MAX_DUB_SECONDS) throw DubFailure(DubIssue.TOO_LARGE)
-        val start = (cue.startSec * DUB_SAMPLE_RATE).roundToLong()
-        val end = (cue.endSec * DUB_SAMPLE_RATE).roundToLong()
+        val startSec = cue.startSec.coerceAtLeast(0.0)
+        var endSec = cue.endSec
+        if (!endSec.isFinite() || endSec <= startSec) {
+            // One zero-length or reversed line in an imported or hand-edited file must not stop the whole dub: give it the
+            // time its text needs, ending before the next line where there is room.
+            val next = starts.firstOrNull { it > startSec + 1e-6 }
+            val wanted = startSec + estimatedLineSeconds(text)
+            val room = next?.minus(0.05) // the line should end before the next one starts
+            endSec = when {
+                room == null -> wanted
+                room - startSec >= 0.3 -> minOf(wanted, room)
+                else -> startSec + 0.3 // squeezed between two lines: the shortest sensible length
+            }
+            repaired++
+            if (firstBad == null) firstBad = index + 1
+        }
+        if (endSec > MAX_DUB_SECONDS) throw DubFailure(DubIssue.TOO_LARGE)
+        val start = (startSec * DUB_SAMPLE_RATE).roundToLong()
+        val end = (endSec * DUB_SAMPLE_RATE).roundToLong()
         if (end <= start) throw DubFailure(DubIssue.TIMING, index + 1)
         DubLine(index + 1, start, end, text)
     }.sortedBy { it.start }
-    if (lines.isEmpty()) throw DubFailure(DubIssue.NO_SUBTITLES)
+    if (lines.isEmpty()) throw if (firstBad != null) DubFailure(DubIssue.TIMING, firstBad) else DubFailure(DubIssue.NO_SUBTITLES)
     val duration = videoDurationSec?.takeIf { it.isFinite() && it > 0 } ?: 0.0
     if (duration > MAX_DUB_SECONDS) throw DubFailure(DubIssue.TOO_LARGE)
-    return DubPlan(lines, maxOf(lines.maxOf { it.end }, (duration * DUB_SAMPLE_RATE).roundToLong()))
+    return DubPlan(lines, maxOf(lines.maxOf { it.end }, (duration * DUB_SAMPLE_RATE).roundToLong()), repaired = repaired, skipped = skipped)
 }
 
 internal enum class DubProvider(val id: String) { ANDROID("android-tts"), AZURE("azure-neural"), GEMINI("gemini-scene") }
