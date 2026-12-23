@@ -10,6 +10,7 @@ import com.ahcrazy.video2.core.dubbing.DUB_SAMPLE_RATE
 import com.ahcrazy.video2.core.dubbing.MouthSync
 import com.ahcrazy.video2.core.dubbing.DubFailure
 import com.ahcrazy.video2.core.dubbing.DubLevel
+import com.ahcrazy.video2.core.dubbing.FitPolicy
 import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.dubbing.DubLine
 import com.ahcrazy.video2.core.dubbing.DubPlan
@@ -150,7 +151,7 @@ internal data class DubRenderReport(val fittedInGap: Int, val skipped: List<Int>
                                     val fast: Int = 0, val fastest: Float = 1f)
 
 /** A voice sped up more than this sounds hurried: the number of such lines is logged after each render. */
-internal const val FAST_SPEEDUP = 1.35f
+internal const val FAST_SPEEDUP = FitPolicy.COMFORT_SPEEDUP
 
 internal fun checkDubSpace(directory: File, plan: DubPlan) {
     if (directory.usableSpace < plan.frames * 2 + 16L * 1024 * 1024) throw DubFailure(DubIssue.DISK)
@@ -200,10 +201,20 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                         ?: if (endWithGap > line.end) tryFitSpeech(speech, room, check) else null
                 var fitted = if (shift > 0) fit(gapFrames - shift) else null
                 if (fitted == null) { shift = 0; fitted = fit(gapFrames) }
+                // A line that would be hurried (or cannot fit at all) may start a little earlier, inside silence nobody uses.
+                var early = 0
+                if (preferNaturalPacing && shift == 0) {
+                    val current = fitted
+                    val squeeze = if (current == null) Float.MAX_VALUE else speech.size / current.size.coerceAtLeast(1).toFloat()
+                    if (squeeze > FitPolicy.COMFORT_SPEEDUP) {
+                        val pre = FitPolicy.preRoll(speech.size, gapFrames, FitPolicy.freeBefore(line.start, reservedEnd))
+                        if (pre > 0) fit(gapFrames + pre)?.let { fitted = it; early = pre }
+                    }
+                }
                 // Mouth sync: make the voice end where the actor's voice ends (a small slow-down or speed-up, never a big one).
                 val current = fitted
                 if (current != null && fx != null && fx.voicedFrames > 0) {
-                    val room = (gapFrames - shift).coerceAtLeast(1)
+                    val room = (gapFrames - shift + early).coerceAtLeast(1)
                     MouthSync.speedFor(current.size, fx.voicedFrames, room)?.let { speed ->
                         val retimed = try { sonic(current, DUB_SAMPLE_RATE, speed, check).withoutEnginePadding() }
                             catch (e: CancellationException) { throw e } catch (e: Exception) { current }
@@ -215,7 +226,7 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                     check()
                     skipped += line.number
                 } else {
-                    val at = line.start + shift
+                    val at = line.start + shift - early
                     val styled = if (fx == null) fitted else try {
                         CinematicFx.apply(fitted, fx, (plan.frames - at - fitted.size).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
                     } catch (e: Exception) { fitted }
@@ -225,7 +236,7 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                     if (squeeze > FAST_SPEEDUP) fast++
                     if (squeeze > fastest) fastest = squeeze
                 }
-                reservedEnd = maxOf(reservedEnd, line.end, line.start + shift + (fitted?.size ?: 0))
+                reservedEnd = maxOf(reservedEnd, line.end, line.start + shift - early + (fitted?.size ?: 0))
                 progress(i + 1, plan.lines.size)
             }
             if (unspoken.size == plan.lines.size) throw DubFailure(DubIssue.SYNTHESIS, unspoken.firstOrNull())

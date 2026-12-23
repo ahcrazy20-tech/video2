@@ -16,7 +16,7 @@ internal object DubLevel {
     const val TARGET_RMS = 0.085f          // about -21 dBFS of speech
     const val MAX_CHANGE_DB = 9f
     const val PEAK_CEILING = 0.95f
-    private const val FRAME = 320           // 20 ms at 16 kHz
+    private const val FRAME = 320           // 20 ms at 16 kHz (the dub itself runs at 24 kHz: the frame is then 13 ms, which the level measure does not mind)
     private const val GATE = 0.012f         // frames quieter than this are pauses, not speech
     private const val MIN_ACTIVE_FRAMES = 6
 

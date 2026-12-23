@@ -1,5 +1,6 @@
 package com.ahcrazy.video2.data.dubbing
 
+import com.ahcrazy.video2.core.dubbing.ArabicNumbers
 import com.ahcrazy.video2.core.dubbing.GeminiReaction
 import com.ahcrazy.video2.core.util.SubtitleText
 import java.text.Normalizer
@@ -11,7 +12,9 @@ internal object SupertonicText {
 
     fun prepare(text: String, language: String): String {
         // Subtitle formatting ({\an8}, <i>) would otherwise be read out; the model's own tags (<laugh>) are not touched.
-        var t = Normalizer.normalize(SubtitleText.stripMarkup(text), Normalizer.Form.NFKD)
+        // Numbers are written out for Arabic (the model reads digits badly): "30" -> "ثلاثين".
+        val plain = SubtitleText.stripMarkup(text).let { if (language == "ar") ArabicNumbers.spell(it) else it }
+        var t = Normalizer.normalize(plain, Normalizer.Form.NFKD)
         val out = StringBuilder(t.length)
         var i = 0
         while (i < t.length) {
