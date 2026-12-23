@@ -109,6 +109,10 @@ internal object GeminiTranscriber {
     }
 
     const val TRANSCRIBE_MODEL = "gemini-3.5-transcribe"
+    /** Google's newer speech model (same request schema, up to 8 h per request); used first once ExtraModels proved it is reachable. */
+    const val TRANSCRIBE_MODEL_1 = "gemini-transcribe-1"
+    internal fun isTranscribeModel(model: String) = model == TRANSCRIBE_MODEL || model == TRANSCRIBE_MODEL_1
+    fun models(): List<String> = if (com.ahcrazy.video2.data.ExtraModels.isVerified(TRANSCRIBE_MODEL_1)) listOf(TRANSCRIBE_MODEL_1) + MODELS else MODELS
 
     /**
      * gemini-3.5-transcribe is a dedicated speech model: it takes no prompt, schema or JSON mime type (those make it
@@ -159,7 +163,7 @@ internal object GeminiTranscriber {
 
     /** One request with no retrying: the router decides what a failure means. */
     fun attempt(secret: String, model: String, audio: File, source: SubLang, hint: String = ""): GeminiAttempt {
-        val body = if (model == TRANSCRIBE_MODEL) transcribeModelBody(audio, source, "audio/m4a")
+        val body = if (isTranscribeModel(model)) transcribeModelBody(audio, source, "audio/m4a")
             else mediaBody(audio, prompt(source, hint), mime, generationConfig())
         val req = Request.Builder().url("$ENDPOINT$model:generateContent").header("x-goog-api-key", secret).post(body).build()
         return try {
@@ -171,7 +175,7 @@ internal object GeminiTranscriber {
                     return@use GeminiAttempt.Error(res.code, text.take(4000), retryAfterMillis(res.header("Retry-After")))
                 }
                 val json = runCatching { JSONObject(text) }.getOrNull() ?: return@use GeminiAttempt.Error(0, "bad json")
-                if (model == TRANSCRIBE_MODEL) {
+                if (isTranscribeModel(model)) {
                     val words = parseTranscribeModel(json)
                     if (words.isEmpty()) return@use GeminiAttempt.Error(0, "transcribe model returned no words")
                     // Re-encoded as the JSON the normal path reads, so the router and the coverage check stay the same.

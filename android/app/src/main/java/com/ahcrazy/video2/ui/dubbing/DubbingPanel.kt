@@ -115,7 +115,8 @@ internal fun DubbingPanel(
     var geminiOptions by remember(source, provider) { mutableStateOf(GeminiOptions(false, false,
         egyptianArabic = preferred.language == "ar" && preferred.country in setOf("", "EG"),
         parallelLanes = speedPrefs.getInt("lanes40", 40).coerceIn(1, 40), speechFlash = speedPrefs.getBoolean("flash", true),
-        speechLite = speedPrefs.getBoolean("lite", true), speech31 = false, speech25 = false, // retired models (shut down 17 Nov 2026), whatever an old save says mixModels = speedPrefs.getBoolean("mix", false),
+        speechLite = speedPrefs.getBoolean("lite", true), speech31 = com.ahcrazy.video2.data.ExtraModels.isVerified(com.ahcrazy.video2.data.dubbing.GeminiDubModel.SPEAK_31.id), speech25 = com.ahcrazy.video2.data.ExtraModels.isVerified(com.ahcrazy.video2.data.dubbing.GeminiDubModel.SPEAK_25.id),
+        mixModels = speedPrefs.getBoolean("mix", false),
         quotaMode = quotaModeOf(speedPrefs.getString("quotaMode", null)),
         quotaWaitMinutes = speedPrefs.getInt("quotaWait", DEFAULT_QUOTA_WAIT_MINUTES))) }
     var picker by remember { mutableStateOf<Picker?>(null) }

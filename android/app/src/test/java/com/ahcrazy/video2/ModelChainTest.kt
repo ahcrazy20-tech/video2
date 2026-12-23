@@ -25,6 +25,16 @@ class ModelChainTest {
         assertEquals(listOf("x"), ModelChain.modelsFor("cerebras", "x"))
     }
 
+    @Test fun verifiedExtraModelsJoinTheGeminiChainAfterTheMainOnes() {
+        try {
+            ModelChain.verifiedExtras = listOf("gemma-4-31b-it", "gemini-3.8-flash")
+            val chain = ModelChain.modelsFor("gemini", "x")
+            assertEquals("gemma-4-31b-it", chain.last())
+            assertEquals(1, chain.count { it == "gemini-3.8-flash" })
+            assertEquals(listOf("x"), ModelChain.modelsFor("cerebras", "x"))
+        } finally { ModelChain.verifiedExtras = emptyList() }
+    }
+
     @Test fun limitedModelIsSkippedUntilItsCooldownEnds() {
         var t = 1_000L
         val c = ModelCooldowns { t }

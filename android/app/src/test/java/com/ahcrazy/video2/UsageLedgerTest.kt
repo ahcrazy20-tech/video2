@@ -71,7 +71,10 @@ class UsageLedgerTest {
         l.setLaneLimit(UsageStage.TRANSLATE, 1)
         val r = router(l, 2, UsageStage.TRANSLATE, used)
         repeat(4) { r.run("s", "u") }
-        assertEquals(listOf("secret1/big", "secret1/lite", "secret2/big", "secret2/lite"), used)
+        // Strongest model on every key first, then the weaker one on every key.
+        assertEquals(setOf("secret1/big", "secret2/big"), used.take(2).toSet())
+        assertEquals(setOf("secret1/lite", "secret2/lite"), used.drop(2).toSet())
+        assertEquals(4, used.size)
     }
 
     @Test fun aModelSpentInAnotherStageIsSkippedHere() {
