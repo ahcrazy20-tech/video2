@@ -456,6 +456,9 @@ private fun SpeedControls(ar: Boolean, state: GeminiPanelState, options: GeminiO
             val name = if (k.label.isNotBlank()) "\u2066${k.label}\u2069" else (if (ar) "مفتاح ${i + 1}" else "Key ${i + 1}")
             Text("• $name · " + (k.project?.let { if (ar) "مشروع \u2066$it\u2069" else "project $it" } ?: if (ar) "المشروع غير معروف (اختبر المفتاح من الإعدادات)" else "project unknown (test the key in Settings)"),
                 style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+            if (ar) Text("   " + com.ahcrazy.video2.data.dubbing.keyStatusLine(
+                com.ahcrazy.video2.data.dubbing.restsOf(com.ahcrazy.video2.core.net.UsageLedgers.shared, k.slot), System.currentTimeMillis()),
+                style = MaterialTheme.typography.bodySmall, color = V2.Gold)
         }
         sharedProjectGroups(keys).forEach { group ->
             Text(if (ar) "تحذير: ${group.size} مفاتيح من نفس المشروع (${group.joinToString("، ") { it.label.ifBlank { it.slot } }}) بتشارك نفس الحصة، فبنحسبهم مسار واحد لكل موديل."

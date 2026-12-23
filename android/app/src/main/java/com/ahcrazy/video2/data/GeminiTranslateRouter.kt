@@ -105,9 +105,11 @@ class GeminiTranslateRouter internal constructor(
     }
 
     /** A spent daily quota: every key of the project, every stage. */
-    private fun parkQuota(k: Int, m: String, untilMs: Long) {
+    @Volatile private var parkWhy = "quota"
+    private fun parkQuota(k: Int, m: String, untilMs: Long, why: String = "quota") {
+        parkWhy = why
         peerKeys(k).forEach { pool.parkLane(it, m, untilMs) }
-        ledger()?.parkModel(slotKey(k), m, untilMs)
+        ledger()?.parkModel(slotKey(k), m, untilMs, parkWhy)
     }
 
     private fun coolPeers(k: Int, m: String, untilMs: Long) = peerKeys(k).forEach { cooling[it to m] = untilMs }
@@ -210,7 +212,7 @@ class GeminiTranslateRouter internal constructor(
         return synchronized(lock) {
             val n = (streak[lane] ?: 0) + 1
             streak[lane] = n
-            fun parkKey(untilMs: Long) = models.forEach { parkQuota(pick.key, it, untilMs) }
+            fun parkKey(untilMs: Long) = models.forEach { parkQuota(pick.key, it, untilMs, "project") }
             fun parkRejectedKey(untilMs: Long) = models.forEach { pool.parkLane(pick.key, it, untilMs) }
             when {
                 r.status == 429 -> {
@@ -223,11 +225,12 @@ class GeminiTranslateRouter internal constructor(
                         // so the word "billing" alone must never park a whole key for the day.
                         parkKey(nextGeminiDailyReset(now)); Outcome.PARKED
                     } else if (q.kind == GeminiQuotaKind.DAILY || q.kind == GeminiQuotaKind.ZERO || textDaily) {
-                        parkQuota(pick.key, pick.model, nextGeminiDailyReset(now)); Outcome.PARKED
+                        parkQuota(pick.key, pick.model, nextGeminiDailyReset(now),
+                            if (q.kind == GeminiQuotaKind.ZERO || r.body.contains("limit: 0")) "zero" else "daily"); Outcome.PARKED
                     } else if (q.kind == GeminiQuotaKind.UNKNOWN && n >= BARE_STREAK) {
                         // Google's bare "Resource has been exhausted (e.g. check quota)" three times in a row on this key and
                         // model with no success between is a spent quota, not a busy minute: rest it so the others work.
-                        parkQuota(pick.key, pick.model, now + BARE_REST_MS); Outcome.PARKED
+                        parkQuota(pick.key, pick.model, now + BARE_REST_MS, "bare"); Outcome.PARKED
                     } else {
                         // A per-minute limit, or a bare 429 that may be one: wait about a minute, a bit longer if it repeats.
                         val base = (q.waitMs ?: r.retryAfterMs ?: 60_000L).coerceAtLeast(1_000L) + MARGIN_MS
@@ -244,7 +247,7 @@ class GeminiTranslateRouter internal constructor(
                 r.status == 404 -> {
                     secrets.indices.forEach { k ->
                         pool.parkLane(k, pick.model, now + MODEL_GONE_REST_MS)
-                        ledger()?.parkModel(slotKey(k), pick.model, now + MODEL_GONE_REST_MS)
+                        ledger()?.parkModel(slotKey(k), pick.model, now + MODEL_GONE_REST_MS, "404")
                     }
                     Outcome.PARKED
                 }
