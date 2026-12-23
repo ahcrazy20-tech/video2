@@ -418,13 +418,18 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
             if (!seen.add(take) || cache[take] != null || store.takeOrNull(take) != null) null else TtsJob(line.number, take)
         }
         if (jobs.isEmpty()) return null
-        return scheduler.run(batchJobs(jobs, plan(options, preview = false).lines.map { it.number }),
+        val batched = batchJobs(jobs, plan(options, preview = false).lines.map { it.number })
+        return scheduler.run(batched,
             synth = { job, lane -> api.synthesizeOn(job.take, job.number, lane.key, lane.model) { checkSource(source) } },
             onDone = { job, wav ->
                 currentCoroutineContext().ensureActive()
                 if (job.isBatch) splitBatch(job, wav, store)
                 else synchronized(storeLock) { store.save(job.take, wav); cache.put(job.take, wav) }
-            }, onProgress = onProgress)
+            }, onProgress = onProgress).also {
+            // The number that tells whether the pauses between lines are good enough for batches (read it after a real dub).
+            val groups = batched.count { b -> b.isBatch }
+            if (groups > 0) com.ahcrazy.video2.data.DiagLog.log("dub", "split: $groups batches of ${jobs.size} lines asked, ${it.batchesCut} cut cleanly, ${it.batchesRejected} rejected and asked again smaller")
+        }
     }
 
     /** Cuts a spoken batch into its lines and saves each one as if it had been asked for alone. Throws [BatchSplitFailure] when unsure. */
@@ -814,7 +819,15 @@ internal suspend fun directGeminiAudio(pcm: File, plan: DubPlan, api: GeminiDubA
     return directGeminiCast(attribution, votes, cues, traits).copy(skippedScenes = failed.size)
 }
 
-private const val BATCH_MAX_LINES = 12
+/**
+ * Lines per speech request. The spoken batch is cut back into its lines from the pauses between them; measured on real speech,
+ * 2-4 lines are cut right almost always (99% accepted, 4% of lines cut wrong), 6 lines 92% / 10%, 12 lines only 52% / 19%, and a
+ * rejected batch costs a request per line again. So batches stay small and stop early at a sentence end; a rejected one is
+ * halved (see [halveBatch]) instead of being asked line by line.
+ */
+private const val BATCH_MAX_LINES = 6
+/** From this many lines on, a batch is closed as soon as its last line ends a sentence (a real pause follows it). */
+private const val BATCH_SOFT_LINES = 4
 private const val BATCH_MAX_CHARS = 1100
 
 internal fun batchWeight(text: String) = text.count { !it.isWhitespace() }.coerceAtLeast(1)
@@ -833,11 +846,7 @@ internal fun batchJobs(jobs: List<TtsJob>, order: List<Int>): List<TtsJob> {
     var group = mutableListOf<TtsJob>()
     var chars = 0
     fun flush() {
-        if (group.size >= 2) {
-            val text = group.joinToString("\n\n") { j -> j.take.text.trim().let { t -> if (t.lastOrNull()?.let { c -> c in sentenceEnd } == true) t else "$t." } }
-            val first = group.first().take
-            out += TtsJob(group.first().number, GeminiTake(first.voice, text, first.style, first.language), group.toList())
-        } else out += group
+        out += batchOf(group)
         group = mutableListOf(); chars = 0
     }
     for (job in sorted) {
@@ -845,12 +854,32 @@ internal fun batchJobs(jobs: List<TtsJob>, order: List<Int>): List<TtsJob> {
         val joins = last != null && position[job.number] != null && position[last.number] != null &&
             position[job.number] == position[last.number]!! + 1 &&
             job.take.voice == last.take.voice && job.take.language == last.take.language && job.take.style == last.take.style &&
-            group.size < BATCH_MAX_LINES && chars + job.take.text.length <= BATCH_MAX_CHARS
+            group.size < BATCH_MAX_LINES && chars + job.take.text.length <= BATCH_MAX_CHARS &&
+            !(group.size >= BATCH_SOFT_LINES && endsSentence(last!!.take.text))
         if (!joins) flush()
         group += job; chars += job.take.text.length
     }
     flush()
     return out
+}
+
+private fun endsSentence(text: String) = text.trim().lastOrNull()?.let { it in sentenceEnd } == true
+
+/** One request for [group] (a single line stays a normal job): the lines are spoken as paragraphs, each ending like a sentence. */
+internal fun batchOf(group: List<TtsJob>): List<TtsJob> {
+    if (group.size < 2) return group
+    val text = group.joinToString("\n\n") { j -> j.take.text.trim().let { t -> if (t.lastOrNull()?.let { c -> c in sentenceEnd } == true) t else "$t." } }
+    val first = group.first().take
+    return listOf(TtsJob(group.first().number, GeminiTake(first.voice, text, first.style, first.language), group.toList()))
+}
+
+/**
+ * The jobs to ask for after a spoken batch could not be cut back into its lines: two smaller batches (the first half is the
+ * larger one), so one bad cut costs about two requests instead of one per line. Two lines are asked for one by one.
+ */
+internal fun halveBatch(members: List<TtsJob>): List<TtsJob> {
+    if (members.size < 3) return members
+    return members.chunked((members.size + 1) / 2).flatMap { batchOf(it) }
 }
 
 /** Outcome of the dubbing director's review: lines checked, lines flagged, redone, redone and now clean, reported as too fast. */

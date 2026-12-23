@@ -1,6 +1,7 @@
 package com.ahcrazy.video2.core.util
 
 import com.ahcrazy.video2.core.model.SubCue
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -33,6 +34,68 @@ object TimingSnap {
         val mask = BooleanArray(db.size) { db[it] > threshold }
         val share = mask.count { it }.toDouble() / mask.size
         return if (share in 0.08..0.92) mask else null
+    }
+
+    /** How the lines of one part were moved as a whole before they were snapped: [offsets] holds the shift of each window of [WINDOW_SEC]. */
+    class Alignment(val cues: List<SubCue>, val offsets: DoubleArray) {
+        /** Windows that were moved by more than a tenth of a second. */
+        val moved: Int get() = offsets.count { abs(it) > 0.1 }
+        /** The largest shift, in seconds (with its sign). */
+        val largest: Double get() = offsets.maxByOrNull { abs(it) } ?: 0.0
+    }
+
+    const val WINDOW_SEC = 60.0
+    private const val ALIGN_RANGE = 4.0
+    private const val ALIGN_STEP = 0.05
+    private const val MIN_WINDOW_LINES = 4
+    /** A shift is only believed when it covers this many more speech frames per line than no shift (0.15 s of a line). */
+    private const val MIN_GAIN_FRAMES = 15.0
+
+    /**
+     * Finds how far the whole model timing of each minute is from the real speech and moves the lines by that. Snapping on its
+     * own only looks 1 to 1.5 seconds around each line, so a model that runs 1 second late all the time (or drifts later and later)
+     * is snapped to the wrong neighbour. The shift of a window (this minute and the next one, so a few lines are enough) is the one
+     * that puts the most of its lines on speech and the least on silence, within [ALIGN_RANGE] seconds; when no shift is clearly
+     * better than none, or the window has too few lines, the shift is zero (a window with too few lines takes its nearest neighbour's).
+     * Returns the lines unchanged when the part has no lines.
+     */
+    fun align(cues: List<SubCue>, mask: BooleanArray, windowSec: Double = WINDOW_SEC): Alignment {
+        if (cues.isEmpty()) return Alignment(cues, DoubleArray(0))
+        val prefix = IntArray(mask.size + 1)
+        for (i in mask.indices) prefix[i + 1] = prefix[i] + if (mask[i]) 1 else -1
+        fun cover(a: Double, b: Double): Int {
+            val fa = (a / FRAME_SEC).toInt().coerceIn(0, mask.size)
+            val fb = (b / FRAME_SEC).toInt().coerceIn(0, mask.size)
+            return if (fb > fa) prefix[fb] - prefix[fa] else 0
+        }
+        val windows = (cues.maxOf { it.endSec } / windowSec).toInt() + 1
+        val shift = DoubleArray(windows) { Double.NaN }
+        for (w in 0 until windows) {
+            val inside = cues.filter { it.startSec >= (w - 0.5) * windowSec && it.startSec < (w + 1.5) * windowSec }
+            if (inside.size < MIN_WINDOW_LINES) continue
+            var best = 0.0
+            var bestScore = Double.NEGATIVE_INFINITY
+            var none = 0.0
+            var t = -ALIGN_RANGE
+            while (t <= ALIGN_RANGE + 1e-9) {
+                val score = inside.sumOf { cover(it.startSec + t, it.endSec + t).toDouble() } / inside.size - 4.0 * abs(t)
+                if (abs(t) < 1e-9) none = score
+                if (score > bestScore) { bestScore = score; best = t }
+                t += ALIGN_STEP
+            }
+            shift[w] = if (bestScore - none >= MIN_GAIN_FRAMES) best else 0.0
+        }
+        // Windows without enough lines take the shift of the nearest window that has one.
+        val filled = DoubleArray(windows) { w ->
+            shift[w].takeIf { !it.isNaN() }
+                ?: (1 until windows).firstNotNullOfOrNull { d -> shift.getOrNull(w - d)?.takeIf { !it.isNaN() } ?: shift.getOrNull(w + d)?.takeIf { !it.isNaN() } }
+                ?: 0.0
+        }
+        val moved = cues.map { c ->
+            val off = filled[(c.startSec / windowSec).toInt().coerceIn(0, windows - 1)]
+            if (off == 0.0) c else c.copy(startSec = max(0.0, c.startSec + off), endSec = max(0.0, c.endSec + off))
+        }
+        return Alignment(moved, filled)
     }
 
     fun snap(cues: List<SubCue>, mask: BooleanArray, totalSec: Double = mask.size * FRAME_SEC): List<SubCue> {

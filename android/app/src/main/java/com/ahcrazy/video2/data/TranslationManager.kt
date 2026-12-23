@@ -784,7 +784,11 @@ class TranslationManager internal constructor(
         patch(job.id) { it.copy(message = null) }
         // Long utterances become several short cues so each subtitle fits the screen and is translated on its own.
         // The same person gets the same speaker label in every 15-minute part (and so the same dubbing voice).
-        return SrtCodec.splitLong(com.ahcrazy.video2.core.dubbing.unifySpeakerLabels(all))
+        val unified = com.ahcrazy.video2.core.dubbing.unifySpeakerLabels(all)
+        // Watch this number: a film with 3 characters should end with about 3 speakers, not one per part and cut.
+        DiagLog.log("transcribe", "speakers: ${all.map { it.speaker }.filter { it.isNotBlank() }.toSet().size} labels from the model, " +
+            "${unified.map { it.speaker }.filter { it.isNotBlank() }.toSet().size} after matching them across parts and cuts")
+        return SrtCodec.splitLong(unified)
     }
 
     /** Names and terms the series already taught us, so the speech model spells them the same way from the first line. */
@@ -804,7 +808,11 @@ class TranslationManager internal constructor(
             val mask = com.ahcrazy.video2.core.util.TimingSnap.speechMask(
                 com.ahcrazy.video2.data.offline.partLoudnessDb(audio, scratch, android.os.CancellationSignal())) ?: return cues
             val sorted = cues.sortedBy { it.startSec }
-            com.ahcrazy.video2.core.util.TimingSnap.snap(sorted, mask).mapIndexed { n, c -> c.copy(index = n) }.also { snapped ->
+            // First the whole-minute offset (a model that runs late or drifts), then each line to its voice edges.
+            val aligned = com.ahcrazy.video2.core.util.TimingSnap.align(sorted, mask)
+            if (aligned.moved > 0) DiagLog.log("timing", "aligned: ${aligned.moved} of ${aligned.offsets.size} minutes moved as a whole, " +
+                "largest ${"%.2f".format(aligned.largest)} s")
+            com.ahcrazy.video2.core.util.TimingSnap.snap(aligned.cues, mask).mapIndexed { n, c -> c.copy(index = n) }.also { snapped ->
                 val moved = snapped.indices.count { kotlin.math.abs(snapped[it].startSec - sorted[it].startSec) > 0.05 }
                 val mean = snapped.indices.map { kotlin.math.abs(snapped[it].startSec - sorted[it].startSec) }.average()
                 DiagLog.log("timing", "snapped $moved of ${cues.size} lines, mean start shift ${"%.2f".format(mean)} s")

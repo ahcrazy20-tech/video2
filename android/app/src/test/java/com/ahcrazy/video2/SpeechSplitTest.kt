@@ -7,6 +7,7 @@ import com.ahcrazy.video2.core.dubbing.readBatchWav
 import com.ahcrazy.video2.core.dubbing.splitBatchPcm
 import com.ahcrazy.video2.data.dubbing.TtsJob
 import com.ahcrazy.video2.data.dubbing.batchJobs
+import com.ahcrazy.video2.data.dubbing.halveBatch
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.math.PI
@@ -68,12 +69,33 @@ class SpeechSplitTest {
     private fun job(n: Int, voice: String = "Kore", text: String = "سطر رقم $n هنا", style: String = "", lang: String? = "ar-EG") =
         TtsJob(n, GeminiTake(voice, text, style, lang))
 
-    @Test fun neighbouringLinesOfOneSpeakerAreBatchedUpToTwelve() {
+    @Test fun neighbouringLinesOfOneSpeakerAreBatchedUpToSix() {
         val out = batchJobs((1..14).map { job(it) }, (1..14).toList())
-        assertEquals(listOf(12, 2), out.map { it.numbers.size })
-        assertEquals((1..12).toList(), out[0].numbers)
+        assertEquals(listOf(6, 6, 2), out.map { it.numbers.size })
+        assertEquals((1..6).toList(), out[0].numbers)
         assertTrue(out[0].take.text.contains("\n\n"))
         assertTrue(out[0].take.text.split("\n\n").all { it.last() in ".!?؟…:؛;" })
+    }
+
+    @Test fun aBatchClosesAtASentenceEndOnceItHasFourLines() {
+        // every line ends a sentence: batches of 4, not 6
+        val ended = (1..9).map { job(it, text = "سطر رقم $it هنا.") }
+        assertEquals(listOf(4, 4, 1), batchJobs(ended, (1..9).toList()).map { it.numbers.size })
+        // lines that run on into each other keep going up to the limit
+        val running = (1..9).map { job(it, text = "سطر رقم $it هنا") }
+        assertEquals(listOf(6, 3), batchJobs(running, (1..9).toList()).map { it.numbers.size })
+    }
+
+    @Test fun aRejectedBatchIsAskedAgainAsTwoSmallerOnesAndAPairLineByLine() {
+        val six = batchJobs((1..6).map { job(it) }, (1..6).toList()).single()
+        val halves = halveBatch(six.members)
+        assertEquals(listOf(listOf(1, 2, 3), listOf(4, 5, 6)), halves.map { it.numbers })
+        assertTrue(halves.all { it.isBatch })
+        val five = halveBatch(batchJobs((1..5).map { job(it) }, (1..5).toList()).single().members)
+        assertEquals(listOf(listOf(1, 2, 3), listOf(4, 5)), five.map { it.numbers })
+        val pair = halveBatch(batchJobs((1..2).map { job(it) }, (1..2).toList()).single().members)
+        assertEquals(listOf(listOf(1), listOf(2)), pair.map { it.numbers })
+        assertTrue(pair.none { it.isBatch })
     }
 
     @Test fun anotherSpeakerInBetweenEndsTheBatchAndSingleLinesStaySingle() {
