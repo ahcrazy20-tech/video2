@@ -161,7 +161,7 @@ class DubbingTimelineTest {
         assertFalse(scratch.exists())
     }
 
-    @Test fun overlappingSpeechIsMixedAtItsOwnStartAndSaturatesWithoutWrapping() = inDirectory { dir ->
+    @Test fun overlappingSpeechIsMixedAtItsOwnStartAndBendsTowardsFullScaleWithoutWrapping() = inDirectory { dir ->
         val out = File(dir, "overlap.wav")
         RandomAccessFile(out, "rw").use { file ->
             TimedDubWav(file, 10).apply {
@@ -171,7 +171,7 @@ class DubbingTimelineTest {
                 finish()
             }
         }
-        assertArrayEquals(shortArrayOf(0, 0, 100, 32_767, -32_768, 1120, 200, 0, 700, 0), readSpeechWav(out).samples)
+        assertArrayEquals(shortArrayOf(0, 0, 100, 32_396, -32_396, 1120, 200, 0, 700, 0), readSpeechWav(out).samples)
     }
 
     @Test fun parsesPaddedMetadataAndStereoWavAndRejectsTruncatedData() = inDirectory { dir ->
