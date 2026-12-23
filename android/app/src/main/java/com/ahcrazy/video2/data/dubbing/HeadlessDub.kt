@@ -136,6 +136,8 @@ internal object HeadlessDub {
             val captions = source.copy(plan = DubShorten.apply(ctx, app.translations, video.id, source, scripted))
             withContext(Dispatchers.IO) { checkDubSpace(library.dubsDir, captions.plan) }
             // 5. Parallel speech, director review, render.
+            if (app.settings.dubDirector.first()) try { withContext(Dispatchers.IO) { session.directLines(ctx, app.translations, video.id, options) } }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { DiagLog.log("dub", "director notes failed", e) }
             prefetch(ctx, video.id, resume, chosen, pool, ttsSettings, projects)
             try { withContext(Dispatchers.IO) { session.directorReview(api, options, 4, 6) } }
             catch (e: CancellationException) { throw e } catch (e: Exception) { DiagLog.log("dub", "director review failed", e) }

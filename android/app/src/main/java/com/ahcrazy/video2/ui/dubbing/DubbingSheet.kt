@@ -570,6 +570,11 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 val chosen = pick(captions)
                 if (chosen is DubSelection.Gemini) {
                     partialState.last = 0
+                    // Acting directions per scene before any voice runs (offline: only the ones saved earlier).
+                    if (app.settings.dubDirector.first()) try {
+                        withContext(Dispatchers.IO) { chosen.session.directLines(ctx, app.translations, video.id, chosen.options, cacheOnly = localOnly) }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { com.ahcrazy.video2.data.DiagLog.log("dub", "director notes failed", e) }
                     maybePartial(chosen, 15) // lines saved by an earlier run are playable right away
                     if (!localOnly) speechPrefetch(chosen)
                     // Dubbing director: bad lines (silent, cut off, too short) are redone within a small request budget.
