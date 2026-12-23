@@ -135,7 +135,8 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                 val keys = com.ahcrazy.video2.data.AppSettings.geminiSlots.mapNotNull { slot -> app.settings.getKey(slot)?.let { slot to it } }
                 val models = (com.ahcrazy.video2.data.GeminiTranscriber.MODELS +
                     com.ahcrazy.video2.data.dubbing.GeminiDubModel.entries.map { it.id }).distinct()
-                com.ahcrazy.video2.data.GeminiProbe.report(keys, models)
+                com.ahcrazy.video2.data.GeminiProbe.report(keys, models) +
+                    com.ahcrazy.video2.data.ExtraModels.probe(app, keys.map { it.second })
             }
         }) { usageOpen = false }
         return

@@ -16,7 +16,16 @@ object ModelChain {
     /** Same models, lite ones first (cheap text work), the rest keep their order. */
     fun liteFirst(providerId: String): List<String> = modelsFor(providerId, "").let { all -> all.filter { "lite" in it } + all.filterNot { "lite" in it } }
 
-    fun modelsFor(providerId: String, default: String): List<String> = chains[providerId] ?: listOf(default)
+    /**
+     * Extra Gemini models that a real tiny request has already answered on this phone (see `ExtraModels`, e.g. Gemma 4,
+     * which has its own, much larger, free daily quota). Appended after the main chain, so they only add capacity when the
+     * better models are spent. Text jobs only: none of them takes the transcription audio.
+     */
+    @Volatile var verifiedExtras: List<String> = emptyList()
+
+    fun modelsFor(providerId: String, default: String): List<String> =
+        if (providerId == "gemini") chains.getValue("gemini") + verifiedExtras.filterNot { it in chains.getValue("gemini") }
+        else chains[providerId] ?: listOf(default)
 
     const val DEFAULT_COOLDOWN_MS = 60_000L
     const val MAX_COOLDOWN_MS = 15 * 60_000L
