@@ -181,6 +181,7 @@ dependencies {
     implementation(libs.androidx.media3.effect)
     implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.okhttp)
+    implementation("androidx.car.app:app:1.4.0")
     // Bundles ORT 1.23.2. Re-audit the CPU guard in MoonshineCompatibility.kt before upgrading.
     implementation("ai.moonshine:moonshine-voice:0.1.6")
     // Same ONNX Runtime version Moonshine bundles; used to run the optional music-separation model.

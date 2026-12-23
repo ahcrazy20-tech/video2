@@ -24,6 +24,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - TTS providers: Gemini (`GeminiDubApi`, `GeminiTtsScheduler`), Azure (`AzureDubEngine`, `AzureCharCounter` 480k/month then Edge), Edge (`EdgeTtsEngine`), Groq Orpheus (`GroqDubEngine`, needs terms accepted), Google Cloud, Android system TTS (`AndroidDubEngine`).
 - Key rotation / quota: `data/dubbing/GeminiKeyPool.kt`, `GeminiKeyMeta.kt`, `GeminiDubRouting.kt`, `core/dubbing/QuotaPlanner.kt`, `QuotaMode.kt`, `core/net/UsageLedger.kt`, `UsageReport.kt`, `data/UsageReportReceiver.kt`.
 - Cinematic fx: `core/dubbing/CinematicFx.kt`, `data/dubbing/CinematicAnalysis.kt` (applied in `DubRender`). Music/effects separation: `data/separation/`.
+- Car video (experimental): `car/VideoCarAppService.kt` (own code on the public Car App Library; Fermata is GPL, none copied).
 - Player: `ui/player/` (`CarMediaService` = Android Auto browse/play, `PlayerScreen`, `OutputProfile` loudness, `DubDucking`, `AssistantSheet` = video chat assistant, `PlaybackService`).
 - Library/home: `ui/library/` (`LibraryScreen`, `HomeLive` strip, `SubtitleTracksSheet`), `data/LibraryStore.kt`, `data/backup/`, `data/JobNotifier.kt`.
 - Downloads/HLS: `data/DownloadManager.kt`, `Hls.kt`, `HlsAudioJoin.kt` (joins HLS folders for analysis/export), `ui/browser/`, `ui/downloads/`.
@@ -40,6 +41,7 @@ Android root: `android/app/src/main/java/com/ahcrazy/video2/` (paths below are r
 - Each CI run is about 8–12 min; re-run only what failed.
 
 ## Changelog (newest first, one line per PR)
+- #188 Experimental video on Android Auto (`car/VideoCarAppService.kt`, Car App Library template app, sideload + "Unknown sources" only): picture + subtitle line + dub shown only while the car reports speed ~0, sound only otherwise; untested on a car
 - #187 Fully local dub: control-screen buttons "Start a fully local dub" / "Continue with the phone's voices" run with no Gemini, no internet (`OfflineNow`: saved wording only, speakers from the on-device model or notes, all speakers moved to the offline voices, voice self-test first, clear `OFFLINE_SETUP` error) + download status/buttons for both models on that screen + online wording steps time out after 4 min (a resting Gemini no longer holds a dub at 0%) + stage lines in the log; untested on a phone
 - #186 Fix dub stopping with "video or SRT changed" after a preview (session now keeps the reworded plan; only the subtitle file counts) + "Continue" carries on by itself once you agreed before (no "allow" error) + button "Continue with the phone's voices" on a waiting/stopped dub (offline voices only, no quota); untested on a phone
 - #185 Speakers found on the phone (optional 26 MB WeSpeaker model in Settings; lines grouped by voice + pitch gender, saved as dubbing notes so a dub uploads no audio and spends no Gemini requests for speakers) + the library on Android Auto / media browsers (`CarMediaService`); untested on a phone or a car screen
