@@ -703,6 +703,7 @@ class TranslationManager internal constructor(
         ensureActive()
         report()
         val source = SubLang.of(job.sourceLang)
+        val hint = transcriptionHint(job)
         // One request per part, so as many parts at once as there are Google projects (keys of one project share a quota).
         val results = CloudSpeed.mapParallel(parts, limit = (router?.projectCount ?: CloudSpeed.PARALLEL).coerceIn(1, 10)) { i, part ->
             val saved = File(dir, "stt2-part-$i.json")
@@ -710,7 +711,7 @@ class TranslationManager internal constructor(
                 val viaGemini = router?.let { r ->
                     try {
                         val duration = partDurationSec(part.file)
-                        GeminiTranscriber.transcribe(r, part.file, source, duration)
+                        snapToSpeech(GeminiTranscriber.transcribe(r, part.file, source, duration, hint), part.file, File(dir, "snap-$i.pcm"))
                     } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
                     catch (e: Exception) { // exhausted, unreachable or unreadable: the other engines take this part
                         patch(job.id, progressOnly = true) { it.copy(message = "جمناي فشل في جزء ${i + 1}: ${e.message?.take(100) ?: e.javaClass.simpleName} — بكمّل بمزود تاني") }
@@ -745,6 +746,26 @@ class TranslationManager internal constructor(
         return SrtCodec.splitLong(com.ahcrazy.video2.core.dubbing.unifySpeakerLabels(all))
     }
 
+    /** Names and terms the series already taught us, so the speech model spells them the same way from the first line. */
+    private fun transcriptionHint(job: TranslationJob): String = runCatching {
+        val terms = Glossary.parse(glossaryText).map { it.source }.distinct().take(60)
+        val memory = com.ahcrazy.video2.core.util.SeriesMemory(File(root, "series")).recall(job.videoTitle).take(1_200)
+        GeminiTranscriber.hintText(job.videoTitle, terms, memory)
+    }.getOrDefault("")
+
+    /**
+     * Moves each line of a model-timed part to where the voice really starts and stops (see [TimingSnap]).
+     * Anything that goes wrong (undecodable audio, music under everything) keeps the model's own times.
+     */
+    private fun snapToSpeech(cues: List<SubCue>, audio: File, scratch: File): List<SubCue> {
+        if (cues.isEmpty()) return cues
+        return runCatching {
+            val mask = com.ahcrazy.video2.core.util.TimingSnap.speechMask(
+                com.ahcrazy.video2.data.offline.partLoudnessDb(audio, scratch, android.os.CancellationSignal())) ?: return cues
+            com.ahcrazy.video2.core.util.TimingSnap.snap(cues.sortedBy { it.startSec }, mask).mapIndexed { n, c -> c.copy(index = n) }
+        }.getOrElse { if (it is kotlin.coroutines.cancellation.CancellationException) throw it else cues }
+    }
+
     /**
      * Second pass over the empty stretches: the first pass can skip a quiet or fast part of a long recording. Each
      * stretch of 25 seconds or more with no lines is cut out (with a little padding) and transcribed again, at most
@@ -766,7 +787,7 @@ class TranslationManager internal constructor(
                 val found = if (saved.exists()) CueJson.read(saved) else {
                     val window = AudioExtractor.extractWindow(video, File(dir, "seam-audio-$n"), from, to) { ensureActive() }
                         ?: return@runCatching
-                    val got = GeminiTranscriber.transcribe(router, window.file, source, partDurationSec(window.file))
+                    val got = GeminiTranscriber.transcribe(router, window.file, source, partDurationSec(window.file), transcriptionHint(job))
                         .filter { it.original.isNotBlank() }
                         .map { it.copy(startSec = it.startSec + window.offsetSec, endSec = it.endSec + window.offsetSec,
                             original = SubtitleText.oneLine(it.original), speaker = if (it.speaker.isBlank()) "" else "s$n:${it.speaker}") }
@@ -785,7 +806,7 @@ class TranslationManager internal constructor(
                 val found = if (saved.exists()) CueJson.read(saved) else {
                     val window = AudioExtractor.extractWindow(video, File(dir, "gap-audio-$n"), from, to) { ensureActive() }
                         ?: return@runCatching
-                    val got = GeminiTranscriber.transcribe(router, window.file, source, partDurationSec(window.file))
+                    val got = GeminiTranscriber.transcribe(router, window.file, source, partDurationSec(window.file), transcriptionHint(job))
                         .filter { it.original.isNotBlank() }
                         .map { it.copy(startSec = it.startSec + window.offsetSec, endSec = it.endSec + window.offsetSec,
                             speaker = if (it.speaker.isBlank()) "" else "g$n:${it.speaker}") }

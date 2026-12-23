@@ -242,7 +242,7 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
                        baseContext: TranslationContext = TranslationContext(), allowKeyless: Boolean = true,
                        usage: ModelUsage? = null, gemini: GeminiTranslateRouter? = null,
                        fallbackAfterGemini: Boolean = true): List<String> {
-        val context = baseContext.copy(tones = TranslationPrompts.toneNote(cues))
+        val context = baseContext.copy(tones = TranslationPrompts.toneNote(cues), speakers = TranslationPrompts.speakerNote(cues))
         // Same lines + same language pair + same instructions and context as an earlier run: reuse its result, no request.
         val cacheKey = cache?.let {
             TranslationCache.key(source.code, target.code, TranslationPrompts.translatorSystem(target.englishName,
