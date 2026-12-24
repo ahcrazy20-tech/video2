@@ -459,7 +459,7 @@ fun PlayerScreen(
     LaunchedEffect(dubPath, dubPlayback?.error, dubPlayback?.duration) {
         if (dubPath != null) com.ahcrazy.video2.data.DiagLog.log("player", "dub track: ${File(dubPath).length() / 1024} KB, length ${dubPlayback?.duration} ms, " +
             "partial=${video?.dubbedInfo?.partial}, spoken ranges ${(video?.dubbedInfo?.spokenMs?.size ?: 0) / 2}, error=${dubPlayback?.error}")
-        else if (video?.dubbedAudioPath != null) com.ahcrazy.video2.data.DiagLog.log("player", "dub track missing on disk: ${video.dubbedAudioPath}")
+        else if (video?.dubbedAudioPath != null) com.ahcrazy.video2.data.DiagLog.log("player", "dub track missing on disk: ${video?.dubbedAudioPath}")
     }
     LaunchedEffect(dub, playback.playing) {
         if (dub == null || !playback.playing) return@LaunchedEffect
