@@ -26,7 +26,8 @@ internal object DubShorten {
                       cacheOnly: Boolean = false): DubPlan =
         withContext(Dispatchers.IO) {
             val candidates = DubFit.candidates(plan)
-            if (candidates.isEmpty()) return@withContext plan
+            // A line the last render had to speed up a lot is shortened to the length that speed would have needed (measured, not guessed).
+            val measured = DubFast.load(context, videoId, plan, emptySet())
             val ctx = currentCoroutineContext()
             val language = SubLang.entries.firstOrNull { it.code == source.language }?.englishName?.takeIf { source.language != "auto" } ?: "the same language as the line"
             val file = cacheFile(context, videoId, source, plan)
@@ -34,7 +35,7 @@ internal object DubShorten {
             val changes = linkedMapOf<Int, String>()
             val todo = mutableListOf<DubFit.Candidate>()
             for (c in candidates) saved[c.index]?.takeIf { c.text == it.first }?.let { changes[c.index] = it.second } ?: todo.add(c)
-            if (cacheOnly) return@withContext DubFit.apply(plan, changes)
+            if (cacheOnly) return@withContext shortenMeasured(context, translations, videoId, source, DubFit.apply(plan, changes), measured, ctx, language, true)
             // Saved after every batch (a timeout or stop keeps the finished ones), and a line the model answered for but left as
             // it was is saved as it was: asking again could shorten it differently, which is a new voice take for a spoken line.
             val known = LinkedHashMap<Int, String>(changes)
@@ -49,8 +50,40 @@ internal object DubShorten {
                 batch.forEach { known[it.index] = changes[it.index] ?: it.text }
                 writeCache(file, candidates, known)
             }
-            DubFit.apply(plan, changes)
+            shortenMeasured(context, translations, videoId, source, DubFit.apply(plan, changes), measured, ctx, language, false)
         }
+
+    /** Second round: lines that were really sped up in the last render, shortened by the measured squeeze (saved, so spoken once). */
+    private suspend fun shortenMeasured(context: Context, translations: TranslationManager, videoId: String, source: DubSource,
+                                        plan: DubPlan, measured: Map<Int, Pair<String, Float>>, ctx: kotlin.coroutines.CoroutineContext,
+                                        language: String, cacheOnly: Boolean): DubPlan {
+        val file = File(File(context.filesDir, "dub-fit").apply { mkdirs() }, "m-" + cacheFile(context, videoId, source, plan).name)
+        val saved = readCache(file)
+        val changes = linkedMapOf<Int, String>()
+        // Wording found by an earlier round always stays (a line already spoken with it must keep matching).
+        for ((i, pair) in saved) if (plan.lines.getOrNull(i)?.text == pair.first) changes[i] = pair.second
+        val todoAll = measured.mapNotNull { (i, m) ->
+            val text = plan.lines.getOrNull(i)?.text ?: return@mapNotNull null
+            if (text != m.first || i in changes) null else DubFit.Candidate(i, text, DubFit.measuredLimit(text, m.second))
+        }
+        if (todoAll.isEmpty() && changes.isEmpty()) return plan
+        val todo = todoAll
+        if (!cacheOnly && todo.isNotEmpty()) {
+            val known = LinkedHashMap<Int, String>(changes)
+            var failed = 0
+            for (batch in todo.chunked(BATCH)) {
+                ctx.ensureActive()
+                val reply = try { translations.askAnyChat(DubFit.system(language), DubFit.user(batch)) }
+                catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                if (reply == null) { if (++failed >= 2) break else continue }
+                DubFit.accept(batch, reply).forEachIndexed { i, text -> if (text != null) changes[batch[i].index] = text }
+                batch.forEach { known[it.index] = changes[it.index] ?: it.text }
+                writeCache(file, plan, known)
+            }
+        }
+        if (changes.isNotEmpty()) com.ahcrazy.video2.data.DiagLog.log("dub", "shorten: ${changes.size} of ${todoAll.size} lines that were sped up in the last render now have shorter wording")
+        return DubFit.apply(plan, changes)
+    }
 
     private fun cacheFile(context: Context, videoId: String, source: DubSource, plan: DubPlan): File {
         val key = MessageDigest.getInstance("SHA-256").digest(
@@ -67,8 +100,46 @@ internal object DubShorten {
     private fun writeCache(file: File, candidates: List<DubFit.Candidate>, changes: Map<Int, String>) = runCatching {
         val o = JSONObject()
         candidates.forEach { c -> changes[c.index]?.let { o.put(c.index.toString(), JSONObject().put("from", c.text).put("to", it)) } }
+        writeJson(file, o)
+    }
+
+    private fun writeCache(file: File, plan: DubPlan, changes: Map<Int, String>) = runCatching {
+        val o = JSONObject()
+        changes.forEach { (i, to) -> plan.lines.getOrNull(i)?.let { o.put(i.toString(), JSONObject().put("from", it.text).put("to", to)) } }
+        writeJson(file, o)
+    }
+
+    private fun writeJson(file: File, o: JSONObject) {
         val tmp = File(file.path + ".tmp")
         tmp.writeText(o.toString())
         if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
     }
+}
+
+/** Remembers, per video, which lines the last render had to speed up a lot (and the text they had), for [DubShorten]. */
+internal object DubFast {
+    private fun file(context: Context, videoId: String) =
+        File(File(context.filesDir, "dub-fast").apply { mkdirs() }, "${videoId.filter { it.isLetterOrDigit() || it == '-' }}.json")
+
+    fun save(context: Context, videoId: String, plan: DubPlan, fast: Map<Int, Float>) {
+        runCatching {
+            val byNumber = plan.lines.withIndex().associate { it.value.number to it }
+            val o = JSONObject()
+            fast.forEach { (number, squeeze) -> byNumber[number]?.let { (i, line) -> o.put(i.toString(), JSONObject().put("text", line.text).put("squeeze", squeeze.toDouble())) } }
+            file(context, videoId).writeText(o.toString())
+        }
+    }
+
+    /** Plan index -> (the text that was spoken, how much it was sped up). Lines already handled by the first round are left out. */
+    fun load(context: Context, videoId: String, plan: DubPlan, skip: Set<Int>): Map<Int, Pair<String, Float>> = runCatching {
+        val f = file(context, videoId)
+        if (!f.isFile) return emptyMap()
+        val o = JSONObject(f.readText())
+        o.keys().asSequence().mapNotNull { k ->
+            val i = k.toInt()
+            if (i in skip || i !in plan.lines.indices) return@mapNotNull null
+            val e = o.getJSONObject(k)
+            i to (e.getString("text") to e.getDouble("squeeze").toFloat())
+        }.toMap()
+    }.getOrDefault(emptyMap())
 }

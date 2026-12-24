@@ -26,7 +26,8 @@ internal object DubScriptPass {
     private const val CHECK_BATCH = 50
 
     suspend fun apply(context: Context, translations: TranslationManager, videoId: String, source: DubSource, plan: DubPlan,
-                      originalTrack: File?, adapt: Boolean, check: Boolean, cacheOnly: Boolean = false): DubPlan = withContext(Dispatchers.IO) {
+                      originalTrack: File?, adapt: Boolean, check: Boolean, cacheOnly: Boolean = false,
+                      background: String = ""): DubPlan = withContext(Dispatchers.IO) {
         if (!adapt && !check) return@withContext plan
         val ctx = currentCoroutineContext()
         val language = SubLang.entries.firstOrNull { it.code == source.language }?.englishName?.takeIf { source.language != "auto" && source.language != null }
@@ -55,7 +56,7 @@ internal object DubScriptPass {
                 val adapted = linkedMapOf<Int, String>()
                 var answered = true
                 if (adapt) {
-                    val reply = ask(translations, DubScript.adaptSystem(language, hint), DubScript.adaptUser(batch))
+                    val reply = ask(translations, DubScript.adaptSystem(language, hint, background), DubScript.adaptUser(batch))
                     if (reply == null) answered = false
                     DubScript.acceptAdapted(batch, reply).forEachIndexed { i, text -> if (text != null) adapted[batch[i].index] = text }
                 }
@@ -72,7 +73,7 @@ internal object DubScriptPass {
                     for (part in bad.chunked(CHECK_BATCH)) {
                         ctx.ensureActive()
                         val req = part.map { Triple(it.reference!!, adapted[it.index] ?: it.text, it.maxChars) }
-                        val reply = ask(translations, DubScript.repairSystem(language, hint), DubScript.repairUser(req))
+                        val reply = ask(translations, DubScript.repairSystem(language, hint, background), DubScript.repairUser(req))
                         val fixed = DubScript.acceptRepair(req, reply)
                         part.forEachIndexed { i, item ->
                             // A line that stays bad goes back to the plain translation, which is safer than a drifted rewrite.

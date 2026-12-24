@@ -48,4 +48,19 @@ class DubScriptTest {
         val req = listOf(Triple("src", "bad", 20), Triple("src2", "bad2", 10))
         assertEquals(listOf("سطر مصلح", null), DubScript.acceptRepair(req, "1. سطر مصلح\n2. سطر طويل جدا جدا جدا جدا جدا"))
     }
+
+    @Test fun backgroundGoesIntoThePromptsOnlyWhenGiven() {
+        assertFalse(DubScript.adaptSystem("Arabic", "").contains("Background"))
+        val withBg = DubScript.adaptSystem("Arabic", "", "Video title: Listening tips\nTerms: tip = نصيحة")
+        assertTrue(withBg.contains("Listening tips") && withBg.contains("نصيحة"))
+        assertTrue(DubScript.repairSystem("Arabic", "", "Video title: X").contains("Video title: X"))
+    }
+
+    @Test fun measuredLimitAimsAtTheComfortableSpeed() {
+        // Sped up 1.67x: the line must lose about a quarter to need only the gentle 1.22x.
+        assertEquals(43, com.ahcrazy.video2.core.dubbing.DubFit.measuredLimit("x".repeat(60), 1.67f))
+        // Never asks for the same length or for nothing.
+        assertEquals(59, com.ahcrazy.video2.core.dubbing.DubFit.measuredLimit("x".repeat(60), 1.0f))
+        assertEquals(4, com.ahcrazy.video2.core.dubbing.DubFit.measuredLimit("x".repeat(5), 9f))
+    }
 }

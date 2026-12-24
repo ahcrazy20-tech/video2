@@ -146,8 +146,8 @@ internal object HeadlessDub {
             val scriptOn = app.settings.dubScript.first(); val checkOn = app.settings.dubMeaningCheck.first()
             // A language model that never answers must not hold the dub: after a few minutes the saved wording is used.
             val scripted = kotlinx.coroutines.withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
-                DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn)
-            } ?: DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, cacheOnly = true)
+                DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, background = app.translations.dubBackground(video.id, video.title, source.language ?: "ar"))
+            } ?: DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, cacheOnly = true, background = app.translations.dubBackground(video.id, video.title, source.language ?: "ar"))
             val shortened = kotlinx.coroutines.withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
                 DubShorten.apply(ctx, app.translations, video.id, source, scripted)
             } ?: DubShorten.apply(ctx, app.translations, video.id, source, scripted, cacheOnly = true)

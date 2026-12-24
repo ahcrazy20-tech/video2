@@ -793,6 +793,20 @@ class TranslationManager internal constructor(
         return SrtCodec.splitLong(unified)
     }
 
+    /** Background for the dub script pass: title, scene notes of the translation, the viewer's glossary and what earlier episodes taught. */
+    fun dubBackground(videoId: String, videoTitle: String, targetCode: String): String = runCatching {
+        val notes = _jobs.value.lastOrNull { it.videoId == videoId }?.let { File(File(root, it.id), "notes-$targetCode.txt") }
+            ?.takeIf { it.isFile }?.readText().orEmpty().take(1_500)
+        val glossary = Glossary.forPrompt(glossaryText, targetCode).take(1_000)
+        val memory = com.ahcrazy.video2.core.util.SeriesMemory(File(root, "series")).recall(videoTitle).take(800)
+        buildString {
+            if (videoTitle.isNotBlank()) append("Video title: ${com.ahcrazy.video2.core.util.SubtitleText.oneLine(videoTitle).take(200)}\n")
+            if (notes.isNotBlank()) append("Notes:\n$notes\n")
+            if (glossary.isNotBlank()) append("Terms to use exactly (term = translation):\n$glossary\n")
+            if (memory.isNotBlank()) append("Known from earlier episodes:\n$memory\n")
+        }.trim()
+    }.getOrDefault("")
+
     /** Names and terms the series already taught us, so the speech model spells them the same way from the first line. */
     private fun transcriptionHint(job: TranslationJob): String = runCatching {
         val terms = Glossary.parse(glossaryText).map { it.source }.distinct().take(60)
