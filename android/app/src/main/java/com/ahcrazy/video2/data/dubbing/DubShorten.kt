@@ -35,14 +35,20 @@ internal object DubShorten {
             val todo = mutableListOf<DubFit.Candidate>()
             for (c in candidates) saved[c.index]?.takeIf { c.text == it.first }?.let { changes[c.index] = it.second } ?: todo.add(c)
             if (cacheOnly) return@withContext DubFit.apply(plan, changes)
+            // Saved after every batch (a timeout or stop keeps the finished ones), and a line the model answered for but left as
+            // it was is saved as it was: asking again could shorten it differently, which is a new voice take for a spoken line.
+            val known = LinkedHashMap<Int, String>(changes)
+            var failed = 0
             for (batch in todo.chunked(BATCH)) {
                 ctx.ensureActive()
                 val reply = try { translations.askAnyChat(DubFit.system(language), DubFit.user(batch)) }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { null }
+                if (reply == null) { if (++failed >= 2) break else continue }
                 DubFit.accept(batch, reply).forEachIndexed { i, text -> if (text != null) changes[batch[i].index] = text }
+                batch.forEach { known[it.index] = changes[it.index] ?: it.text }
+                writeCache(file, candidates, known)
             }
-            if (changes.isNotEmpty()) writeCache(file, candidates, changes)
             DubFit.apply(plan, changes)
         }
 

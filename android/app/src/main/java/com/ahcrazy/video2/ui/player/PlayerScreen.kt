@@ -461,11 +461,14 @@ fun PlayerScreen(
             "partial=${video?.dubbedInfo?.partial}, spoken ranges ${(video?.dubbedInfo?.spokenMs?.size ?: 0) / 2}, error=${dubPlayback?.error}")
         else if (video?.dubbedAudioPath != null) com.ahcrazy.video2.data.DiagLog.log("player", "dub track missing on disk: ${video?.dubbedAudioPath}")
     }
+    // The flags are read again when the log line is written (an effect keeps the values of the moment it started otherwise),
+    // and the volumes are read from the players themselves.
+    val soundFlags = androidx.compose.runtime.rememberUpdatedState(
+        "dubOn=$dubOn active=$dubActive audible=$audibleDub inSpoken=$inSpoken musicMode=$musicMode undubbed=$undubbed muted=$muted dubPlaying=${dubPlayback?.playing} at ${position} ms")
     LaunchedEffect(dub, playback.playing) {
         if (dub == null || !playback.playing) return@LaunchedEffect
         delay(4_000)
-        com.ahcrazy.video2.data.DiagLog.log("player", "sound check at $position ms: dubOn=$dubOn active=$dubActive audible=$audibleDub inSpoken=$inSpoken " +
-            "dubVolume=${dub.volume} originalVolume=${player.volume} muted=$muted dubPlaying=${dubPlayback?.playing}")
+        com.ahcrazy.video2.data.DiagLog.log("player", "sound check: ${soundFlags.value} dubVolume=${dub.volume} originalVolume=${player.volume} musicVolume=${music?.volume}")
     }
     LaunchedEffect(player, music, musicMode, playback.playing, rate) {
         if (music == null) return@LaunchedEffect

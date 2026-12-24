@@ -43,43 +43,53 @@ internal object DubScriptPass {
         DiagLog.log("dub", "script pass: video ${videoId.take(8)}, ${items.size} lines, ${items.size - todo.size} wording already saved, ${todo.size} to ask${if (cacheOnly) " (offline)" else ""}")
         // Offline: only the wording saved by earlier runs is applied (so lines already spoken keep matching); nothing is asked online.
         if (cacheOnly) return@withContext DubScript.apply(plan, changes)
-        var completed = false
+        // Batch by batch (rewrite, meaning check, repair) with the cache written after each one: a timeout or a stop keeps every
+        // finished batch, so the next try only asks for the rest (before, one stop lost the whole pass and every resume paid it again).
+        // A line the model left as it was is saved too: asking again could give a different rewrite, and a changed word is a new
+        // voice take (a line already spoken would be spoken again and spend quota).
+        val known = LinkedHashMap<Int, String>(changes)
+        var judgedTotal = 0; var badTotal = 0; var failedBatches = 0
         try {
-            val adapted = linkedMapOf<Int, String>()
-            if (adapt) for (batch in todo.chunked(ADAPT_BATCH)) {
+            for (batch in todo.chunked(ADAPT_BATCH)) {
                 ctx.ensureActive()
-                val reply = ask(translations, DubScript.adaptSystem(language, hint), DubScript.adaptUser(batch))
-                DubScript.acceptAdapted(batch, reply).forEachIndexed { i, t -> if (t != null) adapted[batch[i].index] = t }
-            }
-            if (check) {
-                val judged = todo.filter { it.reference != null }
-                val bad = ArrayList<DubScript.Item>()
-                for (batch in judged.chunked(CHECK_BATCH)) {
-                    ctx.ensureActive()
-                    val pairs = batch.map { it.reference!! to (adapted[it.index] ?: it.text) }
-                    val reply = ask(translations, DubScript.judgeSystem(language), DubScript.judgeUser(pairs))
-                    DubScript.parseVerdicts(reply, batch.size).forEachIndexed { i, b -> if (b) bad.add(batch[i]) }
+                val adapted = linkedMapOf<Int, String>()
+                var answered = true
+                if (adapt) {
+                    val reply = ask(translations, DubScript.adaptSystem(language, hint), DubScript.adaptUser(batch))
+                    if (reply == null) answered = false
+                    DubScript.acceptAdapted(batch, reply).forEachIndexed { i, text -> if (text != null) adapted[batch[i].index] = text }
                 }
-                for (batch in bad.chunked(CHECK_BATCH)) {
-                    ctx.ensureActive()
-                    val req = batch.map { Triple(it.reference!!, adapted[it.index] ?: it.text, it.maxChars) }
-                    val reply = ask(translations, DubScript.repairSystem(language, hint), DubScript.repairUser(req))
-                    val fixed = DubScript.acceptRepair(req, reply)
-                    batch.forEachIndexed { i, item ->
-                        // A line that stays bad goes back to the plain translation, which is safer than a drifted rewrite.
-                        fixed[i]?.let { adapted[item.index] = it } ?: adapted.remove(item.index)
+                if (check) {
+                    val judged = batch.filter { it.reference != null }
+                    val bad = ArrayList<DubScript.Item>()
+                    for (part in judged.chunked(CHECK_BATCH)) {
+                        ctx.ensureActive()
+                        val pairs = part.map { it.reference!! to (adapted[it.index] ?: it.text) }
+                        val reply = ask(translations, DubScript.judgeSystem(language), DubScript.judgeUser(pairs))
+                        if (reply == null) answered = false
+                        DubScript.parseVerdicts(reply, part.size).forEachIndexed { i, b -> if (b) bad.add(part[i]) }
                     }
+                    for (part in bad.chunked(CHECK_BATCH)) {
+                        ctx.ensureActive()
+                        val req = part.map { Triple(it.reference!!, adapted[it.index] ?: it.text, it.maxChars) }
+                        val reply = ask(translations, DubScript.repairSystem(language, hint), DubScript.repairUser(req))
+                        val fixed = DubScript.acceptRepair(req, reply)
+                        part.forEachIndexed { i, item ->
+                            // A line that stays bad goes back to the plain translation, which is safer than a drifted rewrite.
+                            fixed[i]?.let { adapted[item.index] = it } ?: adapted.remove(item.index)
+                        }
+                    }
+                    judgedTotal += judged.size; badTotal += bad.size
                 }
-                DiagLog.log("dub", "meaning check: ${judged.size} lines, ${bad.size} repaired")
+                // A batch nobody answered is not saved as "unchanged": it stays to be asked next time.
+                if (!answered) { if (++failedBatches >= 2) break else continue }
+                changes.putAll(adapted)
+                batch.forEach { known[it.index] = adapted[it.index] ?: it.text }
+                writeCache(file, items, known)
             }
-            changes.putAll(adapted)
-            completed = true
+            if (check) DiagLog.log("dub", "meaning check: $judgedTotal lines, $badTotal repaired")
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { DiagLog.log("dub", "script pass failed", e) }
-        // A line the model left as it was is remembered too: asking again on a resume could give a different rewrite, and a
-        // changed word is a new voice take (a line already spoken would be spoken again and spend quota).
-        val toSave = if (completed) changes + todo.filter { it.index !in changes }.associate { it.index to it.text } else changes
-        if (toSave.isNotEmpty()) writeCache(file, items, toSave)
         DubScript.apply(plan, changes)
     }
 
