@@ -27,7 +27,14 @@ class RegexAndroidSafetyTest {
         while (i < p.length) {
             val c = p[i]
             when {
-                c == '\\' -> { i += 2; continue }
+                c == '\\' -> {
+                    // \p{L}, \P{L}, \x{1F600}, \N{name}: the braces belong to the escape.
+                    if (i + 2 < p.length && p[i + 1] in "pPxN" && p[i + 2] == '{') {
+                        val close = p.indexOf('}', i + 3)
+                        i = if (close < 0) return i + 2 else close + 1
+                    } else i += 2
+                    continue
+                }
                 c == '[' && !inClass -> inClass = true
                 c == ']' && inClass -> inClass = false
                 !inClass && c == '{' -> {
