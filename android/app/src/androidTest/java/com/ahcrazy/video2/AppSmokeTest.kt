@@ -5,10 +5,12 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ahcrazy.video2.core.dubbing.DUB_SAMPLE_RATE
+import com.ahcrazy.video2.core.dubbing.DubScript
 import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
 import com.ahcrazy.video2.core.dubbing.TimedDubWav
 import com.ahcrazy.video2.core.dubbing.planDub
 import com.ahcrazy.video2.core.model.SubCue
+import com.ahcrazy.video2.core.util.SubtitleText
 import com.ahcrazy.video2.data.dubbing.renderDub
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -51,5 +53,21 @@ class AppSmokeTest {
         assertTrue(report.skipped.isEmpty() && report.unspoken.isEmpty())
         assertTrue("dub track should be about 8 s of 16-bit mono", out.length() > 8L * DUB_SAMPLE_RATE * 2 - 4_000)
         dir.deleteRecursively()
+    }
+
+    /**
+     * The text steps of a dub (script rewrite, meaning check) use regexes, and Android's engine rejects patterns the desktop JVM
+     * accepts (build 468 crashed on a bare `}` while DubScript loaded). Running them here makes the emulator the judge.
+     */
+    @Test fun dubTextStepsRunOnADevice() {
+        assertEquals("Hello x", SubtitleText.stripMarkup("<i>Hello</i> {\\an8}x"))
+        val plan = planDub(listOf(SubCue(0, 0.5, 3.0, "He said <b>hello</b>."), SubCue(1, 3.5, 6.0, "[music]"), SubCue(2, 6.5, 9.0, "Second line here.")), 10.0)
+        val items = DubScript.items(plan, listOf("Il a dit bonjour.", null, "Deuxième ligne."))
+        assertTrue(items.isNotEmpty())
+        val prompt = DubScript.adaptUser(items)
+        assertTrue(prompt.startsWith("1. [max "))
+        val rewritten = DubScript.acceptAdapted(items, items.indices.joinToString("\n") { "${it + 1}. [max 40] " + items[it].text.replace("hello", "hi") })
+        assertEquals(items.size, rewritten.size)
+        assertEquals(listOf(true, false), DubScript.parseVerdicts("1. BAD\n2. OK", 2))
     }
 }

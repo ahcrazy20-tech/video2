@@ -455,6 +455,18 @@ fun PlayerScreen(
         player.volume = target
         dub?.volume = if (muted || !audibleDub) 0f else dubGain
     }
+    // For the log: which dub file this player uses and what it does a few seconds into playback (a silent dub shows up here).
+    LaunchedEffect(dubPath, dubPlayback?.error, dubPlayback?.duration) {
+        if (dubPath != null) com.ahcrazy.video2.data.DiagLog.log("player", "dub track: ${File(dubPath).length() / 1024} KB, length ${dubPlayback?.duration} ms, " +
+            "partial=${video?.dubbedInfo?.partial}, spoken ranges ${(video?.dubbedInfo?.spokenMs?.size ?: 0) / 2}, error=${dubPlayback?.error}")
+        else if (video?.dubbedAudioPath != null) com.ahcrazy.video2.data.DiagLog.log("player", "dub track missing on disk: ${video?.dubbedAudioPath}")
+    }
+    LaunchedEffect(dub, playback.playing) {
+        if (dub == null || !playback.playing) return@LaunchedEffect
+        delay(4_000)
+        com.ahcrazy.video2.data.DiagLog.log("player", "sound check at $position ms: dubOn=$dubOn active=$dubActive audible=$audibleDub inSpoken=$inSpoken " +
+            "dubVolume=${dub.volume} originalVolume=${player.volume} muted=$muted dubPlaying=${dubPlayback?.playing}")
+    }
     LaunchedEffect(player, music, musicMode, playback.playing, rate) {
         if (music == null) return@LaunchedEffect
         if (!musicMode || !playback.playing) { music.pause(); return@LaunchedEffect }
