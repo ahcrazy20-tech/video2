@@ -558,8 +558,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 val origTrack = video.subtitleFiles["orig"]?.let(::File)
                 // A language model that never answers (all keys resting, no internet) must not hold the dub: after a few minutes the saved wording is used.
                 val scripted = ((if (localOnly) null else kotlinx.coroutines.withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
-                    com.ahcrazy.video2.data.dubbing.DubScriptPass.apply(ctx, app.translations, video.id, loadedCaptions, loadedCaptions.plan, origTrack, scriptOn, checkOn)
-                }) ?: com.ahcrazy.video2.data.dubbing.DubScriptPass.apply(ctx, app.translations, video.id, loadedCaptions, loadedCaptions.plan, origTrack, scriptOn, checkOn, cacheOnly = true)
+                    com.ahcrazy.video2.data.dubbing.DubScriptPass.apply(ctx, app.translations, video.id, loadedCaptions, loadedCaptions.plan, origTrack, scriptOn, checkOn, background = app.translations.dubBackground(video.id, video.title, loadedCaptions.language ?: "ar"))
+                }) ?: com.ahcrazy.video2.data.dubbing.DubScriptPass.apply(ctx, app.translations, video.id, loadedCaptions, loadedCaptions.plan, origTrack, scriptOn, checkOn, cacheOnly = true, background = app.translations.dubBackground(video.id, video.title, loadedCaptions.language ?: "ar"))
                 // No language model in a fully local dub to write numbers out: do it here so the lengths below are the spoken lengths.
                 ).let { if (localOnly) it.withSpelledNumbers(loadedCaptions.language) else it }
                 com.ahcrazy.video2.data.CrashTrail.mark(ctx, "dub stage: shorten")

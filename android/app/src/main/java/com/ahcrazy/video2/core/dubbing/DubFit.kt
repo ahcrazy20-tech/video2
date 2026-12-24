@@ -44,6 +44,10 @@ internal object DubFit {
     /** Longest text (in characters) that should fit [allowed] seconds with a comfortable speed-up. */
     fun maxChars(text: String, allowed: Double): Int = (allowed * charsPerSecond(text) * COMFORT_SPEEDUP).toInt().coerceAtLeast(4)
 
+    /** Length that would have needed only a gentle speed-up, from the squeeze a render measured for [text]. */
+    fun measuredLimit(text: String, squeeze: Float): Int =
+        (text.length * COMFORT_SPEEDUP / squeeze.coerceAtLeast(1.01f)).toInt().coerceAtMost(text.length - 1).coerceAtLeast(4)
+
     data class Candidate(val index: Int, val text: String, val maxChars: Int)
 
     fun candidates(plan: DubPlan): List<Candidate> = plan.lines.mapIndexedNotNull { i, line ->
