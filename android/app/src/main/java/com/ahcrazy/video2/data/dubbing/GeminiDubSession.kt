@@ -254,7 +254,9 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
             // A line any engine already spoke in its stock tone (Gemini, or a backup voice) keeps it: a new style is a new take.
             byNumber[number]?.let { l -> direction.take(l, options)?.let { !storedAny(it) && !storedAny(it.asBackupTake()) } } ?: false
         })
-        com.ahcrazy.video2.data.DiagLog.log("dub", "director notes: ${found.size} of ${lines.size} lines directed")
+        com.ahcrazy.video2.data.DiagLog.log("dub", "director notes: ${found.size} of ${lines.size} lines directed, ${directions.size} new styles used")
+        // The styles change which file each line is kept in: the progress marks are written again with them.
+        recordPlan(options)
     }
 
     private fun matchesSpeech(line: DubLine) = direction.matches[line.number] != null
@@ -277,7 +279,8 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         .also { resume?.saveDirection(it.signature, direction) }
 
     /** Saves which lines this render covers so the dubbing control screen can show progress between runs. */
-    fun recordPlan(options: GeminiOptions) { resume?.recordPlan(source.plan, direction, options) }
+    /** Marks the take each line really uses (with its acting style, if it has one), so progress counts the right files. */
+    fun recordPlan(options: GeminiOptions) { resume?.recordPlan(source.plan) { directedTake(it, options) } }
 
     /**
      * Call at the start of a render so the counter only reflects that run. With [options] it also starts a new round: speakers

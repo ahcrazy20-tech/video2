@@ -10,6 +10,7 @@ import com.ahcrazy.video2.core.dubbing.GeminiSpeechWord
 import com.ahcrazy.video2.core.dubbing.GeminiTake
 import com.ahcrazy.video2.core.dubbing.GeminiTone
 import com.ahcrazy.video2.core.dubbing.GeminiTrait
+import com.ahcrazy.video2.core.dubbing.DubLine
 import com.ahcrazy.video2.core.dubbing.DubPlan
 import com.ahcrazy.video2.core.dubbing.GeminiOptions
 import com.ahcrazy.video2.core.dubbing.geminiPresets
@@ -129,10 +130,10 @@ internal class DubResume(private val dir: File, private val now: () -> Long = Sy
     // --- Progress record for the dubbing control screen (plan.json = which lines, state.json = what the render is doing) ---
 
     /** Remember which lines this render needs and where each one's audio is kept, so progress can be counted without a run. */
-    fun recordPlan(plan: DubPlan, direction: GeminiDirection, options: GeminiOptions) {
+    fun recordPlan(plan: DubPlan, takeOf: (DubLine) -> GeminiTake?) {
         runCatching {
             val marks = plan.lines.mapNotNull { line ->
-                direction.take(line, options)?.let { DubLineMark(line.number, takeFile(it).name, dubMsOf(line.start, line.end)) }
+                takeOf(line)?.let { DubLineMark(line.number, takeFile(it).name, dubMsOf(line.start, line.end), takeFile(it.asBackupTake()).name) }
             }
             writeAtomically("plan.json", dubMarksToJson(marks).toString())
         }
