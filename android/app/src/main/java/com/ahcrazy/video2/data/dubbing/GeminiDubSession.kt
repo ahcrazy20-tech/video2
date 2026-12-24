@@ -553,11 +553,20 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         val speaker = speakerOf(line)
         fallback.prefer(engines[speaker])
         val wav = try {
-            val hint = fallback.synthesize(line, direction, output)
-            ctx.ensureActive()
-            val pcm = readSpeechWav(output, hint)
-            pcmToWav(DUB_SAMPLE_RATE, resampleLinear(pcm.samples, pcm.rate, DUB_SAMPLE_RATE))
-        } catch (e: CancellationException) { throw e }
+            var samples = ShortArray(0)
+            // A voice that answers with silence is asked once more; silence is never saved as the line's take (it would be reused forever).
+            for (attempt in 1..2) {
+                val hint = fallback.synthesize(line, direction, output)
+                ctx.ensureActive()
+                val pcm = readSpeechWav(output, hint)
+                samples = resampleLinear(pcm.samples, pcm.rate, DUB_SAMPLE_RATE)
+                if (samples.any { it != 0.toShort() }) break
+                com.ahcrazy.video2.data.DiagLog.log("dub", "line ${line.number}: backup voice (${fallback.lastEngine ?: "?"}) returned silence, attempt $attempt")
+            }
+            if (samples.none { it != 0.toShort() }) throw SkipDubLine(line.number, "the voice returned silence")
+            pcmToWav(DUB_SAMPLE_RATE, samples)
+        } catch (e: SkipDubLine) { throw e }
+        catch (e: CancellationException) { throw e }
         catch (e: Exception) { throw SkipDubLine(line.number, if (e is EngineChainFailure) e.message.orEmpty() else describeEngineFailure(e)) }
         output.writeBytes(wav)
         fallback.lastEngine?.let { if (engines.putIfAbsent(speaker, it) == null) saveEngines() }

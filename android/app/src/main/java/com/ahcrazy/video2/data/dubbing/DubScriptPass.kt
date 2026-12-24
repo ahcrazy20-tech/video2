@@ -40,8 +40,10 @@ internal object DubScriptPass {
         val changes = linkedMapOf<Int, String>()
         val todo = ArrayList<DubScript.Item>()
         for (item in items) saved[item.index]?.takeIf { s -> s.first == item.text }?.let { s -> changes[item.index] = s.second } ?: todo.add(item)
+        DiagLog.log("dub", "script pass: video ${videoId.take(8)}, ${items.size} lines, ${items.size - todo.size} wording already saved, ${todo.size} to ask${if (cacheOnly) " (offline)" else ""}")
         // Offline: only the wording saved by earlier runs is applied (so lines already spoken keep matching); nothing is asked online.
         if (cacheOnly) return@withContext DubScript.apply(plan, changes)
+        var completed = false
         try {
             val adapted = linkedMapOf<Int, String>()
             if (adapt) for (batch in todo.chunked(ADAPT_BATCH)) {
@@ -71,9 +73,13 @@ internal object DubScriptPass {
                 DiagLog.log("dub", "meaning check: ${judged.size} lines, ${bad.size} repaired")
             }
             changes.putAll(adapted)
+            completed = true
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { DiagLog.log("dub", "script pass failed", e) }
-        if (changes.isNotEmpty()) writeCache(file, items, changes)
+        // A line the model left as it was is remembered too: asking again on a resume could give a different rewrite, and a
+        // changed word is a new voice take (a line already spoken would be spoken again and spend quota).
+        val toSave = if (completed) changes + todo.filter { it.index !in changes }.associate { it.index to it.text } else changes
+        if (toSave.isNotEmpty()) writeCache(file, items, toSave)
         DubScript.apply(plan, changes)
     }
 

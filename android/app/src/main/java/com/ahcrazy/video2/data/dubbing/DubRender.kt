@@ -184,7 +184,14 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                 catch (e: SkipDubLine) { unspoken += line.number; reasons.merge(e.reason, 1, Int::plus); progress(i + 1, plan.lines.size); return@forEachIndexed }
                 val pcm = try { readSpeechWav(scratch, hint, check) }
                 catch (e: DubFailure) { throw DubFailure(e.issue, line.number) }
-                val prepared = prepareSpeech(pcm, line.number, check)
+                // One silent or empty voice result must not end the whole render: the line is left unspoken, reported, and retried later.
+                val prepared = try { prepareSpeech(pcm, line.number, check) }
+                catch (e: DubFailure) {
+                    if (e.issue != DubIssue.SYNTHESIS) throw e
+                    unspoken += line.number; reasons.merge("silent speech", 1, Int::plus)
+                    DiagLog.log("dub", "render: line ${line.number} came back silent, left unspoken")
+                    progress(i + 1, plan.lines.size); return@forEachIndexed
+                }
                 // Every voice at the same speech level (part of the cinematic switch); the acting gain below is then relative to it.
                 val speech = if (cinematic.isNotEmpty()) DubLevel.apply(prepared) else prepared
                 val next = plan.lines.getOrNull(i + 1)?.start ?: plan.frames
@@ -357,7 +364,7 @@ private suspend fun saveDubOnce(context: Context, library: LibraryStore, video: 
         } catch (e: CancellationException) {
             DiagLog.log("dub", "render: cancelled"); throw e
         } catch (e: Exception) {
-            DiagLog.log("dub", "render: failed — ${e::class.java.simpleName}: ${e.message?.take(120)}"); throw e
+            DiagLog.log("dub", "render: failed — ${e::class.java.simpleName}: ${e.message?.take(120)}" + ((e as? DubFailure)?.line?.let { " (line $it)" } ?: "")); throw e
         }
         if (selection is DubSelection.Gemini) selection.session.checkSource(source)
         // How the render ended and whether the track is really audible (size, loudest sample), so a silent dub shows in the log.

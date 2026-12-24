@@ -63,6 +63,18 @@ class DubbingTimelineTest {
         assertEquals(0, pcm.last().toInt())
     }
 
+    @Test fun aSilentVoiceResultLeavesOnlyThatLineUnspokenInsteadOfStoppingTheRender() = inDirectory { dir ->
+        val plan = planDub(listOf(SubCue(0, 1.0, 2.0, "first"), SubCue(1, 3.0, 4.0, "silent one"), SubCue(2, 5.0, 6.0, "third")), 7.0)
+        val report = runBlocking {
+            renderDub(plan, File(dir, "silent.wav"), File(dir, "scratch.wav"), { line, file ->
+                writePcm16(file, if (line.number == 2) ShortArray(2_000) else shortArrayOf(9_000, 8_000, 7_000))
+                SpeechPcmHint.HEADER
+            })
+        }
+        assertEquals(listOf(2), report.unspoken)
+        assertEquals(1, report.reasons["silent speech"])
+    }
+
     @Test fun shortCueCanUseOnlyTheGapAndLaterStartsStayExact() = inDirectory { dir ->
         val plan = planDub(listOf(SubCue(0, 1.0, 1.18, "needs nearby silence"), SubCue(1, 2.1, 2.2, "next cue")), 3.0)
         val out = File(dir, "borrow.wav")
