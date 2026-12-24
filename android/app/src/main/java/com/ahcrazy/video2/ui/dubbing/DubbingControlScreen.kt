@@ -309,7 +309,7 @@ internal fun DubCard(row: DubRow, ar: Boolean, onContinue: () -> Unit, onPlay: (
                         else -> if (ar) "كمّل من مكان ما وقفت" else "Continue where it stopped"
                     }, fontSize = 12.sp)
                 } else OutlinedButton(onClick = onContinue, modifier = Modifier.weight(1f).testTag("dubcontrol.continue.$id")) {
-                    Text(if (ar) "إعادة الدبلجة" else "Dub again", fontSize = 12.sp)
+                    Text(if (ar) "طبّق الصياغة الجديدة (الأصوات المحفوظة تفضل)" else "Apply new wording (saved voices stay)", fontSize = 12.sp)
                 }
                 if (row.video.hasDubbedAudio) OutlinedButton(onClick = onPlay, modifier = Modifier.weight(1f).testTag("dubcontrol.play.$id")) {
                     Text(if (ar) "شغّل" else "Play", fontSize = 12.sp)

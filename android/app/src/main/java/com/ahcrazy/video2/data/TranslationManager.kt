@@ -793,6 +793,9 @@ class TranslationManager internal constructor(
         return SrtCodec.splitLong(unified)
     }
 
+    /** The Arabic style chosen for the newest translation of this video ("msa", "egyptian", "gulf"), or null. */
+    fun arabicStyleFor(videoId: String): String? = _jobs.value.lastOrNull { it.videoId == videoId }?.arabicStyle
+
     /** Background for the dub script pass: title, scene notes of the translation, the viewer's glossary and what earlier episodes taught. */
     fun dubBackground(videoId: String, videoTitle: String, targetCode: String): String = runCatching {
         val notes = _jobs.value.lastOrNull { it.videoId == videoId }?.let { File(File(root, it.id), "notes-$targetCode.txt") }

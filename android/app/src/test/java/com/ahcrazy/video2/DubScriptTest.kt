@@ -63,4 +63,20 @@ class DubScriptTest {
         assertEquals(59, com.ahcrazy.video2.core.dubbing.DubFit.measuredLimit("x".repeat(60), 1.0f))
         assertEquals(4, com.ahcrazy.video2.core.dubbing.DubFit.measuredLimit("x".repeat(5), 9f))
     }
+
+    @Test fun refusedRewritesSayWhyAndAreAskedAgainWithTheReason() {
+        val p = plan(Triple(0.0, 2.0, "مرحبا [ضحك] بك"), Triple(2.0, 4.0, "كيف حالك اليوم يا صديقي العزيز"), Triple(4.0, 6.0, "اهلا بيك"))
+        val items = DubScript.items(p, listOf("hello", "how are you", "welcome"))
+        val reply = "1. مرحبا بك\n2. " + "كلمة ".repeat(40) + "\n3. اهلا بيك"
+        val judged = DubScript.judgeAdapted(items, reply)
+        assertEquals("tags", judged[0].second?.reason)
+        assertEquals("too long", judged[1].second?.reason)
+        assertEquals("unchanged", judged[2].second?.reason)
+        val retry = DubScript.retryUser(items.take(2), listOf(judged[0].second!!, judged[1].second!!))
+        assertTrue(retry.contains("sound tags") && retry.contains("the limit is ${items[1].maxChars}"))
+        assertTrue(retry.contains("source: how are you"))
+        // A model that echoes the source or the hint back does not leak it into the spoken line.
+        val echoed = DubScript.judgeAdapted(items.take(1), "1. [max 20] مرحبا [ضحك] يا بيك   (source: hello | before: x)")
+        assertEquals("مرحبا [ضحك] يا بيك", echoed[0].first)
+    }
 }

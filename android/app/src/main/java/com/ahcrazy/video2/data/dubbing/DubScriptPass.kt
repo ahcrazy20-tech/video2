@@ -24,6 +24,7 @@ import java.security.MessageDigest
 internal object DubScriptPass {
     private const val ADAPT_BATCH = 40
     private const val CHECK_BATCH = 50
+    private val RETRY_REASONS = setOf("too long", "tags", "line break", "too short")
 
     suspend fun apply(context: Context, translations: TranslationManager, videoId: String, source: DubSource, plan: DubPlan,
                       originalTrack: File?, adapt: Boolean, check: Boolean, cacheOnly: Boolean = false,
@@ -32,7 +33,8 @@ internal object DubScriptPass {
         val ctx = currentCoroutineContext()
         val language = SubLang.entries.firstOrNull { it.code == source.language }?.englishName?.takeIf { source.language != "auto" && source.language != null }
             ?: "the same language as the line"
-        val hint = if (source.language == "ar") ", spoken Egyptian colloquial Arabic" else ""
+        // The rewrite keeps the dialect the viewer chose for the translation (Gulf); otherwise spoken Egyptian, as before.
+        val hint = if (source.language == "ar") (if (translations.arabicStyleFor(videoId) == "gulf") ", spoken Gulf (Saudi) colloquial Arabic" else ", spoken Egyptian colloquial Arabic") else ""
         val refs = DubScript.matchReferences(plan, readTrack(originalTrack, source.file))
         val items = DubScript.items(plan, refs)
         if (items.isEmpty()) return@withContext plan
@@ -49,6 +51,7 @@ internal object DubScriptPass {
         // A line the model left as it was is saved too: asking again could give a different rewrite, and a changed word is a new
         // voice take (a line already spoken would be spoken again and spend quota).
         val known = LinkedHashMap<Int, String>(changes)
+        val reasons = linkedMapOf<String, Int>()
         var judgedTotal = 0; var badTotal = 0; var failedBatches = 0
         try {
             for (batch in todo.chunked(ADAPT_BATCH)) {
@@ -58,7 +61,19 @@ internal object DubScriptPass {
                 if (adapt) {
                     val reply = ask(translations, DubScript.adaptSystem(language, hint, background), DubScript.adaptUser(batch))
                     if (reply == null) answered = false
-                    DubScript.acceptAdapted(batch, reply).forEachIndexed { i, text -> if (text != null) adapted[batch[i].index] = text }
+                    val judged = DubScript.judgeAdapted(batch, reply)
+                    judged.forEachIndexed { i, (text, _) -> if (text != null) adapted[batch[i].index] = text }
+                    // A rewrite refused for its size, its tags or a line break is asked once more with the reason; nothing else is retried.
+                    val again = batch.indices.filter { judged[it].second?.reason in RETRY_REASONS }
+                    if (again.isNotEmpty() && reply != null) {
+                        val items = again.map { batch[it] }
+                        val reply2 = ask(translations, DubScript.adaptSystem(language, hint, background), DubScript.retryUser(items, again.map { judged[it].second!! }))
+                        DubScript.judgeAdapted(items, reply2).forEachIndexed { k, (text, why) ->
+                            if (text != null) { adapted[items[k].index] = text; reasons.merge("fixed on retry", 1, Int::plus) }
+                            else reasons.merge("still ${why?.reason}", 1, Int::plus)
+                        }
+                    }
+                    judged.forEach { (text, why) -> if (text != null) reasons.merge("rewritten", 1, Int::plus) else if (why != null && why.reason !in RETRY_REASONS) reasons.merge(why.reason, 1, Int::plus) else if (why != null) reasons.merge("first try ${why.reason}", 1, Int::plus) }
                 }
                 if (check) {
                     val judged = batch.filter { it.reference != null }
@@ -88,6 +103,7 @@ internal object DubScriptPass {
                 batch.forEach { known[it.index] = adapted[it.index] ?: it.text }
                 writeCache(file, items, known)
             }
+            if (adapt && reasons.isNotEmpty()) DiagLog.log("dub", "script pass: rewrite results ${reasons.entries.joinToString(", ") { "${it.key} ${it.value}" }}")
             if (check) DiagLog.log("dub", "meaning check: $judgedTotal lines, $badTotal repaired")
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { DiagLog.log("dub", "script pass failed", e) }
