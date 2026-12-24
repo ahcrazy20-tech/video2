@@ -124,6 +124,14 @@ class DubbingControlTest {
         assertEquals(listOf("c", "b", "a"), ordered.map { it.video.id })
     }
 
+    @Test fun aLineSpokenByABackupVoiceCountsAsDone() {
+        val marks = listOf(DubLineMark(1, "take-1.wav", 2_000L, "take-1b.wav"), DubLineMark(2, "take-2.wav", 2_000L, "take-2b.wav"))
+        val back = dubMarksFromJson(org.json.JSONObject(dubMarksToJson(marks).toString()))
+        assertEquals(marks, back)
+        val row = buildDubRow(video(), DubProgressRecord(back, DubRunState.PAUSED, updatedAt = now), { it in setOf("take-1.wav", "take-2b.wav") }, 0L, now)
+        assertEquals(2, row.doneLines)
+    }
+
     @Test fun progressMarksSurviveJsonAndRejectPathLikeNames() {
         val json = dubMarksToJson(marks(2) + DubLineMark(3, "../evil", 1))
         val back = dubMarksFromJson(org.json.JSONObject(json.toString()))

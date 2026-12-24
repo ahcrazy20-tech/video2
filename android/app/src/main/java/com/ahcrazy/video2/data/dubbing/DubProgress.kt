@@ -11,7 +11,7 @@ import java.io.File
 internal enum class DubRunState { RUNNING, WAITING, PAUSED, FAILED, DONE }
 
 /** One planned voice line: the checkpoint file that holds its audio once generated, and how long the cue is. */
-internal data class DubLineMark(val number: Int, val file: String, val ms: Long)
+internal data class DubLineMark(val number: Int, val file: String, val ms: Long, /** The same take spoken by a backup voice (a moved speaker): either file counts as done. */ val alt: String = "")
 
 /** The persisted picture of one video's dub: its planned lines plus the last known state. */
 internal data class DubProgressRecord(
@@ -20,7 +20,7 @@ internal data class DubProgressRecord(
 )
 
 internal fun dubMarksToJson(marks: List<DubLineMark>): JSONObject = JSONObject().put("v", 1).put("lines", JSONArray(marks.map {
-    JSONArray().put(it.number).put(it.file).put(it.ms)
+    JSONArray().put(it.number).put(it.file).put(it.ms).put(it.alt)
 }))
 
 internal fun dubMarksFromJson(json: JSONObject): List<DubLineMark> {
@@ -30,7 +30,7 @@ internal fun dubMarksFromJson(json: JSONObject): List<DubLineMark> {
         val a = lines.optJSONArray(i) ?: return@mapNotNull null
         val file = a.optString(1)
         // Only plain checkpoint file names, never a path.
-        if (file.isEmpty() || '/' in file || '\\' in file || file.startsWith(".")) null else DubLineMark(a.optInt(0), file, a.optLong(2))
+        if (file.isEmpty() || '/' in file || '\\' in file || file.startsWith(".")) null else DubLineMark(a.optInt(0), file, a.optLong(2), a.optString(3).takeIf { alt -> alt.isNotEmpty() && '/' !in alt && '\\' !in alt && !alt.startsWith(".") }.orEmpty())
     }
 }
 
@@ -93,7 +93,7 @@ internal data class DubRow(
 internal fun buildDubRow(video: SavedVideo, record: DubProgressRecord?, exists: (String) -> Boolean,
                          quotaResetMs: Long, now: Long): DubRow {
     val marks = record?.marks.orEmpty()
-    val finished = marks.filter { exists(it.file) }
+    val finished = marks.filter { exists(it.file) || (it.alt.isNotEmpty() && exists(it.alt)) }
     val hasDub = video.hasDubbedAudio
     val skipped = record?.skipped?.size ?: 0
     val status = classifyDub(finished.size, record?.state, hasDub, skipped, record?.retryAtMs ?: 0L, quotaResetMs,
