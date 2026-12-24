@@ -14,7 +14,7 @@ object SubtitleText {
     fun numbered(texts: List<String>): String =
         texts.mapIndexed { i, t -> "${i + 1}. ${oneLine(t)}" }.joinToString("\n")
 
-    private val captionMarkup = Regex("</?(?:b|i|u|s|font|c|v|ruby|rt)(?:[\\s.][^<>]*)?>|\\{\\\\[^}]*}", RegexOption.IGNORE_CASE)
+    private val captionMarkup = Regex("</?(?:b|i|u|s|font|c|v|ruby|rt)(?:[\\s.][^<>]*)?>|\\{\\\\[^}]*\\}", RegexOption.IGNORE_CASE)
 
     /**
      * Subtitle formatting that a voice would read out or choke on: HTML-like tags (<i>, <font color=..>) and ASS/SSA
