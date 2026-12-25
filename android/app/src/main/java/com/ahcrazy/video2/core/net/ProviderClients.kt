@@ -261,10 +261,11 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
                               paceMs: Long = com.ahcrazy.video2.data.GEMINI_TRANSLATE_PACE_MS,
                               stage: UsageStage = UsageStage.TRANSLATE,
                               maxWaitMs: Long = Long.MAX_VALUE,
-                              onEvent: (GeminiTranslateEvent) -> Unit = {},
                               effort: String? = GeminiThinking.forStage(stage),
                               attemptTimeoutMs: Long? = null,
-                              trace: ((String) -> Unit)? = null): GeminiTranslateRouter {
+                              trace: ((String) -> Unit)? = null,
+                              // Last on purpose: callers pass their status handler as the trailing lambda.
+                              onEvent: (GeminiTranslateEvent) -> Unit = {}): GeminiTranslateRouter {
         val keys = AppSettings.geminiSlots.mapNotNull { slot -> settings.getKey(slot)?.let { slot to it } }.distinctBy { it.second }
         val slots = keys.map { (slot, key) -> GeminiKeyPool.label(slot, key) }
         val pool = if (health != null) GeminiKeyPool.forApp(health, slots) else GeminiKeyPool(slots)
