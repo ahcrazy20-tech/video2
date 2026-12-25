@@ -42,7 +42,8 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
         val ROUND_WAITS_MS = longArrayOf(5_000L, 15_000L, 30_000L)
         /** How long a provider model rests after its daily quota is spent. */
         const val QUOTA_REST_MS = 60 * 60_000L
-        fun isQuotaExhausted(text: String) = text.contains("PerDay", true) || text.contains("limit: 0") || text.contains("billing", true)
+        fun isQuotaExhausted(text: String) = text.contains("PerDay", true) || text.contains("limit: 0") || text.contains("billing", true) ||
+            text.contains("daily free allocation", true) // Cloudflare: the 10,000 free neurons of the day are spent
         val endpoints = mapOf(
             "gemini" to Endpoint("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash"),
             "groq" to Endpoint("https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
@@ -51,8 +52,21 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
             "nvidia" to Endpoint("https://integrate.api.nvidia.com/v1", "qwen/qwen4-35b-a3b"),
             "cohere" to Endpoint("https://api.cohere.ai/compatibility/v1", "command-a-03-2025"),
             "zai" to Endpoint("https://api.z.ai/api/paas/v4", "glm-4.7-flash"),
-            "openrouter" to Endpoint("https://openrouter.ai/api/v1", "google/gemma-4-31b-it:free")
+            "openrouter" to Endpoint("https://openrouter.ai/api/v1", "google/gemma-4-31b-it:free"),
+            // Workers AI's OpenAI-compatible API: the account id is part of the URL, so the saved key is "ACCOUNT_ID:API_TOKEN" (see [target]).
+            "cloudflare" to Endpoint("https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1", "@cf/google/gemma-4-26b-a4b-it")
         )
+        /**
+         * The base URL and the bearer token for one saved key. Cloudflare needs the account id in the URL, so its key is saved as
+         * `ACCOUNT_ID:API_TOKEN`; every other provider's URL is fixed and the key is the token.
+         */
+        fun target(providerId: String, apiKey: String): Pair<String, String> {
+            val base = endpoints.getValue(providerId).baseUrl
+            if (providerId != "cloudflare") return base to apiKey
+            val i = apiKey.indexOf(':')
+            if (i <= 0 || i == apiKey.lastIndex) throw IllegalStateException("مفتاح Cloudflare لازم يكون بالشكل ACCOUNT_ID:TOKEN")
+            return base.replace("ACCOUNT_ID", apiKey.substring(0, i).trim()) to apiKey.substring(i + 1).trim()
+        }
         /** Short stable tag of a key (never the key) used to cool a model down for that key only. */
         fun keyTag(key: String): String = java.security.MessageDigest.getInstance("SHA-256")
             .digest(key.toByteArray()).take(3).joinToString("") { "%02x".format(it) }
@@ -124,6 +138,7 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
     private fun chatRound(providerId: String, apiKey: String, system: String, user: String, model: String?,
                           usage: ModelUsage?, cooldowns: ModelCooldowns, keyTag: String = "", waitOnLast: Boolean = true): String {
         val ep = endpoints[providerId] ?: throw IllegalStateException("مزود غير معروف: $providerId")
+        val (base, bearer) = target(providerId, apiKey)
         // A model the caller chose is the only one tried; otherwise walk the provider's chain.
         val models = if (model != null) listOf(model) else ModelChain.modelsFor(providerId, ep.defaultModel)
         val scope = if (keyTag.isEmpty()) providerId else "$providerId#$keyTag"
@@ -145,8 +160,8 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
                 })
                 put("temperature", 0.2)
             }
-            val req = Request.Builder().url("${ep.baseUrl}/chat/completions")
-                .header("Authorization", "Bearer $apiKey")
+            val req = Request.Builder().url("$base/chat/completions")
+                .header("Authorization", "Bearer $bearer")
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
             val attempt = {
                 http.newCall(req).execute().use { res ->
@@ -191,7 +206,8 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
      * the answer text on success or the start of the error text. Used by the daily check of a model (`ModelDiscovery`).
      */
     internal fun askOnce(providerId: String, apiKey: String, model: String, system: String, user: String): Pair<Int, String> {
-        val ep = endpoints[providerId] ?: return 0 to "unknown provider"
+        if (providerId !in endpoints) return 0 to "unknown provider"
+        val (base, bearer) = try { target(providerId, apiKey) } catch (e: IllegalStateException) { return 0 to e.message.orEmpty() }
         val body = JSONObject().apply {
             put("model", model)
             put("messages", JSONArray().apply {
@@ -200,7 +216,7 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
             })
             put("temperature", 0.2)
         }
-        val req = Request.Builder().url("${ep.baseUrl}/chat/completions").header("Authorization", "Bearer $apiKey")
+        val req = Request.Builder().url("$base/chat/completions").header("Authorization", "Bearer $bearer")
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         return try {
             http.newCall(req).execute().use { res ->
@@ -409,13 +425,24 @@ class SttClient(private val settings: AppSettings, private val http: OkHttpClien
             return all.filter(hasKey).ifEmpty { listOf(if (preferred in autoOrder) preferred else "groq") }
         }
 
+        /** The pre-recorded request: utterances with times, punctuation, and (when [diarize]) a speaker number on each utterance. */
+        fun deepgramUrl(model: String, language: String?, diarize: Boolean): String =
+            "https://api.deepgram.com/v1/listen?model=$model&smart_format=true&utterances=true" +
+                (if (diarize) "&diarize=true" else "") + (if (language != null) "&language=$language" else "&detect_language=true")
+
+        /** A 400 on a request that asked for diarization is asked once more without it (the language or model may not offer it). */
+        fun retryWithoutDiarize(diarize: Boolean, message: String?): Boolean = diarize && message?.contains("HTTP 400") == true
+
         /** Deepgram utterances → cues (seconds). */
         fun parseDeepgram(json: JSONObject): List<SubCue> {
             val results = json.optJSONObject("results") ?: return emptyList()
             val utt = results.optJSONArray("utterances")
             if (utt != null && utt.length() > 0) return (0 until utt.length()).map { i ->
                 val u = utt.getJSONObject(i)
-                SubCue(i, u.optDouble("start"), u.optDouble("end"), original = u.optString("transcript").trim())
+                // With diarization every utterance names its voice (0, 1, ...): the same Speaker_N label Gemini's transcript uses.
+                val who = u.optInt("speaker", -1)
+                SubCue(i, u.optDouble("start"), u.optDouble("end"), original = u.optString("transcript").trim(),
+                    speaker = if (who >= 0) "Speaker_${who + 1}" else "")
             }
             val alt = results.optJSONArray("channels")?.optJSONObject(0)?.optJSONArray("alternatives")?.optJSONObject(0)
                 ?: return emptyList()
@@ -485,26 +512,30 @@ class SttClient(private val settings: AppSettings, private val http: OkHttpClien
         val key = key ?: settings.getKey("deepgram") ?: throw IllegalStateException("مفتاح Deepgram غير محفوظ")
         var failure: Exception? = null
         for (model in DEEPGRAM_MODELS) {
-            val l = lang(langCode)
-            val url = "https://api.deepgram.com/v1/listen?model=$model&smart_format=true&utterances=true" +
-                if (l != null) "&language=$l" else "&detect_language=true"
-            val req = Request.Builder().url(url).header("Authorization", "Token $key")
-                .post(audio.asRequestBody("audio/mp4".toMediaType())).build()
-            try {
-                return maybeWait(wait) {
-                    http.newCall(req).execute().use { res ->
-                        val text = res.body?.string().orEmpty()
-                        if (res.code == 429 || res.code == 503) throw RateLimitException("Deepgram HTTP ${res.code}: ${text.take(200)}",
-                            CloudSpeed.retryAfterMs(res.header("Retry-After")))
-                        if (!res.isSuccessful) throw IllegalStateException("Deepgram HTTP ${res.code}: ${text.take(200)}")
-                        parseDeepgram(JSONObject(text))
+            // Diarization (who speaks which line) comes with the transcript at a small extra price; a language or model that
+            // refuses it (HTTP 400) is asked again without it, so the transcript is never lost for the sake of the labels.
+            var diarize = true
+            while (true) {
+                val req = Request.Builder().url(deepgramUrl(model, lang(langCode), diarize)).header("Authorization", "Token $key")
+                    .post(audio.asRequestBody("audio/mp4".toMediaType())).build()
+                try {
+                    return maybeWait(wait) {
+                        http.newCall(req).execute().use { res ->
+                            val text = res.body?.string().orEmpty()
+                            if (res.code == 429 || res.code == 503) throw RateLimitException("Deepgram HTTP ${res.code}: ${text.take(200)}",
+                                CloudSpeed.retryAfterMs(res.header("Retry-After")))
+                            if (!res.isSuccessful) throw IllegalStateException("Deepgram HTTP ${res.code}: ${text.take(200)}")
+                            parseDeepgram(JSONObject(text))
+                        }
                     }
+                } catch (e: RateLimitException) { throw e }
+                catch (e: IllegalStateException) {
+                    if (retryWithoutDiarize(diarize, e.message)) { diarize = false; continue }
+                    failure = e
+                    // 401/403 means the key is wrong: the next model would fail the same way.
+                    if (e.message?.contains("HTTP 40") == true && e.message?.contains("HTTP 400") != true) throw e
+                    break
                 }
-            } catch (e: RateLimitException) { throw e }
-            catch (e: IllegalStateException) {
-                failure = e
-                // 401/403 means the key is wrong: the next model would fail the same way.
-                if (e.message?.contains("HTTP 40") == true && e.message?.contains("HTTP 400") != true) throw e
             }
         }
         throw failure ?: IllegalStateException("Deepgram فشل")

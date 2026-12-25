@@ -186,13 +186,13 @@ class AppSettings(private val ctx: Context) {
         /** Gemini keys in the order the dubbing pipeline tries them: the main key, then the backups. */
         const val MAX_KEYS_PER_PROVIDER = 12
         /** Providers whose key list rotates when a key or model stops (429, quota, bad key). Groq and Gemini keep their own scheme. */
-        val multiKeyProviders = setOf("deepgram", "azure", "assemblyai", "cohere", "cerebras", "sambanova", "nvidia", "openrouter", "zai", "googletts", "siliconflow")
+        val multiKeyProviders = setOf("deepgram", "azure", "assemblyai", "cohere", "cerebras", "sambanova", "nvidia", "openrouter", "zai", "googletts", "siliconflow", "cloudflare")
         /** Providers whose settings fields were deleted (no code in the app used them). */
         val retiredKeyIds = listOf("deepl", "lara", "sttai", "speechmatics", "cloudconvert", "ffmpegapi", "convertapi", "elevenlabs")
         /** Stage → provider ids, for grouping the key list. */
         val keyStages: List<Triple<String, String, List<String>>> = listOf(
             Triple("transcribe", "التفريغ الصوتي", listOf("deepgram", "assemblyai", "siliconflow")),
-            Triple("translate", "الترجمة", listOf("cohere", "cerebras", "sambanova", "nvidia", "openrouter", "zai")),
+            Triple("translate", "الترجمة", listOf("cohere", "cerebras", "sambanova", "nvidia", "openrouter", "zai", "cloudflare")),
             Triple("dub", "الدبلجة", listOf("azure", "googletts")),
         )
         val geminiSlots = listOf("gemini") + (2..10).map { "gemini$it" }
@@ -206,6 +206,7 @@ class AppSettings(private val ctx: Context) {
             Triple("cerebras", "مفتاح Cerebras", "https://cloud.cerebras.ai/platform"),
             Triple("sambanova", "مفتاح SambaNova", "https://cloud.sambanova.ai/apis"),
             Triple("nvidia", "مفتاح NVIDIA NIM", "https://build.nvidia.com/"),
+            Triple("cloudflare", "مفتاح Cloudflare Workers AI", "https://dash.cloudflare.com/profile/api-tokens"),
             Triple("cohere", "مفتاح Cohere", "https://dashboard.cohere.com/api-keys"),
             Triple("zai", "مفتاح Z.ai (GLM)", "https://z.ai/manage-apikey/apikey-list"),
             Triple("assemblyai", "مفتاح AssemblyAI", "https://www.assemblyai.com/dashboard/signup"),

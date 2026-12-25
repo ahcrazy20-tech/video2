@@ -587,7 +587,7 @@ class TranslationManager internal constructor(
         val batches = cues.chunked(if (id == "gemini") TranslationReview.GEMINI_BATCH else TranslationReview.BATCH)
         // A second, independent translation from another keyed model (never Gemini: its quota is kept) lets the reviewer judge two
         // versions instead of proofreading one. Where there is none (no other key, or it failed) the plain proofreading runs.
-        val altId = listOf("groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter")
+        val altId = listOf("groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "cloudflare", "openrouter")
             .firstOrNull { it != id && it in ChatClient.endpoints && settings.hasKey(it) }
         val notes = if (notesFile.isFile) notesFile.readText() else ""
         val glossary = Glossary.forPrompt(glossaryText, target.code)
@@ -922,7 +922,7 @@ class TranslationManager internal constructor(
 
     /** The first language model the user has a key for, in the refiner's usual order. */
     private fun chatProvider(preferred: String? = null, geminiLast: Boolean = false): Pair<String, String>? {
-        val others = listOf("groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter")
+        val others = listOf("groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "cloudflare", "openrouter")
         val id = (if (geminiLast) others + "gemini" else listOfNotNull(preferred) + "gemini" + others)
             .firstOrNull { it in ChatClient.endpoints && settings.hasKey(it) } ?: return null
         return settings.getKey(id)?.let { id to it }
@@ -1115,7 +1115,7 @@ class TranslationManager internal constructor(
         // A batch goes to the chosen provider first; if it fails or answers incompletely, the next provider that has a
         // key takes it. Only when every provider has failed are the original lines kept.
         val others = ChatClient.endpoints.keys.filter { it != providerId && settings.hasKey(it) }
-            .sortedBy { listOf("gemini", "groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter").indexOf(it) }
+            .sortedBy { listOf("gemini", "groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "cloudflare", "openrouter").indexOf(it) }
         val system = "You proofread speech-to-text subtitles: fix recognition errors and homophones, complete cut-off words, " +
             "keep the SAME numbering and language, exactly one line per number, no explanations. " +
             "Sound tags in square brackets and lines starting with ♪ stay as they are. " +

@@ -22,6 +22,7 @@ internal object ModelDiscovery {
     private const val REJECT_MS = 7 * DAY_MS
     /** Providers whose chain has several models; the others keep one default and have nothing to discover. */
     val PROVIDERS = listOf("groq", "cerebras", "nvidia", "openrouter", "gemini")
+    val PROBE_ONLY = listOf("cloudflare")
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -47,6 +48,11 @@ internal object ModelDiscovery {
     internal fun refresh(prefs: SharedPreferences, keyFor: (String) -> String?, now: Long,
                          http: OkHttpClient = defaultHttp, chat: ChatClient = ChatClient()): Int {
         var reached = 0
+        // Providers with no model list to read (Workers AI's OpenAI-compatible API has none): only the Arabic check of the chain.
+        for (provider in PROBE_ONLY) {
+            val key = keyFor(provider) ?: continue
+            if (probeNew(prefs, provider, key, chat, now)) reached++ // counts only when the provider answered at all
+        }
         for (provider in PROVIDERS) {
             val key = keyFor(provider) ?: continue
             val ids = fetch(http, provider, key) ?: continue
@@ -77,12 +83,14 @@ internal object ModelDiscovery {
     }
 
     /** One three-line Arabic request per chain model that has not passed (or failed within the last week) yet. */
-    private fun probeNew(prefs: SharedPreferences, provider: String, key: String, chat: ChatClient, now: Long) {
+    private fun probeNew(prefs: SharedPreferences, provider: String, key: String, chat: ChatClient, now: Long): Boolean {
+        var answered = false
         for (model in ModelChain.alive(provider, ModelChain.preferred(provider))) {
             val id = "$provider/$model"
             if (prefs.getBoolean("ok:$id", false)) continue
             if (prefs.contains("bad:$id") && now - prefs.getLong("bad:$id", 0L) < REJECT_MS) continue
             val (status, text) = chat.askOnce(provider, key, model, ModelProbe.SYSTEM, ModelProbe.USER)
+            if (status > 0) answered = true
             when (ModelProbe.verdict(status, text)) {
                 ModelProbe.Verdict.OK -> { prefs.edit().putBoolean("ok:$id", true).remove("bad:$id").apply(); DiagLog.log("models", "$id: Arabic check passed") }
                 ModelProbe.Verdict.BAD -> { prefs.edit().putLong("bad:$id", now).apply(); DiagLog.log("models", "$id: left out for a week (HTTP $status, ${text.replace(Regex("\\s+"), " ").take(80)})") }
@@ -90,5 +98,6 @@ internal object ModelDiscovery {
             }
         }
         applyStored(prefs, now)
+        return answered
     }
 }
