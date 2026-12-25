@@ -31,7 +31,7 @@ class CloudflareProviderTest {
         val fake = Interceptor { chain ->
             val req = chain.request()
             val b = okio.Buffer().also { req.body!!.writeTo(it) }.readUtf8()
-            seen += Seen(req.url.toString(), req.header("Authorization").orEmpty(), Regex("\"model\":\"([^\"]+)\"").find(b)!!.groupValues[1])
+            seen += Seen(req.url.toString(), req.header("Authorization").orEmpty(), Regex("\"model\":\"([^\"]+)\"").find(b)!!.groupValues[1].replace("\\/", "/"))
             val (code, body) = answer(n++)
             Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(code).message("x")
                 .body(body.toResponseBody("application/json".toMediaType())).build()

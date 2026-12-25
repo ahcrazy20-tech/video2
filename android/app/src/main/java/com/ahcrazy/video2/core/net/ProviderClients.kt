@@ -54,7 +54,7 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
             "zai" to Endpoint("https://api.z.ai/api/paas/v4", "glm-4.7-flash"),
             "openrouter" to Endpoint("https://openrouter.ai/api/v1", "google/gemma-4-31b-it:free"),
             // Workers AI's OpenAI-compatible API: the account id is part of the URL, so the saved key is "ACCOUNT_ID:API_TOKEN" (see [target]).
-            "cloudflare" to Endpoint("https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1", "@cf/google/gemma-4-26b-a4b-it")
+            "cloudflare" to Endpoint("https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1", "@cf/google/gemma-4-26b-a4b-it")
         )
         /**
          * The base URL and the bearer token for one saved key. Cloudflare needs the account id in the URL, so its key is saved as
@@ -65,7 +65,7 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
             if (providerId != "cloudflare") return base to apiKey
             val i = apiKey.indexOf(':')
             if (i <= 0 || i == apiKey.lastIndex) throw IllegalStateException("مفتاح Cloudflare لازم يكون بالشكل ACCOUNT_ID:TOKEN")
-            return base.replace("{account}", apiKey.substring(0, i).trim()) to apiKey.substring(i + 1).trim()
+            return base.replace("ACCOUNT_ID", apiKey.substring(0, i).trim()) to apiKey.substring(i + 1).trim()
         }
         /** Short stable tag of a key (never the key) used to cool a model down for that key only. */
         fun keyTag(key: String): String = java.security.MessageDigest.getInstance("SHA-256")

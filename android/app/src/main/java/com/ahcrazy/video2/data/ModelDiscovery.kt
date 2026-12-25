@@ -51,8 +51,7 @@ internal object ModelDiscovery {
         // Providers with no model list to read (Workers AI's OpenAI-compatible API has none): only the Arabic check of the chain.
         for (provider in PROBE_ONLY) {
             val key = keyFor(provider) ?: continue
-            reached++
-            probeNew(prefs, provider, key, chat, now)
+            if (probeNew(prefs, provider, key, chat, now)) reached++ // counts only when the provider answered at all
         }
         for (provider in PROVIDERS) {
             val key = keyFor(provider) ?: continue
@@ -84,12 +83,14 @@ internal object ModelDiscovery {
     }
 
     /** One three-line Arabic request per chain model that has not passed (or failed within the last week) yet. */
-    private fun probeNew(prefs: SharedPreferences, provider: String, key: String, chat: ChatClient, now: Long) {
+    private fun probeNew(prefs: SharedPreferences, provider: String, key: String, chat: ChatClient, now: Long): Boolean {
+        var answered = false
         for (model in ModelChain.alive(provider, ModelChain.preferred(provider))) {
             val id = "$provider/$model"
             if (prefs.getBoolean("ok:$id", false)) continue
             if (prefs.contains("bad:$id") && now - prefs.getLong("bad:$id", 0L) < REJECT_MS) continue
             val (status, text) = chat.askOnce(provider, key, model, ModelProbe.SYSTEM, ModelProbe.USER)
+            if (status > 0) answered = true
             when (ModelProbe.verdict(status, text)) {
                 ModelProbe.Verdict.OK -> { prefs.edit().putBoolean("ok:$id", true).remove("bad:$id").apply(); DiagLog.log("models", "$id: Arabic check passed") }
                 ModelProbe.Verdict.BAD -> { prefs.edit().putLong("bad:$id", now).apply(); DiagLog.log("models", "$id: left out for a week (HTTP $status, ${text.replace(Regex("\\s+"), " ").take(80)})") }
@@ -97,5 +98,6 @@ internal object ModelDiscovery {
             }
         }
         applyStored(prefs, now)
+        return answered
     }
 }
