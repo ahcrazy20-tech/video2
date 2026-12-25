@@ -67,6 +67,7 @@ class Video2Application : Application() {
         Thread {
             runCatching { com.ahcrazy.video2.data.ExtraModels.probeIfDue(this, settings) }
             runCatching { com.ahcrazy.video2.data.ModelDiscovery.refreshIfDue(this, settings) }
+            runCatching { com.ahcrazy.video2.data.KeyDoctor.refreshIfDue(this, settings) }
         }.start()
         // Opening the encrypted key store takes a noticeable moment: keep it off the main thread so the app opens faster.
         Thread { runCatching { settings.purgeRetiredKeys() } }.start()
