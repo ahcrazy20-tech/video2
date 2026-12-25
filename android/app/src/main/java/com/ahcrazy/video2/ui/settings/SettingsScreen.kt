@@ -278,6 +278,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                     ToggleRow(if (ar) "مخرج الدبلجة: تعليمات أداء لكل مشهد (طلبات نصية)" else "Dubbing director: acting notes per scene (text requests)", dubDirector) { scope.launch { app.settings.setDubDirector(it) } }
                     ToggleRow(if (ar) "فحص المعنى وإصلاح الأسطر" else "Meaning check and line repair", dubMeaning) { scope.launch { app.settings.setDubMeaningCheck(it) } }
                     SelfTestCard(ar)
+                    ModelCompareCard(ar)
                     var upgrade by remember { mutableStateOf(com.ahcrazy.video2.data.dubbing.DubUpgrade.enabled(ctx)) }
                     ToggleRow(if (ar) "ترقية الدبلجة بالليل: متحدث كامل لصوت Gemini كل ليلة" else "Night dub upgrade: whole speakers move to Gemini voices", upgrade) {
                         upgrade = it; com.ahcrazy.video2.data.dubbing.DubUpgrade.setEnabled(ctx, it)

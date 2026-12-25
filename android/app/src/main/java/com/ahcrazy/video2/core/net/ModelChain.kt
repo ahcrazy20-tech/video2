@@ -107,7 +107,11 @@ class ModelUsage {
     private val counts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val switches = java.util.concurrent.atomic.AtomicInteger()
 
+    /** The provider and model of the latest answer. */
+    @Volatile var last: Pair<String, String>? = null
+
     fun used(providerId: String, model: String) {
+        last = providerId to model
         counts.merge("${ModelChain.displayName(providerId)} · ${model.substringAfterLast('/')}", 1, Int::plus)
     }
     fun switched() { switches.incrementAndGet() }

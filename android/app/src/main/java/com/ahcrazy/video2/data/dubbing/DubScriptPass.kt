@@ -4,6 +4,7 @@ import android.content.Context
 import com.ahcrazy.video2.core.dubbing.DubPlan
 import com.ahcrazy.video2.core.dubbing.DubScript
 import com.ahcrazy.video2.core.model.SubLang
+import com.ahcrazy.video2.core.net.TextStage
 import com.ahcrazy.video2.core.util.SrtCodec
 import com.ahcrazy.video2.data.DiagLog
 import com.ahcrazy.video2.data.TranslationManager
@@ -34,13 +35,16 @@ internal object DubScriptPass {
         applyWith(context, { system, user -> translations.askAnyChat(system, user) }, translations.arabicStyleFor(videoId) == "gulf",
             videoId, source, plan, originalTrack, adapt, check, cacheOnly, background,
             glossary = runCatching { com.ahcrazy.video2.core.util.Glossary.parse(translations.glossaryText).map { it.source to it.target } }.getOrDefault(emptyList()),
-            tooBig = { translations.lastAskSkippedForSize() })
+            tooBig = { translations.lastAskSkippedForSize() },
+            // The meaning check is a judge: a model of another family than the one that wrote the line (when one has a key).
+            judgeModel = { system, user -> translations.askAnyChat(system, user, TextStage.CHECK, avoidFamily = translations.lastAnswerFamily()) })
 
     /** The same pass with the model call and the dialect handed in, so it can run in a unit test without a phone or a key. */
     internal suspend fun applyWith(context: Context, askModel: suspend (String, String) -> String?, gulf: Boolean, videoId: String, source: DubSource,
                                    plan: DubPlan, originalTrack: File?, adapt: Boolean, check: Boolean, cacheOnly: Boolean = false,
                                    background: String = "", glossary: List<Pair<String, String>> = emptyList(),
-                                   tooBig: () -> Boolean = { false }): DubPlan = withContext(Dispatchers.IO) {
+                                   tooBig: () -> Boolean = { false },
+                                   judgeModel: (suspend (String, String) -> String?)? = null): DubPlan = withContext(Dispatchers.IO) {
         if (!adapt && !check) return@withContext plan
         val ctx = currentCoroutineContext()
         val language = SubLang.entries.firstOrNull { it.code == source.language }?.englishName?.takeIf { source.language != "auto" && source.language != null }
@@ -98,7 +102,7 @@ internal object DubScriptPass {
                     for (part in judged.chunked(CHECK_BATCH)) {
                         ctx.ensureActive()
                         val pairs = part.map { it.reference!! to (adapted[it.index] ?: it.text) }
-                        val reply = ask(askModel, DubScript.judgeSystem(language), DubScript.judgeUser(pairs))
+                        val reply = ask(judgeModel ?: askModel, DubScript.judgeSystem(language), DubScript.judgeUser(pairs))
                         if (reply == null) { checkAnswered = false; unchecked += part.size }
                         DubScript.parseVerdicts(reply, part.size).forEachIndexed { i, b -> if (b) bad.add(part[i]) }
                     }
