@@ -91,7 +91,7 @@ internal object GeminiTranscriber {
         // music), not a model giving up, and is kept instead of asking every model again.
         val stopped = ArrayList<Double>()
         router.runWith(maxFailuresPerModel = 2) { secret, model ->
-            val r = attempt(secret, model, audio, source, hint)
+            val r = attempt(secret, model, audio, source, hint, durationSec)
             if (r !is GeminiAttempt.Text) return@runWith r
             val parsed = runCatching { parseCues(r.value, durationSec) }.getOrNull()
                 ?: return@runWith GeminiAttempt.Error(0, "reply was not valid JSON")
@@ -139,52 +139,97 @@ internal object GeminiTranscriber {
      * gemini-3.5-transcribe is a dedicated speech model: it takes no prompt, schema or JSON mime type (those make it
      * answer HTTP 400) and is configured with audioTranscriptionConfig. It answers with timed words, grouped here into lines.
      */
-    internal fun transcribeModelBody(audio: File, source: SubLang, mimeType: String): RequestBody {
+    internal fun transcribeModelBody(audio: File, source: SubLang, mimeType: String, diarize: Boolean = false): RequestBody {
         val cfgJson = JSONObject().put("mode", "VERBATIM").put("wordTimestamp", true)
+        // Who speaks which words (up to 8 speakers); Google limits a request with it to 15 minutes (gemini-transcribe-1).
+        if (diarize) cfgJson.put("diarization", true)
         // No languageCodes: auto-detect also copes with mixed speech, and our short codes are not the BCP-47 tags it lists.
         val cfg = JSONObject().put("audioTranscriptionConfig", cfgJson)
         return mediaBody(audio, null, mimeType, cfg)
     }
 
-    /** Timed words (a part's `audioTranscription.words`) → subtitle lines split at pauses, ~6 s or ~12 words. */
-    internal fun wordsToCues(words: List<Triple<Double, Double, String>>): List<SubCue> {
+    /** One timed word of a dedicated speech model; [speaker] is its voice when the request asked for diarization. */
+    internal class SpokenWord(val start: Double, val end: Double, val text: String, val speaker: String = "")
+
+    /** Timed words (a part's `audioTranscription.words`) → subtitle lines split at pauses, a change of voice, ~6 s or ~12 words. */
+    internal fun wordsToCues(words: List<SpokenWord>): List<SubCue> {
         val out = ArrayList<SubCue>()
-        var buf = ArrayList<Triple<Double, Double, String>>()
+        var buf = ArrayList<SpokenWord>()
         fun flush() {
             if (buf.isEmpty()) return
-            out += SubCue(out.size, buf.first().first, maxOf(buf.last().second, buf.first().first + 0.3),
-                original = buf.joinToString(" ") { it.third })
+            out += SubCue(out.size, buf.first().start, maxOf(buf.last().end, buf.first().start + 0.3),
+                original = buf.joinToString(" ") { it.text }, speaker = buf.first().speaker)
             buf = ArrayList()
         }
         for (w in words) {
             val last = buf.lastOrNull()
-            if (last != null && (w.first - last.second > 0.8 || w.second - buf.first().first > 6.0 || buf.size >= 12 ||
-                    last.third.endsWith(".") || last.third.endsWith("?") || last.third.endsWith("!") || last.third.endsWith("؟"))) flush()
+            if (last != null && (w.speaker != last.speaker || w.start - last.end > 0.8 || w.end - buf.first().start > 6.0 || buf.size >= 12 ||
+                    last.text.endsWith(".") || last.text.endsWith("?") || last.text.endsWith("!") || last.text.endsWith("؟"))) flush()
             buf.add(w)
         }
         flush()
         return out
     }
 
-    internal fun parseTranscribeModel(json: JSONObject): List<Triple<Double, Double, String>> {
+    /** `spk_2` → `Speaker_2`, the name Gemini's prompt-based transcript uses, so everything after the transcript treats both alike. */
+    internal fun speakerName(label: String): String {
+        val n = Regex("(\\d+)").find(label)?.value
+        return if (n != null) "Speaker_${n.toInt()}" else label.trim().take(32)
+    }
+
+    internal fun parseTranscribeModel(json: JSONObject): List<SpokenWord> {
         val parts = json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: return emptyList()
-        val words = ArrayList<Triple<Double, Double, String>>()
+        val words = ArrayList<SpokenWord>()
         for (i in 0 until parts.length()) {
-            val ws = parts.optJSONObject(i)?.optJSONObject("audioTranscription")?.optJSONArray("words") ?: continue
+            val turn = parts.optJSONObject(i)?.optJSONObject("audioTranscription") ?: continue
+            val ws = turn.optJSONArray("words") ?: continue
+            val partLabel = turn.optString("speakerLabel")
             for (j in 0 until ws.length()) {
                 val w = ws.optJSONObject(j) ?: continue
                 val t = w.optString("word").ifBlank { w.optString("text") }.trim()
                 val a = w.optString("startOffset").removeSuffix("s").toDoubleOrNull()
                 val b = w.optString("endOffset").removeSuffix("s").toDoubleOrNull()
-                if (t.isNotEmpty() && a != null) words.add(Triple(a, b ?: (a + 0.3), t))
+                // The voice is named on the turn (a part of the reply); a word may carry its own name too.
+                val who = w.optString("speakerLabel").ifBlank { w.optString("speaker") }.ifBlank { partLabel }
+                if (t.isNotEmpty() && a != null) words.add(SpokenWord(a, b ?: (a + 0.3), t, speakerName(who)))
             }
         }
-        return words.sortedBy { it.first }
+        return words.sortedBy { it.start }
     }
 
+    /**
+     * Whether a request to [model] for [durationSec] of audio should ask for diarization: only the dedicated speech models do it,
+     * a request with it may not be longer than the model allows (15 min for gemini-transcribe-1, 30 for gemini-3.5-transcribe),
+     * and not after the model refused it once (`diarizationRefused`).
+     */
+    internal fun wantsDiarization(model: String, durationSec: Double, refused: Set<String> = diarizationRefused): Boolean {
+        if (!isTranscribeModel(model) || model in refused) return false
+        val limit = if (model == TRANSCRIBE_MODEL_1) 15 * 60 + 2.0 else 30 * 60.0
+        return durationSec in 1.0..limit
+    }
+
+    private val diarizationRefused: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     /** One request with no retrying: the router decides what a failure means. */
-    fun attempt(secret: String, model: String, audio: File, source: SubLang, hint: String = ""): GeminiAttempt {
-        val body = if (isTranscribeModel(model)) transcribeModelBody(audio, source, "audio/m4a")
+    fun attempt(secret: String, model: String, audio: File, source: SubLang, hint: String = "", durationSec: Double = 0.0): GeminiAttempt {
+        if (!isTranscribeModel(model)) return send(secret, model, audio, source, hint, diarize = false)
+        if (!wantsDiarization(model, durationSec)) return send(secret, model, audio, source, hint, diarize = false)
+        val withVoices = send(secret, model, audio, source, hint, diarize = true)
+        // A 400 may be the diarization field (or the length limit with it): ask once more without it, and stop asking for it
+        // on this model only when that plain request is the one that works, so a bad file is not blamed on diarization.
+        if (withVoices is GeminiAttempt.Error && withVoices.status == 400) {
+            val plain = send(secret, model, audio, source, hint, diarize = false)
+            if (plain is GeminiAttempt.Text) {
+                diarizationRefused += model
+                DiagLog.log("transcribe", "$model refused speaker labels (HTTP 400: ${withVoices.body.replace(Regex("\\s+"), " ").take(120)}), transcribed without them")
+            }
+            return plain
+        }
+        return withVoices
+    }
+
+    private fun send(secret: String, model: String, audio: File, source: SubLang, hint: String, diarize: Boolean): GeminiAttempt {
+        val body = if (isTranscribeModel(model)) transcribeModelBody(audio, source, "audio/m4a", diarize)
             else mediaBody(audio, prompt(source, hint), mime, generationConfig())
         val req = Request.Builder().url("$ENDPOINT$model:generateContent").header("x-goog-api-key", secret).post(body).build()
         return try {
@@ -201,8 +246,9 @@ internal object GeminiTranscriber {
                     if (words.isEmpty()) return@use GeminiAttempt.Error(0, "transcribe model returned no words")
                     // Re-encoded as the JSON the normal path reads, so the router and the coverage check stay the same.
                     val lines = wordsToCues(words)
+                    if (diarize) DiagLog.log("transcribe", "$model diarized ${lines.map { it.speaker }.filter { it.isNotBlank() }.toSet().size} speakers in ${lines.size} lines")
                     return@use GeminiAttempt.Text(JSONArray(lines.map { c ->
-                        JSONObject().put("start", c.startSec).put("end", c.endSec).put("text", c.original) }).toString())
+                        JSONObject().put("start", c.startSec).put("end", c.endSec).put("text", c.original).put("speaker", c.speaker) }).toString())
                 }
                 val cand = json.optJSONArray("candidates")?.optJSONObject(0)
                 val reason = cand?.optString("finishReason").orEmpty()

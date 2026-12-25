@@ -119,7 +119,26 @@ class KeyTester(private val http: OkHttpClient = OkHttpClient.Builder()
         return KeyTestResult(status, if (status == KeyStatus.VALID) SttClient.ASSEMBLY_MODELS else emptyList(), "HTTP $code")
     }
 
-    private fun chat(id: String, key: String): KeyTestResult {
+    /**
+     * The daily key check: the same answer as [test] (valid / rejected / resting, the models on the list, the Google project of a
+     * Gemini key) without the 1-token request per chain model, so it spends none of a key's free text quota. Workers AI has no list
+     * to read, so it is the one provider that is still proven by a request.
+     */
+    fun quick(providerId: String, apiKey: String): KeyTestResult = try {
+        when (providerId) {
+            in AppSettings.geminiSlots -> chat("gemini", apiKey, pings = false).let { r ->
+                if (r.status == KeyStatus.VALID || r.status == KeyStatus.RATE_LIMITED) r.copy(project = geminiProjectNumber(apiKey)) else r
+            }
+            in ChatClient.endpoints -> chat(providerId, apiKey, pings = false)
+            else -> test(providerId, apiKey)
+        }
+    } catch (e: java.io.IOException) {
+        KeyTestResult(KeyStatus.ERROR, detail = "offline")
+    } catch (e: Exception) {
+        KeyTestResult(KeyStatus.ERROR, detail = e.javaClass.simpleName)
+    }
+
+    private fun chat(id: String, key: String, pings: Boolean = true): KeyTestResult {
         // Workers AI has no model list on its OpenAI-compatible API: the key (ACCOUNT_ID:TOKEN) is proven by a 1-token request per chain model.
         if (id == "cloudflare") return cloudflare(key)
         val ep = ChatClient.endpoints.getValue(id)
@@ -132,7 +151,7 @@ class KeyTester(private val http: OkHttpClient = OkHttpClient.Builder()
         val chain = ModelChain.modelsFor(id, ep.defaultModel)
         val listed = if (id == "openrouter") ChatClient().openRouterFreeModels() else runCatching { parseModelIds(body) }.getOrDefault(emptyList())
         // A model that is listed can still be refused; ping each chain model with a 1-token request.
-        val working = chain.filter { m -> ping(ep.baseUrl, key, m).let { it == KeyStatus.VALID || it == KeyStatus.RATE_LIMITED } }
+        val working = if (!pings) emptyList() else chain.filter { m -> ping(ep.baseUrl, key, m).let { it == KeyStatus.VALID || it == KeyStatus.RATE_LIMITED } }
         return KeyTestResult(KeyStatus.VALID,
             working.ifEmpty { relevant(listed, chain).takeIf { listed.isNotEmpty() } ?: emptyList() })
     }
