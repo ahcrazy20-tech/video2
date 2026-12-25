@@ -62,7 +62,8 @@ internal object DubSteps {
         val scheduler = TtsScheduler(lanes, settings, paceMs = LANE_PACE_MS,
             park = { lane, until -> pool.parkLane(lane.key, lane.model.id, until) },
             parked = { lane -> !pool.isLaneAvailable(lane.key, lane.model.id) },
-            projectOf = { projects.getOrNull(it) })
+            projectOf = { projects.getOrNull(it) }, trace = { DiagLog.log("dub", it) })
+        DiagLog.log("dub", "tts: ${lanes.size} lanes on ${selection.api.keyCount} keys")
         repeat(PREFETCH_ROUNDS) {
             val outcome = selection.session.prefetchSpeech(selection.api, selection.options, scheduler, onProgress) ?: return@repeat
             if (outcome.done.isEmpty() || (outcome.failed.isEmpty() && outcome.leftover.isEmpty())) return

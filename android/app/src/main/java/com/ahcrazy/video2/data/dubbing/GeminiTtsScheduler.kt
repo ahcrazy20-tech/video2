@@ -86,6 +86,7 @@ private const val SYNTH_TIMEOUT_MS = 120_000L
 private const val PROBE_FIRST_MS = 10 * 60_000L
 private const val PROBE_MAX_MS = 60 * 60_000L
 private const val MAX_JOB_ATTEMPTS = 6
+private const val TRACE_EVERY_MS = 60_000L
 private const val RETRY_MARGIN_MS = 250L
 private val TRANSIENT_BACKOFF_MS = longArrayOf(2_000L, 6_000L, 15_000L)
 
@@ -111,6 +112,8 @@ internal class TtsScheduler(
     /** Google project id of a key (null = unknown). Keys of one project share their quota. */
     private val projectOf: (Int) -> String? = { null },
     private val synthTimeoutMs: Long = SYNTH_TIMEOUT_MS,
+    /** Gets a one-line summary every [TRACE_EVERY_MS] while lines are being made (the log), so a run that makes no progress says why. */
+    private val trace: ((String) -> Unit)? = null,
 ) {
     private class LaneRuntime(val lane: TtsLane, var pace: Long) {
         var state = LaneState.ACTIVE
@@ -215,6 +218,16 @@ internal class TtsScheduler(
         }, rate, eta, otherModel, jobCount, batchesBad)
     }
 
+    /** "N of M lines done, K failed, J requests in flight; lanes: A active, C cooling, R retired (reasons)". */
+    private fun summary(): String {
+        val states = runtime.values.groupBy { it.state }
+        val why = runtime.values.filter { it.state != LaneState.ACTIVE }.mapNotNull { it.error?.kind?.name }.groupingBy { it }.eachCount()
+            .entries.joinToString(", ") { "${it.key} ${it.value}" }
+        return "tts: ${doneLines.size} of $total lines done, ${failed.size} failed, $inFlight requests in flight, ${pending.size} waiting; lanes: " +
+            "${states[LaneState.ACTIVE]?.size ?: 0} active, ${states[LaneState.COOLING]?.size ?: 0} cooling, ${states[LaneState.RETIRED]?.size ?: 0} retired" +
+            if (why.isNotEmpty()) " ($why)" else ""
+    }
+
     private fun finished() = inFlight == 0 && (pending.isEmpty() || runtime.values.none(::live))
 
     /**
@@ -237,7 +250,14 @@ internal class TtsScheduler(
         }
         onProgress(lock.withLock { snapshot() })
         coroutineScope {
-            for (lane in lanes) launch { worker(runtime.getValue(lane), synth, onDone, onProgress) }
+            val watcher = trace?.let { say -> launch {
+                while (true) {
+                    delay(TRACE_EVERY_MS)
+                    say(lock.withLock { summary() })
+                }
+            } }
+            lanes.map { lane -> launch { worker(runtime.getValue(lane), synth, onDone, onProgress) } }.forEach { it.join() }
+            watcher?.cancel()
         }
         return lock.withLock {
             TtsOutcome(doneLines.toSet(), failed.toMap(), pending.flatMap { it.numbers }, batchesOk, batchesBad)

@@ -124,7 +124,8 @@ internal class GeminiDubMedia private constructor(val file: File, private val si
     }
 }
 
-internal enum class GeminiStep { EXTRACT_AUDIO, ASSIGN_SPEAKERS, DIRECT_SCENES, RETRY_SKIPPED }
+/** [WORDING_SCRIPT], [WORDING_SHORTEN] and [ACTING_NOTES] are text steps that run before any voice; they used to show as "Generating 0 / N". */
+internal enum class GeminiStep { EXTRACT_AUDIO, ASSIGN_SPEAKERS, DIRECT_SCENES, RETRY_SKIPPED, WORDING_SCRIPT, WORDING_SHORTEN, ACTING_NOTES }
 internal data class GeminiStage(val step: GeminiStep, val part: Int = 0, val total: Int = 0, val skipped: Int = 0)
 
 /** In-memory, sheet-scoped audio memo. Same take for preview and export; no extra upload to play it again. */

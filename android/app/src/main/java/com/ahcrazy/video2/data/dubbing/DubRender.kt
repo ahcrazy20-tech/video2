@@ -209,16 +209,18 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                 fun fit(room: Int): ShortArray? = if (preferNaturalPacing) tryFitSpeech(speech, room, check) else
                     tryFitSpeech(speech, minOf(line.frames, room), check)
                         ?: if (endWithGap > line.end) tryFitSpeech(speech, room, check) else null
+                // The actor already talks when the cue starts: start the voice there too, inside silence nobody uses.
+                val lead = if ((fx?.shiftFrames ?: 0) < 0) minOf(-(fx!!.shiftFrames).toLong(), FitPolicy.freeBefore(line.start, reservedEnd)).toInt() else 0
                 var fitted = if (shift > 0) fit(gapFrames - shift) else null
-                if (fitted == null) { shift = 0; fitted = fit(gapFrames) }
+                if (fitted == null) { shift = 0; fitted = fit(gapFrames + lead) }
                 // A line that would be hurried (or cannot fit at all) may start a little earlier, inside silence nobody uses.
-                var early = 0
+                var early = if (shift == 0 && fitted != null) lead else 0
                 if (preferNaturalPacing && shift == 0) {
                     val current = fitted
                     val squeeze = if (current == null) Float.MAX_VALUE else speech.size / current.size.coerceAtLeast(1).toFloat()
                     if (squeeze > FitPolicy.COMFORT_SPEEDUP) {
-                        val pre = FitPolicy.preRoll(speech.size, gapFrames, FitPolicy.freeBefore(line.start, reservedEnd))
-                        if (pre > 0) fit(gapFrames + pre)?.let { fitted = it; early = pre }
+                        val pre = FitPolicy.preRoll(speech.size, gapFrames + early, FitPolicy.freeBefore(line.start, reservedEnd) - early)
+                        if (pre > 0) fit(gapFrames + early + pre)?.let { fitted = it; early += pre }
                     }
                 }
                 // Mouth sync: make the voice end where the actor's voice ends (a small slow-down or speed-up, never a big one).

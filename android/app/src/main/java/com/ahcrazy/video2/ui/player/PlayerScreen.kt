@@ -476,12 +476,13 @@ fun PlayerScreen(
         music.setPlaybackSpeed(rate)
         music.seekTo(player.currentPosition)
         music.play()
+        var nudging = false
         while (true) {
             if (music.playerError != null) break
-            if (music.playbackState == Player.STATE_READY && abs(music.currentPosition - player.currentPosition) > 200) {
-                music.seekTo(player.currentPosition)
+            if (music.playbackState == Player.STATE_READY) {
+                nudging = followVideo(music, player.currentPosition, rate, nudging)
             }
-            delay(250)
+            delay(100)
         }
     }
     LaunchedEffect(player, dub, dubActive, playback.playing, rate) {
@@ -490,12 +491,13 @@ fun PlayerScreen(
         dub.setPlaybackSpeed(rate)
         dub.seekTo(player.currentPosition)
         dub.play()
+        var nudging = false
         while (true) {
             if (dub.playerError != null) { dubOn = false; break }
-            if (dub.playbackState == Player.STATE_READY && abs(dub.currentPosition - player.currentPosition) > 200) {
-                dub.seekTo(player.currentPosition)
+            if (dub.playbackState == Player.STATE_READY) {
+                nudging = followVideo(dub, player.currentPosition, rate, nudging)
             }
-            delay(250)
+            delay(100)
         }
     }
     if (screenOffAudio) DisposableEffect(player) {
@@ -939,3 +941,11 @@ internal fun castScreenActions(): List<String> = listOf(
     android.provider.Settings.ACTION_CAST_SETTINGS,
     "android.settings.WIFI_DISPLAY_SETTINGS",
     android.provider.Settings.ACTION_WIRELESS_SETTINGS)
+
+/** Keeps [follower] with the video at [leaderMs]: a small gap is closed by playing 4% faster or slower, a big one by a jump. Returns whether it is nudging. */
+private fun followVideo(follower: androidx.media3.exoplayer.ExoPlayer, leaderMs: Long, rate: Float, nudging: Boolean): Boolean =
+    when (val move = com.ahcrazy.video2.core.util.FollowSync.decide(follower.currentPosition, leaderMs, nudging)) {
+        is com.ahcrazy.video2.core.util.FollowSync.Move.Seek -> { follower.setPlaybackSpeed(rate); follower.seekTo(move.toMs); false }
+        is com.ahcrazy.video2.core.util.FollowSync.Move.Rate -> { follower.setPlaybackSpeed(rate * move.factor); true }
+        com.ahcrazy.video2.core.util.FollowSync.Move.Keep -> { if (nudging) follower.setPlaybackSpeed(rate); false }
+    }
