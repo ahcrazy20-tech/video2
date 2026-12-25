@@ -28,18 +28,24 @@ internal object DubScriptPass {
 
     suspend fun apply(context: Context, translations: TranslationManager, videoId: String, source: DubSource, plan: DubPlan,
                       originalTrack: File?, adapt: Boolean, check: Boolean, cacheOnly: Boolean = false,
-                      background: String = ""): DubPlan = withContext(Dispatchers.IO) {
+                      background: String = ""): DubPlan =
+        applyWith(context, { system, user -> translations.askAnyChat(system, user) }, translations.arabicStyleFor(videoId) == "gulf",
+            videoId, source, plan, originalTrack, adapt, check, cacheOnly, background)
+
+    /** The same pass with the model call and the dialect handed in, so it can run in a unit test without a phone or a key. */
+    internal suspend fun applyWith(context: Context, askModel: suspend (String, String) -> String?, gulf: Boolean, videoId: String, source: DubSource,
+                                   plan: DubPlan, originalTrack: File?, adapt: Boolean, check: Boolean, cacheOnly: Boolean = false,
+                                   background: String = ""): DubPlan = withContext(Dispatchers.IO) {
         if (!adapt && !check) return@withContext plan
         val ctx = currentCoroutineContext()
         val language = SubLang.entries.firstOrNull { it.code == source.language }?.englishName?.takeIf { source.language != "auto" && source.language != null }
             ?: "the same language as the line"
         // The rewrite keeps the dialect the viewer chose for the translation (Gulf); otherwise spoken Egyptian, as before.
-        val hint = if (source.language == "ar") (if (translations.arabicStyleFor(videoId) == "gulf") ", spoken Gulf (Saudi) colloquial Arabic" else ", spoken Egyptian colloquial Arabic") else ""
+        val hint = if (source.language == "ar") (if (gulf) ", spoken Gulf (Saudi) colloquial Arabic" else ", spoken Egyptian colloquial Arabic") else ""
         val refs = DubScript.matchReferences(plan, readTrack(originalTrack, source.file))
         val items = DubScript.items(plan, refs)
         if (items.isEmpty()) return@withContext plan
-        val file = cacheFile(context, videoId, source, plan, adapt, check)
-        val saved = readCache(file)
+        val (file, saved) = loadSaved(context, videoId, source, plan)
         val changes = linkedMapOf<Int, String>()
         val todo = ArrayList<DubScript.Item>()
         for (item in items) saved[item.index]?.takeIf { s -> s.first == item.text }?.let { s -> changes[item.index] = s.second } ?: todo.add(item)
@@ -52,22 +58,23 @@ internal object DubScriptPass {
         // voice take (a line already spoken would be spoken again and spend quota).
         val known = LinkedHashMap<Int, String>(changes)
         val reasons = linkedMapOf<String, Int>()
-        var judgedTotal = 0; var badTotal = 0; var failedBatches = 0
+        var judgedTotal = 0; var badTotal = 0; var failedBatches = 0; var unchecked = 0
         try {
             for (batch in todo.chunked(ADAPT_BATCH)) {
                 ctx.ensureActive()
                 val adapted = linkedMapOf<Int, String>()
-                var answered = true
+                // With the rewrite switched off the meaning check is the only thing a batch asks, and it must be answered to count.
+                var answered = !adapt
                 if (adapt) {
-                    val reply = ask(translations, DubScript.adaptSystem(language, hint, background), DubScript.adaptUser(batch))
-                    if (reply == null) answered = false
+                    val reply = ask(askModel, DubScript.adaptSystem(language, hint, background), DubScript.adaptUser(batch))
+                    answered = reply != null
                     val judged = DubScript.judgeAdapted(batch, reply)
                     judged.forEachIndexed { i, (text, _) -> if (text != null) adapted[batch[i].index] = text }
                     // A rewrite refused for its size, its tags or a line break is asked once more with the reason; nothing else is retried.
                     val again = batch.indices.filter { judged[it].second?.reason in RETRY_REASONS }
                     if (again.isNotEmpty() && reply != null) {
                         val items = again.map { batch[it] }
-                        val reply2 = ask(translations, DubScript.adaptSystem(language, hint, background), DubScript.retryUser(items, again.map { judged[it].second!! }))
+                        val reply2 = ask(askModel, DubScript.adaptSystem(language, hint, background), DubScript.retryUser(items, again.map { judged[it].second!! }))
                         DubScript.judgeAdapted(items, reply2).forEachIndexed { k, (text, why) ->
                             if (text != null) { adapted[items[k].index] = text; reasons.merge("fixed on retry", 1, Int::plus) }
                             else reasons.merge("still ${why?.reason}", 1, Int::plus)
@@ -75,20 +82,25 @@ internal object DubScriptPass {
                     }
                     judged.forEach { (text, why) -> if (text != null) reasons.merge("rewritten", 1, Int::plus) else if (why != null && why.reason !in RETRY_REASONS) reasons.merge(why.reason, 1, Int::plus) else if (why != null) reasons.merge("first try ${why.reason}", 1, Int::plus) }
                 }
-                if (check) {
+                // A rewrite nobody answered is not worth a meaning check: the batch goes unsaved and is asked again as a whole.
+                if (check && (answered || !adapt)) {
                     val judged = batch.filter { it.reference != null }
                     val bad = ArrayList<DubScript.Item>()
+                    var checkAnswered = true
                     for (part in judged.chunked(CHECK_BATCH)) {
                         ctx.ensureActive()
                         val pairs = part.map { it.reference!! to (adapted[it.index] ?: it.text) }
-                        val reply = ask(translations, DubScript.judgeSystem(language), DubScript.judgeUser(pairs))
-                        if (reply == null) answered = false
+                        val reply = ask(askModel, DubScript.judgeSystem(language), DubScript.judgeUser(pairs))
+                        if (reply == null) { checkAnswered = false; unchecked += part.size }
                         DubScript.parseVerdicts(reply, part.size).forEachIndexed { i, b -> if (b) bad.add(part[i]) }
                     }
+                    // A rewrite that was answered is kept even when its meaning check was not: dropping it would make the next try
+                    // ask again, and a different rewrite is a new voice take for a line that may already be spoken.
+                    if (!adapt) answered = checkAnswered
                     for (part in bad.chunked(CHECK_BATCH)) {
                         ctx.ensureActive()
                         val req = part.map { Triple(it.reference!!, adapted[it.index] ?: it.text, it.maxChars) }
-                        val reply = ask(translations, DubScript.repairSystem(language, hint, background), DubScript.repairUser(req))
+                        val reply = ask(askModel, DubScript.repairSystem(language, hint, background), DubScript.repairUser(req))
                         val fixed = DubScript.acceptRepair(req, reply)
                         part.forEachIndexed { i, item ->
                             // A line that stays bad goes back to the plain translation, which is safer than a drifted rewrite.
@@ -97,12 +109,17 @@ internal object DubScriptPass {
                     }
                     judgedTotal += judged.size; badTotal += bad.size
                 }
-                // A batch nobody answered is not saved as "unchanged": it stays to be asked next time.
+                // A batch nobody answered is not saved as "unchanged": it stays to be asked next time. After two such
+                // batches the models are not answering, so the rest is left for the next try instead of waiting for each one.
                 if (!answered) { if (++failedBatches >= 2) break else continue }
                 changes.putAll(adapted)
                 batch.forEach { known[it.index] = adapted[it.index] ?: it.text }
                 writeCache(file, items, known)
             }
+            val left = todo.count { it.index !in known }
+            if (left > 0 || unchecked > 0) DiagLog.log("dub", "script pass: $left of ${todo.size} lines not reworded this time" +
+                (if (failedBatches > 0) " ($failedBatches batches got no answer${if (failedBatches >= 2) ", stopped asking" else ""}, they are asked again on the next try)" else "") +
+                (if (unchecked > 0) ", $unchecked reworded lines were not meaning-checked (no answer)" else ""))
             if (adapt && reasons.isNotEmpty()) DiagLog.log("dub", "script pass: rewrite results ${reasons.entries.joinToString(", ") { "${it.key} ${it.value}" }}")
             if (check) DiagLog.log("dub", "meaning check: $judgedTotal lines, $badTotal repaired")
         } catch (e: CancellationException) { throw e }
@@ -110,19 +127,36 @@ internal object DubScriptPass {
         DubScript.apply(plan, changes)
     }
 
-    private suspend fun ask(t: TranslationManager, system: String, user: String): String? =
-        try { t.askAnyChat(system, user) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    private suspend fun ask(askModel: suspend (String, String) -> String?, system: String, user: String): String? =
+        try { askModel(system, user) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 
     private fun readTrack(orig: File?, spokenFile: File): List<Triple<Double, Double, String>> {
         if (orig == null || !orig.isFile || orig.absolutePath == spokenFile.absolutePath || orig.length() > 8L * 1024 * 1024) return emptyList()
         return runCatching { SrtCodec.parse(orig).map { Triple(it.startSec, it.endSec, it.original) } }.getOrDefault(emptyList())
     }
 
-    private fun cacheFile(context: Context, videoId: String, source: DubSource, plan: DubPlan, adapt: Boolean, check: Boolean): File {
+    /**
+     * The saved wording belongs to the subtitle file and its line count only. It used to carry the two switches in its name, so
+     * turning the meaning check on or off asked every line again and changed words that were already spoken. Files written
+     * under the old names are copied to the new name the first time they are needed.
+     */
+    internal fun cacheFile(context: Context, videoId: String, source: DubSource, plan: DubPlan, legacyFlags: String? = null): File {
+        val flags = if (legacyFlags == null) "" else "|$legacyFlags"
         val key = MessageDigest.getInstance("SHA-256").digest(
-            "${source.file.absolutePath}|${source.length}|${source.modified}|${plan.lines.size}|$adapt|$check".toByteArray()
+            "${source.file.absolutePath}|${source.length}|${source.modified}|${plan.lines.size}$flags".toByteArray()
         ).joinToString("") { "%02x".format(it) }.take(16)
         return File(File(context.filesDir, "dub-script").apply { mkdirs() }, "${videoId.filter { it.isLetterOrDigit() || it == '-' }}-$key.json")
+    }
+
+    private val LEGACY_FLAGS = listOf("true|true", "true|false", "false|true")
+
+    private fun loadSaved(context: Context, videoId: String, source: DubSource, plan: DubPlan): Pair<File, Map<Int, Pair<String, String>>> {
+        val file = cacheFile(context, videoId, source, plan)
+        if (!file.isFile) {
+            val old = LEGACY_FLAGS.map { cacheFile(context, videoId, source, plan, it) }.firstOrNull { it.isFile }
+            if (old != null) runCatching { old.copyTo(file, overwrite = true) }
+        }
+        return file to readCache(file)
     }
 
     private fun readCache(file: File): Map<Int, Pair<String, String>> = runCatching {
