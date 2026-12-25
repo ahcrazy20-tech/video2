@@ -170,7 +170,9 @@ class DubWordingStepsTest {
 
     // ---- shortening ---------------------------------------------------------------------------------------------
 
-    private val longLine = "هذه جملة طويلة جدا لا تتسع في ثانية واحدة أبدا"
+    private val longLine = "هذه جملة طويلة جدا تحتاج وقتا أطول من ثانية واحدة"
+    /** The same kind of line, but with a "no" that a blind cut to the length limit drops. */
+    private val longRefusal = "هذه جملة طويلة جدا لا تتسع في ثانية واحدة أبدا"
 
     @Test fun shortenedWordingIsSavedAndNeverAskedAgain() = runBlocking<Unit> {
         val id = UUID.randomUUID().toString()
@@ -182,6 +184,13 @@ class DubWordingStepsTest {
         val second = Model(silent)
         assertEquals(out.lines.map { it.text }, shorten(second, id, src).lines.map { it.text })
         assertEquals(0, second.calls)
+    }
+
+    @Test fun aShorteningThatDropsTheNegationIsRefused() = runBlocking<Unit> {
+        val id = UUID.randomUUID().toString()
+        val src = source(plan(3, slot = 1.2) { "$longRefusal $it" })
+        val out = shorten(Model { _, user -> cutAll(user) }, id, src)
+        assertEquals(src.plan.lines.map { it.text }, out.lines.map { it.text }) // "لا ... أبدا" was cut away: the line stays as translated
     }
 
     @Test fun twoUnansweredShorteningBatchesStopTheRunAndTheLogSaysSo() = runBlocking<Unit> {
