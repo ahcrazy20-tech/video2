@@ -81,11 +81,18 @@ internal object HeadlessDub {
         }, pool = pool, basePaceMs = GEMINI_PACE_MS)
         val api = GeminiDubApi(keys.configs.first(), router = router, extraConfigs = keys.configs.drop(1), slots = keys.slots)
 
-        // 1. Who speaks each line and how (restored from earlier work when there is any).
+        // 1. The wording steps come FIRST, as on the dubbing sheet: the session below is built on the reworded plan, so the voices speak
+        // the finished wording (before, the session kept the plain translation and the wording steps only changed the captions).
+        // An upgrade never changes wording: it only uses what was saved, so lines already spoken keep matching their saved voices.
+        val captions = try { wording(ctx, app, video, source, resume, upgrade) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { DiagLog.log("dub", "wording steps failed, the plain translation is used", e); source }
+
+        // 2. Who speaks each line and how (restored from earlier work when there is any).
         // The on-phone speaker model (when downloaded) writes the speaker notes first, so no audio goes to Gemini for this.
-        SpeakerDiarizer.ensureNotes(ctx, source, media)
-        val restored = restoreGeminiDub(resume, source, media)
-        val session = restored ?: analyzeGeminiDub(ctx.cacheDir, source, media, api, options, resume,
+        SpeakerDiarizer.ensureNotes(ctx, captions, media)
+        val restored = restoreGeminiDub(resume, captions, media)
+        val session = restored ?: analyzeGeminiDub(ctx.cacheDir, captions, media, api, options, resume,
             textFallback = { lines ->
                 withContext(Dispatchers.IO) {
                     val cues = lines.map { l -> SubCue(l.number, l.start.toDouble() / DUB_SAMPLE_RATE, l.end.toDouble() / DUB_SAMPLE_RATE, l.text) }
@@ -97,7 +104,7 @@ internal object HeadlessDub {
             if (next == fresh.direction) fresh else fresh.withDirection(next)
         }
         session.startRender(options)
-        // 2. The speech lanes' quota plan, as on the dubbing sheet.
+        // 3. The speech lanes' quota plan, as on the dubbing sheet.
         val infos = withContext(Dispatchers.IO) { geminiKeyInfos(ctx, keys.slots) }
         val projects = infos.map { it.project }
         val models = listOfNotNull(GeminiDubModel.SPEAK.takeIf { options.speechFlash }, GeminiDubModel.SPEAK_LITE.takeIf { options.speechLite },
@@ -117,7 +124,7 @@ internal object HeadlessDub {
         } else runCatching { session.planQuota(options, capacity) }
         withContext(Dispatchers.IO) { session.recordPlan(options); resume.recordState(DubRunState.RUNNING) }
 
-        // 3. The backup voices, in the same order as on the sheet.
+        // 4. The backup voices, in the same order as on the sheet.
         val groq = loadGroqDubConfig(app.settings)?.let { GroqSpeechFallback(GroqDubEngine(it, waiting = { })) { } }
         val google = loadGoogleTtsConfig(app.settings)?.let { GoogleCloudSpeechFallback(it) { } }
         val azure = loadAzureSpeechFallbackConfig(app.settings)?.let {
@@ -141,17 +148,7 @@ internal object HeadlessDub {
         }
         val chosen = DubSelection.Gemini(session, api, options, fallback, null, null, quotaWait)
         try {
-            // 4. The spoken script, then lines that cannot fit are shortened.
-            val origTrack = video.subtitleFiles["orig"]?.let(::File)
-            val scriptOn = app.settings.dubScript.first(); val checkOn = app.settings.dubMeaningCheck.first()
-            // A language model that never answers must not hold the dub: after a few minutes the saved wording is used.
-            val scripted = kotlinx.coroutines.withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
-                DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, background = app.translations.dubBackground(video.id, video.title, source.language ?: "ar"))
-            } ?: DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, cacheOnly = true, background = app.translations.dubBackground(video.id, video.title, source.language ?: "ar"))
-            val shortened = kotlinx.coroutines.withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
-                DubShorten.apply(ctx, app.translations, video.id, source, scripted)
-            } ?: DubShorten.apply(ctx, app.translations, video.id, source, scripted, cacheOnly = true)
-            val captions = source.copy(plan = shortened)
+            // Wording is done (step 1); check the disk before any voice is made.
             withContext(Dispatchers.IO) { checkDubSpace(library.dubsDir, captions.plan) }
             // 5. Parallel speech, director review, render.
             if (app.settings.dubDirector.first()) try { withContext(Dispatchers.IO) { session.directLines(ctx, app.translations, video.id, options) } }
@@ -185,6 +182,30 @@ internal object HeadlessDub {
         } finally {
             offlineEngine?.close()
             DubBackground.progress.value = DubBackground.progress.value - video.id
+        }
+    }
+
+    /**
+     * The spoken script and the shortening of lines that cannot fit, before any session exists. A language model that never answers
+     * must not hold the dub: after a few minutes the wording saved by earlier runs is used. Returns the source with the final plan.
+     */
+    private suspend fun wording(ctx: Context, app: Video2Application, video: com.ahcrazy.video2.core.model.SavedVideo, source: DubSource,
+                                resume: DubResume, upgrade: Boolean): DubSource {
+        if (!upgrade) withContext(Dispatchers.IO) { resume.recordState(DubRunState.RUNNING) }
+        try {
+            val origTrack = video.subtitleFiles["orig"]?.let(::File)
+            val scriptOn = app.settings.dubScript.first(); val checkOn = app.settings.dubMeaningCheck.first()
+            val background = app.translations.dubBackground(video.id, video.title, source.language ?: "ar")
+            val scripted = (if (upgrade) null else kotlinx.coroutines.withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
+                DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, background = background)
+            }) ?: DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, cacheOnly = true, background = background)
+            val shortened = (if (upgrade) null else kotlinx.coroutines.withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
+                DubShorten.apply(ctx, app.translations, video.id, source, scripted)
+            }) ?: DubShorten.apply(ctx, app.translations, video.id, source, scripted, cacheOnly = true)
+            return source.copy(plan = shortened)
+        } catch (e: CancellationException) {
+            if (!upgrade) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { resume.recordState(DubRunState.PAUSED) }
+            throw e
         }
     }
 

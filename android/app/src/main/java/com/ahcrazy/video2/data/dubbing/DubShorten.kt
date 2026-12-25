@@ -4,6 +4,7 @@ import android.content.Context
 import com.ahcrazy.video2.core.dubbing.DubFit
 import com.ahcrazy.video2.core.dubbing.DubPlan
 import com.ahcrazy.video2.core.model.SubLang
+import com.ahcrazy.video2.data.DiagLog
 import com.ahcrazy.video2.data.TranslationManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,11 @@ internal object DubShorten {
 
     suspend fun apply(context: Context, translations: TranslationManager, videoId: String, source: DubSource, plan: DubPlan,
                       cacheOnly: Boolean = false): DubPlan =
+        applyWith(context, { system, user -> translations.askAnyChat(system, user) }, videoId, source, plan, cacheOnly)
+
+    /** The same steps with the model call handed in, so they can run in a unit test without a phone or a key. */
+    internal suspend fun applyWith(context: Context, askModel: suspend (String, String) -> String?, videoId: String, source: DubSource,
+                                   plan: DubPlan, cacheOnly: Boolean = false): DubPlan =
         withContext(Dispatchers.IO) {
             val candidates = DubFit.candidates(plan)
             // A line the last render had to speed up a lot is shortened to the length that speed would have needed (measured, not guessed).
@@ -35,14 +41,14 @@ internal object DubShorten {
             val changes = linkedMapOf<Int, String>()
             val todo = mutableListOf<DubFit.Candidate>()
             for (c in candidates) saved[c.index]?.takeIf { c.text == it.first }?.let { changes[c.index] = it.second } ?: todo.add(c)
-            if (cacheOnly) return@withContext shortenMeasured(context, translations, videoId, source, DubFit.apply(plan, changes), measured, ctx, language, true)
+            if (cacheOnly) return@withContext shortenMeasured(context, askModel, videoId, source, DubFit.apply(plan, changes), measured, ctx, language, true)
             // Saved after every batch (a timeout or stop keeps the finished ones), and a line the model answered for but left as
             // it was is saved as it was: asking again could shorten it differently, which is a new voice take for a spoken line.
             val known = LinkedHashMap<Int, String>(changes)
             var failed = 0
             for (batch in todo.chunked(BATCH)) {
                 ctx.ensureActive()
-                val reply = try { translations.askAnyChat(DubFit.system(language), DubFit.user(batch)) }
+                val reply = try { askModel(DubFit.system(language), DubFit.user(batch)) }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { null }
                 if (reply == null) { if (++failed >= 2) break else continue }
@@ -50,11 +56,13 @@ internal object DubShorten {
                 batch.forEach { known[it.index] = changes[it.index] ?: it.text }
                 writeCache(file, candidates, known)
             }
-            shortenMeasured(context, translations, videoId, source, DubFit.apply(plan, changes), measured, ctx, language, false)
+            val left = todo.count { it.index !in known }
+            if (left > 0) DiagLog.log("dub", "shorten: $left of ${todo.size} long lines not shortened this time ($failed batches got no answer${if (failed >= 2) ", stopped asking" else ""}); they are asked again on the next try")
+            shortenMeasured(context, askModel, videoId, source, DubFit.apply(plan, changes), measured, ctx, language, false)
         }
 
     /** Second round: lines that were really sped up in the last render, shortened by the measured squeeze (saved, so spoken once). */
-    private suspend fun shortenMeasured(context: Context, translations: TranslationManager, videoId: String, source: DubSource,
+    private suspend fun shortenMeasured(context: Context, askModel: suspend (String, String) -> String?, videoId: String, source: DubSource,
                                         plan: DubPlan, measured: Map<Int, Pair<String, Float>>, ctx: kotlin.coroutines.CoroutineContext,
                                         language: String, cacheOnly: Boolean): DubPlan {
         val file = File(File(context.filesDir, "dub-fit").apply { mkdirs() }, "m-" + cacheFile(context, videoId, source, plan).name)
@@ -73,15 +81,17 @@ internal object DubShorten {
             var failed = 0
             for (batch in todo.chunked(BATCH)) {
                 ctx.ensureActive()
-                val reply = try { translations.askAnyChat(DubFit.system(language), DubFit.user(batch)) }
+                val reply = try { askModel(DubFit.system(language), DubFit.user(batch)) }
                 catch (e: CancellationException) { throw e } catch (_: Exception) { null }
                 if (reply == null) { if (++failed >= 2) break else continue }
                 DubFit.accept(batch, reply).forEachIndexed { i, text -> if (text != null) changes[batch[i].index] = text }
                 batch.forEach { known[it.index] = changes[it.index] ?: it.text }
                 writeCache(file, plan, known)
             }
+            val left = todo.count { it.index !in known }
+            if (left > 0) DiagLog.log("dub", "shorten: $left of ${todo.size} rushed lines not shortened this time ($failed batches got no answer${if (failed >= 2) ", stopped asking" else ""}); they are asked again on the next try")
         }
-        if (changes.isNotEmpty()) com.ahcrazy.video2.data.DiagLog.log("dub", "shorten: ${changes.size} of ${todoAll.size} lines that were sped up in the last render now have shorter wording")
+        if (changes.isNotEmpty()) DiagLog.log("dub", "shorten: ${changes.size} of ${todoAll.size} lines that were sped up in the last render now have shorter wording")
         return DubFit.apply(plan, changes)
     }
 
