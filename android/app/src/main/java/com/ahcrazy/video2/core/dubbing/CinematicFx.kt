@@ -22,7 +22,7 @@ internal data class LineFx(
     val gainDb: Float = 0f,
     /** Soft saturation for shouting, 0..1. */
     val drive: Float = 0f,
-    /** Start the speech this many dub frames after the cue start so it lines up with the mouth. */
+    /** Start the speech this many dub frames after the cue start (negative: before it, when the actor already talks) so it lines up with the mouth. */
     val shiftFrames: Int = 0,
     /** How long the actor really speaks in the original, from the first to the last voiced moment of the line, in dub frames (0 = unknown). */
     val voicedFrames: Int = 0) {
@@ -113,6 +113,18 @@ internal object CinematicFx {
                 }
             }
             if (shift < DUB_SAMPLE_RATE / 20) shift = 0 // under 50 ms is not worth moving
+            // The other way: the actor is already talking when the cue starts (a late subtitle), so the dub would come after the mouth.
+            // The voice's real start is where the loud run before the cue begins, never before the previous cue ended and never
+            // more than 0.4 s back. A run with no clear start inside that window (steady noise or music) is not trusted.
+            if (shift == 0 && s >= 3 && s + 2 < rms.size && rms[s] > thr && rms[s + 1] > thr && rms[s + 2] > thr) {
+                val floor = max(if (i > 0) frameOf(lines[i - 1].end) + 2 else 0, s - 40)
+                var f0 = s - 1
+                while (f0 >= floor && rms[f0] > thr) f0--
+                if (f0 >= floor && f0 < s - 1) {
+                    val back = (s - (f0 + 1)) * OriginalFeatures.FRAME_MS * DUB_SAMPLE_RATE / 1000
+                    if (back >= DUB_SAMPLE_RATE / 15) shift = -back // 65 ms or more
+                }
+            }
             // Where the voice really stops: the last loud stretch before the cue end (plus a little after it, before the next cue).
             var voiced = 0
             val nextStart = lines.getOrNull(i + 1)?.let { frameOf(it.start) } ?: Int.MAX_VALUE

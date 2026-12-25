@@ -64,6 +64,7 @@ import com.ahcrazy.video2.data.dubbing.GeminiHttpFailure
 import com.ahcrazy.video2.data.dubbing.GeminiQuotaKind
 import com.ahcrazy.video2.data.dubbing.GeminiRoutingEvent
 import com.ahcrazy.video2.data.dubbing.GeminiStage
+import com.ahcrazy.video2.data.dubbing.GeminiStep
 import com.ahcrazy.video2.data.dubbing.GeminiTask
 import com.ahcrazy.video2.data.dubbing.analyzeGeminiDub
 import com.ahcrazy.video2.core.dubbing.SeriesVoices
@@ -540,7 +541,10 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 // wording is used. A fully local dub has no model to write numbers out, so the shared step does it (lengths = spoken lengths).
                 val captions = com.ahcrazy.video2.data.dubbing.DubSteps.wording(ctx, app, video, loadedCaptions, online = !localOnly, spellNumbers = localOnly) { step ->
                     com.ahcrazy.video2.data.CrashTrail.mark(ctx, "dub stage: $step (local only: $localOnly)")
+                    // The panel said "Generating 0 / N" through these text steps (up to 4 + 4 min when a model is slow): name the real step.
+                    if (!localOnly) geminiStage = GeminiStage(if (step.startsWith("shorten")) GeminiStep.WORDING_SHORTEN else GeminiStep.WORDING_SCRIPT)
                 }
+                geminiStage = null
                 com.ahcrazy.video2.data.CrashTrail.mark(ctx, "dub stage: voices (analysis, then voice test)")
                 // Fail before spending analysis quota if the complete output would not fit.
                 withContext(Dispatchers.IO) { checkDubSpace(library.dubsDir, captions.plan) }
@@ -549,9 +553,11 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                     partialState.last = 0
                     // Acting directions per scene before any voice runs (offline: only the ones saved earlier).
                     if (app.settings.dubDirector.first()) try {
+                        if (!localOnly) geminiStage = GeminiStage(GeminiStep.ACTING_NOTES)
                         withContext(Dispatchers.IO) { chosen.session.directLines(ctx, app.translations, video.id, chosen.options, cacheOnly = localOnly) }
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { com.ahcrazy.video2.data.DiagLog.log("dub", "director notes failed", e) }
+                    geminiStage = null
                     maybePartial(chosen, 15) // lines saved by an earlier run are playable right away
                     if (!localOnly) speechPrefetch(chosen)
                     // Dubbing director: bad lines (silent, cut off, too short) are redone within a small request budget.

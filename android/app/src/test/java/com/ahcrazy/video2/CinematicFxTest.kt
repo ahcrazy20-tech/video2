@@ -55,6 +55,22 @@ class CinematicFxTest {
         assertTrue((out[2]?.gainDb ?: 0f) > 2f)
     }
 
+    @Test fun voiceAlreadyTalkingBeforeTheCueMovesTheLineEarlierButNeverIntoSteadyNoise() {
+        val n = 2000
+        val rms = FloatArray(n) { 0.0005f }
+        for (f in 100..230) rms[f] = 0.05f      // line 1: starts with its cue
+        for (f in 380..500) rms[f] = 0.05f      // line 2: the actor starts 0.2 s before the cue (4.0 s)
+        for (f in 600..900) rms[f] = 0.05f      // line 3: steady sound from long before its cue (7.0 s): no clear start
+        val bright = FloatArray(n) { rms[it] * 0.4f }
+        val plan = DubPlan(listOf(
+            DubLine(1, sec(1.0), sec(2.5), "a"), DubLine(2, sec(4.0), sec(5.0), "b"),
+            DubLine(3, sec(7.0), sec(8.0), "c"), DubLine(4, sec(9.0), sec(9.5), "d")), sec(20.0))
+        val out = CinematicFx.analyse(OriginalFeatures(rms, bright), plan)
+        val early = out[2]?.shiftFrames ?: 0
+        assertTrue("shift $early", early <= -(DUB_SAMPLE_RATE / 6) && early >= -(DUB_SAMPLE_RATE / 4))
+        assertTrue((out[3]?.shiftFrames ?: 0) >= 0)
+    }
+
     private fun rms(a: ShortArray, from: Int = 0, to: Int = a.size) = Math.sqrt((from until to).sumOf { (a[it] / 32768.0) * (a[it] / 32768.0) } / (to - from))
     private fun deltaDb(a: Double, b: Double) = 20 * Math.log10(b / a)
 
