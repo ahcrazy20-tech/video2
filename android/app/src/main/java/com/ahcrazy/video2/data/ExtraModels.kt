@@ -18,7 +18,7 @@ internal object ExtraModels {
     /** Newest Google text models (Helium also takes audio). Tried FIRST once proven; the old chain stays as fallback. */
     val FRONT = listOf("gemini-helium", "gemini-4-hydrogen")
     /** Gemma 4 has a far larger free daily limit (third-party tables); the 2.5 models 404 for new accounts but may work here. Tried LAST. */
-    val TAIL = listOf("gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemini-2.5-flash-lite", "gemini-2.5-flash")
+    val TAIL = listOf("gemini-3.8-flash-lite", "gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemini-2.5-flash-lite", "gemini-2.5-flash")
     /** Speech-to-text, proven by Google's own model-metadata call (no quota spent). */
     val TRANSCRIBE = GeminiTranscriber.TRANSCRIBE_MODEL_1
     /** Older speech models: a separate voice quota, proven with one real speech request on the first key (weekly). */

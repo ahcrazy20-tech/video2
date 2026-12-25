@@ -15,6 +15,7 @@ import com.ahcrazy.video2.core.model.TranslatorProvider
 import com.ahcrazy.video2.core.net.AlignmentException
 import com.ahcrazy.video2.core.net.ChatClient
 import com.ahcrazy.video2.core.net.GeminiThinking
+import com.ahcrazy.video2.core.net.ProviderProfiles
 import com.ahcrazy.video2.core.net.TextTrace
 import com.ahcrazy.video2.data.dubbing.GeminiKeyPool
 import com.ahcrazy.video2.core.net.UsageStage
@@ -1018,8 +1019,16 @@ class TranslationManager internal constructor(
         val order = listOf("gemini", "groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter")
         val ids = ChatClient.endpoints.keys.filter { settings.hasKey(it) }.sortedBy { order.indexOf(it) }
         logTextProviders(ids)
+        sizeSkip = false
         for (id in ids) {
             ctx.ensureActive()
+            // A request over a provider's per-request limit (Groq's free minute budget) can never work there: skip it and say so.
+            if (ProviderProfiles.tooLarge(id, system, user)) {
+                sizeSkip = true
+                com.ahcrazy.video2.data.DiagLog.log("text", "$id skipped: this request is about ${ProviderProfiles.estimateTokens(system, user)} tokens, " +
+                    "over its ${ProviderProfiles.maxRequestTokens(id)} token limit")
+                continue
+            }
             // Gemini's router waits (up to 35 min) when every key rests; a dub's text steps must not sit there, so a resting
             // Gemini is skipped for a few minutes and every request goes straight to the other providers.
             if (id == "gemini" && System.currentTimeMillis() < geminiTextSkipUntil) continue
@@ -1047,6 +1056,10 @@ class TranslationManager internal constructor(
         }
         null
     }
+
+    /** True when the last [askAnyChat] left a provider out only because the request was too big for it: the caller may ask again in smaller pieces. */
+    internal fun lastAskSkippedForSize(): Boolean = sizeSkip
+    @Volatile private var sizeSkip = false
 
     /** At most every 10 minutes: which providers have how many keys, so a provider with no key is visible in the log. */
     private fun logTextProviders(ids: List<String>) {

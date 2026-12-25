@@ -46,12 +46,12 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
         val endpoints = mapOf(
             "gemini" to Endpoint("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash"),
             "groq" to Endpoint("https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
-            "cerebras" to Endpoint("https://api.cerebras.ai/v1", "gpt-oss-120b"),
+            "cerebras" to Endpoint("https://api.cerebras.ai/v1", "qwen-3.8-27b"),
             "sambanova" to Endpoint("https://api.sambanova.ai/v1", "DeepSeek-V3.2"),
-            "nvidia" to Endpoint("https://integrate.api.nvidia.com/v1", "nvidia/nemotron-3-super-120b-a12b"),
+            "nvidia" to Endpoint("https://integrate.api.nvidia.com/v1", "qwen/qwen4-35b-a3b"),
             "cohere" to Endpoint("https://api.cohere.ai/compatibility/v1", "command-a-03-2025"),
             "zai" to Endpoint("https://api.z.ai/api/paas/v4", "glm-4.7-flash"),
-            "openrouter" to Endpoint("https://openrouter.ai/api/v1", "openai/gpt-oss-120b:free")
+            "openrouter" to Endpoint("https://openrouter.ai/api/v1", "google/gemma-4-31b-it:free")
         )
         /** Short stable tag of a key (never the key) used to cool a model down for that key only. */
         fun keyTag(key: String): String = java.security.MessageDigest.getInstance("SHA-256")
@@ -158,7 +158,7 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
                         transient = true
                         retryAfter = CloudSpeed.retryAfterMs(res.header("Retry-After"))
                     }
-                    when (ModelChain.classify(res.code)) {
+                    when (ModelChain.classify(res.code, text)) {
                         FailoverAction.COOL_DOWN_AND_NEXT ->
                             throw RateLimitException(failure, CloudSpeed.retryAfterMs(res.header("Retry-After")))
                         FailoverAction.STOP -> throw IllegalStateException(failure)
@@ -184,6 +184,32 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
         }
         if (transient) throw TransientChatException(failure, retryAfter)
         throw IllegalStateException(failure)
+    }
+
+    /**
+     * One plain request to one model of a provider: no retry, no waiting, no cool-down. Returns the HTTP status (0 = no connection) and
+     * the answer text on success or the start of the error text. Used by the daily check of a model (`ModelDiscovery`).
+     */
+    internal fun askOnce(providerId: String, apiKey: String, model: String, system: String, user: String): Pair<Int, String> {
+        val ep = endpoints[providerId] ?: return 0 to "unknown provider"
+        val body = JSONObject().apply {
+            put("model", model)
+            put("messages", JSONArray().apply {
+                put(JSONObject().put("role", "system").put("content", system))
+                put(JSONObject().put("role", "user").put("content", user))
+            })
+            put("temperature", 0.2)
+        }
+        val req = Request.Builder().url("${ep.baseUrl}/chat/completions").header("Authorization", "Bearer $apiKey")
+            .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        return try {
+            http.newCall(req).execute().use { res ->
+                val text = res.body?.string().orEmpty()
+                if (res.isSuccessful) res.code to (runCatching { JSONObject(text).getJSONArray("choices").getJSONObject(0)
+                    .getJSONObject("message").getString("content") }.getOrDefault(""))
+                else res.code to text.take(500)
+            }
+        } catch (e: java.io.IOException) { 0 to e.message.orEmpty() }
     }
 
     /**

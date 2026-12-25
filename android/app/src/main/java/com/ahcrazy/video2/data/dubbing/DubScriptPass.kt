@@ -24,6 +24,8 @@ import java.security.MessageDigest
 internal object DubScriptPass {
     private const val ADAPT_BATCH = 40
     private const val CHECK_BATCH = 50
+    /** A batch that no provider could take for its size is asked again as two halves, down to this many lines. */
+    private const val HALVE_MIN = 12
     private val RETRY_REASONS = setOf("too long", "tags", "line break", "too short", "negation")
 
     suspend fun apply(context: Context, translations: TranslationManager, videoId: String, source: DubSource, plan: DubPlan,
@@ -31,12 +33,14 @@ internal object DubScriptPass {
                       background: String = ""): DubPlan =
         applyWith(context, { system, user -> translations.askAnyChat(system, user) }, translations.arabicStyleFor(videoId) == "gulf",
             videoId, source, plan, originalTrack, adapt, check, cacheOnly, background,
-            glossary = runCatching { com.ahcrazy.video2.core.util.Glossary.parse(translations.glossaryText).map { it.source to it.target } }.getOrDefault(emptyList()))
+            glossary = runCatching { com.ahcrazy.video2.core.util.Glossary.parse(translations.glossaryText).map { it.source to it.target } }.getOrDefault(emptyList()),
+            tooBig = { translations.lastAskSkippedForSize() })
 
     /** The same pass with the model call and the dialect handed in, so it can run in a unit test without a phone or a key. */
     internal suspend fun applyWith(context: Context, askModel: suspend (String, String) -> String?, gulf: Boolean, videoId: String, source: DubSource,
                                    plan: DubPlan, originalTrack: File?, adapt: Boolean, check: Boolean, cacheOnly: Boolean = false,
-                                   background: String = "", glossary: List<Pair<String, String>> = emptyList()): DubPlan = withContext(Dispatchers.IO) {
+                                   background: String = "", glossary: List<Pair<String, String>> = emptyList(),
+                                   tooBig: () -> Boolean = { false }): DubPlan = withContext(Dispatchers.IO) {
         if (!adapt && !check) return@withContext plan
         val ctx = currentCoroutineContext()
         val language = SubLang.entries.firstOrNull { it.code == source.language }?.englishName?.takeIf { source.language != "auto" && source.language != null }
@@ -62,7 +66,9 @@ internal object DubScriptPass {
         var flaggedTotal = 0
         var judgedTotal = 0; var badTotal = 0; var failedBatches = 0; var unchecked = 0
         try {
-            for (batch in todo.chunked(ADAPT_BATCH)) {
+            val queue = ArrayDeque(todo.chunked(ADAPT_BATCH).map { it to false })
+            while (queue.isNotEmpty()) {
+                val (batch, isHalf) = queue.removeFirst()
                 ctx.ensureActive()
                 val adapted = linkedMapOf<Int, String>()
                 // With the rewrite switched off the meaning check is the only thing a batch asks, and it must be answered to count.
@@ -117,7 +123,17 @@ internal object DubScriptPass {
                 }
                 // A batch nobody answered is not saved as "unchanged": it stays to be asked next time. After two such
                 // batches the models are not answering, so the rest is left for the next try instead of waiting for each one.
-                if (!answered) { if (++failedBatches >= 2) break else continue }
+                if (!answered) {
+                    // Unanswered because a provider could not take a request of this size (Groq's small minute budget): once, as two halves.
+                    if (!isHalf && batch.size > HALVE_MIN && tooBig()) {
+                        val mid = batch.size / 2
+                        queue.addFirst(batch.subList(mid, batch.size) to true)
+                        queue.addFirst(batch.subList(0, mid) to true)
+                        DiagLog.log("dub", "script pass: a batch of ${batch.size} lines was too big for the providers that answered; asked again as two halves")
+                        continue
+                    }
+                    if (++failedBatches >= 2) break else continue
+                }
                 changes.putAll(adapted)
                 batch.forEach { known[it.index] = adapted[it.index] ?: it.text }
                 writeCache(file, items, known)
