@@ -56,6 +56,7 @@ import com.ahcrazy.video2.core.dubbing.GeminiOptions
 import com.ahcrazy.video2.core.dubbing.quotaModeOf
 import com.ahcrazy.video2.core.dubbing.azureDubVoices
 import com.ahcrazy.video2.data.dubbing.DubSource
+import com.ahcrazy.video2.data.dubbing.GeminiStep
 import com.ahcrazy.video2.data.dubbing.GeminiTask
 import com.ahcrazy.video2.ui.theme.V2
 import com.ahcrazy.video2.ui.theme.GlowProgress
@@ -286,7 +287,11 @@ internal fun DubbingPanel(
                     else "Gemini is overloaded (503). Retrying, then trying another model or key: ${busy.model.id}",
                     style = MaterialTheme.typography.bodySmall, color = V2.Gold, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
-            Text(it.label(ar) + keyTag + (model?.let { model -> " · ${isolate(model.id)}" } ?: ""),
+            // A text step has no counter: a running clock shows the dub is alive (these steps can take minutes when a model is slow).
+            val textStep = it.step == GeminiStep.WORDING_SCRIPT || it.step == GeminiStep.WORDING_SHORTEN || it.step == GeminiStep.ACTING_NOTES || it.step == GeminiStep.QUALITY_REVIEW
+            var seconds by remember(it.step) { mutableStateOf(0) }
+            if (textStep) LaunchedEffect(it.step) { while (true) { kotlinx.coroutines.delay(1_000); seconds++ } }
+            Text(it.label(ar) + (if (textStep) " · %d:%02d".format(seconds / 60, seconds % 60) else "") + keyTag + (model?.let { model -> " · ${isolate(model.id)}" } ?: ""),
                 style = MaterialTheme.typography.bodySmall, color = V2.TextDim,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("dubbing.gemini.stage"))
             if (it.total > 0) LinearProgressIndicator(progress = { (it.part - 1).coerceAtLeast(0).toFloat() / it.total },

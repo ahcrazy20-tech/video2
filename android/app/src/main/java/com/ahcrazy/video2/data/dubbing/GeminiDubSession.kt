@@ -125,7 +125,7 @@ internal class GeminiDubMedia private constructor(val file: File, private val si
 }
 
 /** [WORDING_SCRIPT], [WORDING_SHORTEN] and [ACTING_NOTES] are text steps that run before any voice; they used to show as "Generating 0 / N". */
-internal enum class GeminiStep { EXTRACT_AUDIO, ASSIGN_SPEAKERS, DIRECT_SCENES, RETRY_SKIPPED, WORDING_SCRIPT, WORDING_SHORTEN, ACTING_NOTES }
+internal enum class GeminiStep { EXTRACT_AUDIO, ASSIGN_SPEAKERS, DIRECT_SCENES, RETRY_SKIPPED, WORDING_SCRIPT, WORDING_SHORTEN, ACTING_NOTES, QUALITY_REVIEW }
 internal data class GeminiStage(val step: GeminiStep, val part: Int = 0, val total: Int = 0, val skipped: Int = 0)
 
 /** In-memory, sheet-scoped audio memo. Same take for preview and export; no extra upload to play it again. */
@@ -412,6 +412,8 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
      * so the normal in-order render below finds them ready. Lines no lane could finish are left to that normal path
      * (other keys, then Groq). Returns null when there is nothing to do or no checkpoint to keep results in.
      */
+    private companion object { const val REVIEW_LIMIT_MS = 150_000L }
+
     internal suspend fun prefetchSpeech(api: GeminiDubApi, options: GeminiOptions, scheduler: TtsScheduler,
                                         onProgress: suspend (TtsProgress) -> Unit): TtsOutcome? {
         val store = resume ?: return null
@@ -495,12 +497,16 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
             }
             var redone = 0
             var fixed = 0
+            // The whole review is bounded: a resting Gemini made every tone check wait its full 60 s (6 of them = a silent 6 minutes in the build 497 log).
+            val deadline = System.currentTimeMillis() + REVIEW_LIMIT_MS
+            fun left() = deadline - System.currentTimeMillis()
             for (i in DubReview.pickRedo(flags, budget)) {
                 ctx.ensureActive()
+                if (left() <= 0) break
                 val line = lines.lines[i]
                 try {
                     forgetSpeech(options, line)
-                    studioSpeak(api, options, line, tmp)
+                    kotlinx.coroutines.withTimeoutOrNull(left().coerceAtLeast(1L)) { studioSpeak(api, options, line, tmp) } ?: break
                     redone++
                     if (judge(i)?.none { it.redo } != false) fixed++
                 } catch (e: CancellationException) { throw e }
@@ -515,17 +521,19 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
                 var redoLeft = (toneBudget + 1) / 2
                 for (i in DubReview.toneCandidates(styles, { lines.lines[it].text.length }, toneBudget)) {
                     ctx.ensureActive()
+                    if (left() <= 0) break
                     val line = lines.lines[i]
                     try {
                         if (storedSpeech(options, line, tmp) == null) continue
-                        val score = kotlinx.coroutines.withTimeoutOrNull(60_000L) {
+                        val score = kotlinx.coroutines.withTimeoutOrNull(minOf(60_000L, left()).coerceAtLeast(1L)) {
                             api.judgeTone(tmp.readBytes(), line.text, styles.getValue(i), line.number)
                         }
+                        if (score == null) { com.ahcrazy.video2.data.DiagLog.log("dub", "review: no answer for a tone check, the rest are skipped"); break }
                         toneChecked++
                         if (DubReview.toneNeedsRedo(score) && redoLeft > 0) {
                             redoLeft--
                             forgetSpeech(options, line)
-                            studioSpeak(api, options, line, tmp)
+                            kotlinx.coroutines.withTimeoutOrNull(left().coerceAtLeast(1L)) { studioSpeak(api, options, line, tmp) } ?: break
                             toneRedone++
                         }
                     } catch (e: CancellationException) { throw e }
