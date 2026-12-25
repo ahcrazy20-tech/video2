@@ -63,7 +63,11 @@ class Video2Application : Application() {
         }
         settings = AppSettings(this)
         com.ahcrazy.video2.data.ExtraModels.load(this)
-        Thread { runCatching { com.ahcrazy.video2.data.ExtraModels.probeIfDue(this, settings) } }.start()
+        com.ahcrazy.video2.data.ModelDiscovery.load(this)
+        Thread {
+            runCatching { com.ahcrazy.video2.data.ExtraModels.probeIfDue(this, settings) }
+            runCatching { com.ahcrazy.video2.data.ModelDiscovery.refreshIfDue(this, settings) }
+        }.start()
         // Opening the encrypted key store takes a noticeable moment: keep it off the main thread so the app opens faster.
         Thread { runCatching { settings.purgeRetiredKeys() } }.start()
         com.ahcrazy.video2.core.net.UsageLedgers.shared = com.ahcrazy.video2.core.net.UsageLedger(

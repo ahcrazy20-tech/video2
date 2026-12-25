@@ -19,10 +19,51 @@ class ModelChainTest {
         assertEquals(FailoverAction.STOP, ModelChain.classify(400))
     }
 
+    @Test fun aTooLargeRequestOrAProblemWithOnlyThatModelMovesToTheNextModel() {
+        // Groq answers 413 when a request is over that model's per-minute tokens: another model may take it.
+        assertEquals(FailoverAction.NEXT_MODEL, ModelChain.classify(413, "Request too large for model on tokens per minute"))
+        assertEquals(FailoverAction.NEXT_MODEL, ModelChain.classify(400, """{"error":{"message":"The model `x` does not exist"}}"""))
+        assertEquals(FailoverAction.NEXT_MODEL, ModelChain.classify(400, "model_decommissioned"))
+        assertEquals(FailoverAction.NEXT_MODEL, ModelChain.classify(400, "Unknown model: foo"))
+        // A rejected key or a malformed request is the same for every model.
+        assertEquals(FailoverAction.STOP, ModelChain.classify(400, "API key not valid"))
+        assertEquals(FailoverAction.STOP, ModelChain.classify(401, "model not found"))
+    }
+
+    @Test fun theChainsOfTheOtherKeyedProvidersNoLongerStartWithRetiredModels() {
+        assertEquals("qwen-3.8-27b", ModelChain.preferred("cerebras").first())
+        assertTrue(ModelChain.preferred("nvidia").none { it.contains("nemotron-3-super-120b") })
+        assertTrue(ModelChain.preferred("openrouter").none { it == "openai/gpt-oss-120b:free" })
+        assertTrue(ModelChain.preferred("openrouter").all { it.endsWith(":free") })
+    }
+
+    @Test fun aModelThatLeftTheProvidersListIsDroppedButAChainIsNeverEmptied() {
+        try {
+            ModelChain.live = mapOf("groq" to setOf("openai/gpt-oss-120b", "openai/gpt-oss-20b", "some/other"))
+            assertEquals(listOf("openai/gpt-oss-120b", "openai/gpt-oss-20b"), ModelChain.modelsFor("groq", "x"))
+            // A list that holds none of the chain (or is too short to be trusted) changes nothing.
+            ModelChain.live = mapOf("groq" to setOf("a", "b", "c"))
+            assertEquals(ModelChain.preferred("groq"), ModelChain.modelsFor("groq", "x"))
+            ModelChain.live = mapOf("groq" to setOf("openai/gpt-oss-20b"))
+            assertEquals(ModelChain.preferred("groq"), ModelChain.modelsFor("groq", "x"))
+            ModelChain.live = mapOf("gemini" to setOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.1-flash-lite", "gemma-4-31b-it"))
+            assertEquals(listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.1-flash-lite"), ModelChain.modelsFor("gemini", "x"))
+        } finally { ModelChain.live = emptyMap() }
+    }
+
+    @Test fun aModelThatFailedTheArabicProbeIsLeftOutUnlessItIsTheOnlyOne() {
+        try {
+            ModelChain.rejected = setOf("groq/openai/gpt-oss-120b")
+            assertEquals(listOf("qwen/qwen3.8-27b", "openai/gpt-oss-20b"), ModelChain.modelsFor("groq", "x"))
+            ModelChain.rejected = setOf("cohere/x")
+            assertEquals(listOf("x"), ModelChain.modelsFor("cohere", "x"))
+        } finally { ModelChain.rejected = emptySet() }
+    }
+
     @Test fun providersWithManyModelsGetAChainOthersKeepTheirDefault() {
         assertTrue(ModelChain.modelsFor("groq", "x").size > 1)
         assertTrue(ModelChain.modelsFor("gemini", "x").size > 1)
-        assertEquals(listOf("x"), ModelChain.modelsFor("cerebras", "x"))
+        assertEquals(listOf("x"), ModelChain.modelsFor("cohere", "x"))
     }
 
     @Test fun verifiedExtraModelsJoinTheGeminiChainAfterTheMainOnes() {
@@ -31,7 +72,7 @@ class ModelChainTest {
             val chain = ModelChain.modelsFor("gemini", "x")
             assertEquals("gemma-4-31b-it", chain.last())
             assertEquals(1, chain.count { it == "gemini-3.8-flash" })
-            assertEquals(listOf("x"), ModelChain.modelsFor("cerebras", "x"))
+            assertEquals(listOf("x"), ModelChain.modelsFor("cohere", "x"))
         } finally { ModelChain.verifiedExtras = emptyList() }
     }
 

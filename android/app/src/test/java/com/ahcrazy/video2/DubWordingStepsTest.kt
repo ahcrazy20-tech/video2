@@ -89,6 +89,24 @@ class DubWordingStepsTest {
         assertEquals(0, second.calls)
     }
 
+    @Test fun aBatchTooBigForTheProvidersIsAskedAgainAsTwoHalves() = runBlocking<Unit> {
+        val id = UUID.randomUUID().toString()
+        val src = source(plan(40) { "مرحبا يا صديقي رقم $it" })
+        // Like Groq's small minute budget: nothing answers a request with more than 20 lines.
+        val model = Model { _, user -> if (user.lines().count { numbered.containsMatchIn(it) } > 20) null else rewriteAll(user) }
+        val out = DubScriptPass.applyWith(ctx, { s, u -> model.ask(s, u) }, false, id, src, src.plan, null, adapt = true, check = false, tooBig = { true })
+        assertEquals(3, model.calls) // the whole batch, then its two halves
+        assertTrue(out.lines.all { it.text.startsWith("اهلا") })
+    }
+
+    @Test fun aBatchNobodyAnsweredForAnotherReasonIsNotSplit() = runBlocking<Unit> {
+        val id = UUID.randomUUID().toString()
+        val src = source(plan(40) { "مرحبا يا صديقي رقم $it" })
+        val model = Model(silent)
+        DubScriptPass.applyWith(ctx, { s, u -> model.ask(s, u) }, false, id, src, src.plan, null, adapt = true, check = false)
+        assertEquals(1, model.calls)
+    }
+
     @Test fun aBatchNobodyAnsweredIsNotSavedAsUnchanged() = runBlocking<Unit> {
         val id = UUID.randomUUID().toString()
         val src = source(plan(5) { "مرحبا يا صديقي رقم $it" })
