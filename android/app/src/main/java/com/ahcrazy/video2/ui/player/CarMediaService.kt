@@ -1,5 +1,6 @@
 package com.ahcrazy.video2.ui.player
 
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -10,6 +11,8 @@ import androidx.media3.session.MediaSession
 import com.ahcrazy.video2.Video2Application
 import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.core.model.SavedVideo
+import com.ahcrazy.video2.core.util.CarCallers
+import com.ahcrazy.video2.data.DiagLog
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -40,6 +43,13 @@ class CarMediaService : MediaLibraryService() {
         super.onCreate()
         val exo = ExoPlayer.Builder(this).setHandleAudioBecomingNoisy(true).build().also { player = it }
         session = MediaLibrarySession.Builder(this, exo, object : MediaLibrarySession.Callback {
+            // Only the car, the Assistant, system media controls and this app may browse or play the library (see CarCallers).
+            override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+                if (callerAllowed(controller)) return MediaSession.ConnectionResult.AcceptedResultBuilder(session).build()
+                DiagLog.log("car", "refused media browser ${controller.packageName}")
+                return MediaSession.ConnectionResult.reject()
+            }
+
             override fun onGetLibraryRoot(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: LibraryParams?):
                 ListenableFuture<LibraryResult<MediaItem>> {
                 val root = MediaItem.Builder().setMediaId(ROOT).setMediaMetadata(MediaMetadata.Builder()
@@ -65,12 +75,19 @@ class CarMediaService : MediaLibraryService() {
                 ListenableFuture<MutableList<MediaItem>> {
                 // A browser asks for an item by id only; the real file comes from the library.
                 val all = videos()
-                return Futures.immediateFuture(mediaItems.map { m -> all.firstOrNull { it.id == m.mediaId }?.let(::item) ?: m }.toMutableList())
+                // An id the library does not know is dropped (it used to be played as given, whatever address the caller put in it).
+                return Futures.immediateFuture(mediaItems.mapNotNull { m -> all.firstOrNull { it.id == m.mediaId }?.let(::item) }.toMutableList())
             }
         }).build()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
+
+    private fun callerAllowed(controller: MediaSession.ControllerInfo): Boolean {
+        if (controller.isTrusted || CarCallers.allowed(controller.packageName, packageName)) return true
+        // Other apps the phone ships with (a car maker's media host, the lock screen) are system apps.
+        return runCatching { (packageManager.getApplicationInfo(controller.packageName, 0).flags and ApplicationInfo.FLAG_SYSTEM) != 0 }.getOrDefault(false)
+    }
 
     override fun onDestroy() {
         session?.release(); session = null

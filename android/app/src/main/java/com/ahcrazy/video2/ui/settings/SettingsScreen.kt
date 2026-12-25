@@ -384,6 +384,12 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                     }
                     fun clean(work: () -> Long) {
                         if (cleaning) return
+                        // The cache folder holds the audio a running dub works from, and the saved progress is what a dub resumes from:
+                        // wiping either under a working dub made it fail or start over.
+                        if (com.ahcrazy.video2.data.dubbing.DubBackground.busy()) {
+                            storageMsg = if (ar) "فيه دبلجة أو شغل شغال في الخلفية. استنى يخلص الأول وبعدين نضّف" else "A dub or another job is running in the background. Wait for it to finish, then clean up"
+                            return
+                        }
                         cleaning = true
                         scope.launch {
                             try {

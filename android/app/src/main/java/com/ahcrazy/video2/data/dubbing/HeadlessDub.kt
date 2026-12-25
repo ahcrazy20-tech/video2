@@ -57,6 +57,11 @@ internal object HeadlessDub {
 
     /** Dubs [videoId]. Returns the number of lines left unspoken; throws on failure (progress stays saved for a resume). */
     suspend fun run(context: Context, videoId: String, upgrade: Boolean = false): Int {
+        DubBackground.headlessStarted()
+        try { return runDub(context, videoId, upgrade) } finally { DubBackground.headlessEnded() }
+    }
+
+    private suspend fun runDub(context: Context, videoId: String, upgrade: Boolean): Int {
         val ctx = context.applicationContext
         val app = ctx as Video2Application
         val library = app.library

@@ -27,6 +27,14 @@ object DubBackground {
     fun isRunning(videoId: String): Boolean = jobs[videoId]?.isActive == true
     fun anyRunning(): Boolean = jobs.values.any { it.isActive }
 
+    /** Night, autopilot and upgrade dubs run from WorkManager, not from [start]; they count here so cleaning tools can wait for them. */
+    private val headless = java.util.concurrent.atomic.AtomicInteger(0)
+    fun headlessStarted() { headless.incrementAndGet() }
+    fun headlessEnded() { headless.updateAndGet { (it - 1).coerceAtLeast(0) } }
+
+    /** Any dub or other long background job working now: files in the cache folder and the saved progress must not be wiped under it. */
+    fun busy(): Boolean = anyRunning() || headless.get() > 0 || com.ahcrazy.video2.data.KeepAlive.active.isNotEmpty()
+
     fun report(videoId: String, done: Int, total: Int) {
         progress.update { it + (videoId to DubBgProgress(done, total)) }
     }
