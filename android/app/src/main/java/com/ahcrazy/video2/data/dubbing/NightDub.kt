@@ -63,7 +63,8 @@ class NightDubWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val ctx = applicationContext
         if (ctx !is Video2Application) return Result.failure()
         val key = "night-dub"
-        KeepAlive.acquire(ctx, key, "دبلجة الليل")
+        // As a foreground worker Android does not stop it after about 10 minutes; when Android refuses, the old keep-alive service is tried.
+        if (!KeepAlive.goForeground(this, "دبلجة الليل")) KeepAlive.acquire(ctx, key, "دبلجة الليل")
         try {
             while (true) {
                 val id = NightDub.queue(ctx).firstOrNull() ?: return Result.success()
@@ -73,7 +74,8 @@ class NightDubWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     HeadlessDub.run(ctx, id)
                     NightDub.remove(ctx, id)
                 } catch (e: CancellationException) {
-                    throw e // stopped by Android (unplugged, left Wi-Fi): the queue and the saved lines stay, the work runs again.
+                    DiagLog.log("dub", "night dub of $id stopped by Android (${KeepAlive.stopReasonText(this)}); the queue and saved lines stay")
+                    throw e // stopped by Android (unplugged, left Wi-Fi, time limit): the queue and the saved lines stay, the work runs again.
                 } catch (e: Exception) {
                     DiagLog.log("dub", "night dub of $id failed", e)
                     // A video that fails is dropped from the queue so one bad file cannot block the others; its saved lines stay.

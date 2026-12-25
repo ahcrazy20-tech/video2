@@ -112,6 +112,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- WorkManager's own foreground service (night dub, autopilot, upgrade workers): Android 14 needs its type declared here. -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
+
         <service
             android:name=".data.KeepAliveService"
             android:exported="false"
