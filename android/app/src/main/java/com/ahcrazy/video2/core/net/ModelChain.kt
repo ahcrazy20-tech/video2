@@ -16,6 +16,9 @@ object ModelChain {
         "nvidia" to listOf("qwen/qwen4-35b-a3b", "moonshotai/kimi-k3.1-pro", "z-ai/glm-5.3-flash", "nvidia/nemotron-3-ultra-550b-a55b"),
         // OpenRouter's free list changes often (the old default openai/gpt-oss-120b:free is gone); the daily live check drops what left.
         "openrouter" to listOf("google/gemma-4-31b-it:free", "z-ai/glm-5.3:free", "nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-26b-a4b-it:free"),
+        // Workers AI: 10,000 free "neurons" a day per account (a wording batch costs about 100 on Gemma 4 26B), an independent bucket.
+        // The ids follow the model pages; one that does not exist answers 404 and is left out by the Arabic probe.
+        "cloudflare" to listOf("@cf/google/gemma-4-26b-a4b-it", "@cf/qwen/qwen3.8-27b", "@cf/openai/gpt-oss-120b"),
         "gemini" to listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.1-flash-lite", "gemini-3-flash-preview")
     )
 
@@ -73,7 +76,7 @@ object ModelChain {
     }
 
     private val modelProblems = listOf("model not found", "model_not_found", "does not exist", "unknown model", "invalid model",
-        "decommissioned", "no longer available", "not supported", "not available")
+        "decommissioned", "no longer available", "not supported", "not available", "no such model")
     internal fun isAboutTheModel(body: String) = modelProblems.any { body.contains(it, ignoreCase = true) }
 
     fun displayName(providerId: String) = when (providerId) {

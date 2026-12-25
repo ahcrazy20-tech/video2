@@ -22,6 +22,7 @@ internal object ModelDiscovery {
     private const val REJECT_MS = 7 * DAY_MS
     /** Providers whose chain has several models; the others keep one default and have nothing to discover. */
     val PROVIDERS = listOf("groq", "cerebras", "nvidia", "openrouter", "gemini")
+    val PROBE_ONLY = listOf("cloudflare")
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -47,6 +48,12 @@ internal object ModelDiscovery {
     internal fun refresh(prefs: SharedPreferences, keyFor: (String) -> String?, now: Long,
                          http: OkHttpClient = defaultHttp, chat: ChatClient = ChatClient()): Int {
         var reached = 0
+        // Providers with no model list to read (Workers AI's OpenAI-compatible API has none): only the Arabic check of the chain.
+        for (provider in PROBE_ONLY) {
+            val key = keyFor(provider) ?: continue
+            reached++
+            probeNew(prefs, provider, key, chat, now)
+        }
         for (provider in PROVIDERS) {
             val key = keyFor(provider) ?: continue
             val ids = fetch(http, provider, key) ?: continue

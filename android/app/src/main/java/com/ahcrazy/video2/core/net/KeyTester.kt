@@ -120,6 +120,8 @@ class KeyTester(private val http: OkHttpClient = OkHttpClient.Builder()
     }
 
     private fun chat(id: String, key: String): KeyTestResult {
+        // Workers AI has no model list on its OpenAI-compatible API: the key (ACCOUNT_ID:TOKEN) is proven by a 1-token request per chain model.
+        if (id == "cloudflare") return cloudflare(key)
         val ep = ChatClient.endpoints.getValue(id)
         val auth = mapOf("Authorization" to "Bearer $key")
         // OpenRouter's /models is public, so it proves nothing about the key; /auth/key does.
@@ -133,6 +135,15 @@ class KeyTester(private val http: OkHttpClient = OkHttpClient.Builder()
         val working = chain.filter { m -> ping(ep.baseUrl, key, m).let { it == KeyStatus.VALID || it == KeyStatus.RATE_LIMITED } }
         return KeyTestResult(KeyStatus.VALID,
             working.ifEmpty { relevant(listed, chain).takeIf { listed.isNotEmpty() } ?: emptyList() })
+    }
+
+    private fun cloudflare(key: String): KeyTestResult {
+        val (base, token) = try { ChatClient.target("cloudflare", key) }
+            catch (e: IllegalStateException) { return KeyTestResult(KeyStatus.INVALID, detail = "ACCOUNT_ID:TOKEN") }
+        val statuses = ModelChain.modelsFor("cloudflare", "").associateWith { ping(base, token, it) }
+        val working = statuses.filterValues { it == KeyStatus.VALID || it == KeyStatus.RATE_LIMITED }.keys.toList()
+        if (working.isNotEmpty()) return KeyTestResult(KeyStatus.VALID, working)
+        return KeyTestResult(if (KeyStatus.INVALID in statuses.values) KeyStatus.INVALID else KeyStatus.ERROR)
     }
 
     private fun ping(baseUrl: String, key: String, model: String): KeyStatus {

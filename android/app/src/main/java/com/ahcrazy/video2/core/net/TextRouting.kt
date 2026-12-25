@@ -36,7 +36,7 @@ object ModelFamily {
  * left out when any other provider has a key, to keep its 1,000 requests a month for what has no other way.
  */
 object TextRouting {
-    private val ORDER = listOf("gemini", "cerebras", "nvidia", "groq", "sambanova", "zai", "openrouter", "cohere")
+    private val ORDER = listOf("gemini", "cerebras", "nvidia", "groq", "cloudflare", "sambanova", "zai", "openrouter", "cohere")
 
     fun order(keyed: Collection<String>, stage: TextStage, avoidFamily: String? = null,
               familyOf: (String) -> String = ModelFamily::ofProvider): List<String> {

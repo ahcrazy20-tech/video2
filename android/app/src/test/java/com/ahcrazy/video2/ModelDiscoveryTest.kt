@@ -68,6 +68,20 @@ class ModelDiscoveryTest {
         assertTrue(seen.toString(), seen.none { it.contains("generativelanguage") && it.endsWith("/chat/completions") })
     }
 
+    @Test fun workersAiHasNoModelListSoOnlyItsChainIsCheckedWithTheArabicRequest() {
+        val prefs = ctx.getSharedPreferences("md-test-cf", Context.MODE_PRIVATE).also { it.edit().clear().commit() }
+        val seen = mutableListOf<String>()
+        val http = fake(seen)
+        val reached = ModelDiscovery.refresh(prefs, { id -> if (id == "cloudflare") "acc1:tok12345" else null }, now = 1_000L, http = http, chat = ChatClient(http))
+        assertEquals(1, reached)
+        assertTrue(seen.toString(), seen.all { it == "api.cloudflare.com/client/v4/accounts/acc1/ai/v1/chat/completions" })
+        assertEquals(3, seen.size)
+        assertTrue(prefs.getBoolean("ok:cloudflare/@cf/openai/gpt-oss-120b", false))
+        // The other two answered a limit: no verdict, so they stay in the chain and are checked again another day.
+        assertFalse(prefs.contains("bad:cloudflare/@cf/google/gemma-4-26b-a4b-it"))
+        assertEquals(3, ModelChain.modelsFor("cloudflare", "x").size)
+    }
+
     @Test fun whatTheDayBeforeFoundIsAppliedAtStartAndAWeekOldRejectionExpires() {
         val prefs = ctx.getSharedPreferences("md-test-2", Context.MODE_PRIVATE).also { it.edit().clear().commit() }
         prefs.edit().putStringSet("live:groq", setOf("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "x"))

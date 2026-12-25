@@ -23,6 +23,25 @@ class SpeechProvidersTest {
         assertEquals(1, cues[1].index)
     }
 
+    @Test fun deepgramDiarizationNamesTheVoiceOfEveryLine() {
+        val json = JSONObject("""{"results":{"utterances":[
+            {"start":0.5,"end":2.0,"transcript":"hello","speaker":0},{"start":2.5,"end":4.0,"transcript":"hi there","speaker":1},
+            {"start":4.5,"end":5.0,"transcript":"no label"}]}}""")
+        assertEquals(listOf("Speaker_1", "Speaker_2", ""), SttClient.parseDeepgram(json).map { it.speaker })
+    }
+
+    @Test fun deepgramAsksForDiarizationAndFallsBackOnlyOnABadRequest() {
+        val url = SttClient.deepgramUrl("nova-3", "ar", true)
+        assertTrue(url, url.startsWith("https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&utterances=true"))
+        assertTrue(url.contains("&diarize=true") && url.endsWith("&language=ar"))
+        assertFalse(SttClient.deepgramUrl("nova-3", null, false).contains("diarize"))
+        assertTrue(SttClient.deepgramUrl("nova-3", null, true).endsWith("&detect_language=true"))
+        assertTrue(SttClient.retryWithoutDiarize(true, "Deepgram HTTP 400: bad request"))
+        assertFalse(SttClient.retryWithoutDiarize(false, "Deepgram HTTP 400: bad request"))
+        assertFalse(SttClient.retryWithoutDiarize(true, "Deepgram HTTP 401: invalid credentials"))
+        assertFalse(SttClient.retryWithoutDiarize(true, null))
+    }
+
     @Test fun deepgramWithoutUtterancesFallsBackToOneCue() {
         val json = JSONObject("""{"results":{"channels":[{"alternatives":[{"transcript":"hi there",
             "words":[{"end":1.0},{"end":2.5}]}]}]}}""")

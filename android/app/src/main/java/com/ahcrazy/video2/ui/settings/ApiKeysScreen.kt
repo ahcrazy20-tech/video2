@@ -76,7 +76,9 @@ private val keyNotes = (2..10).associate { "gemini$it" to backupGeminiNote } + m
         "Used as the last fallback for dubbing (Orpheus) when every Gemini key is out of quota. Accept the Orpheus model terms once at console.groq.com."),
     "googletts" to ("احتياطي للدبلجة بأصوات Google القياسية (عربي وفرنسي وإسباني وتركي وغيرهم) لما حصة Gemini تخلص. محتاج مشروع Google Cloud بفوترة مفعّلة وتفعيل Cloud Text-to-Speech API؛ الاستخدام جوه الحصة الشهرية المجانية من Google مش بيتحاسب، راجع صفحة الأسعار عندهم."
         to "Fallback for dubbing with Google's standard voices when Gemini quota runs out. Needs a Google Cloud project with billing enabled and the Cloud Text-to-Speech API turned on; usage inside Google's monthly free allowance is not charged, check their pricing page."),
-    "deepgram" to ("رصيد مجاني 200 دولار بدون بطاقة" to "Free $200 credit, no card"),
+    "deepgram" to ("رصيد مجاني 200 دولار بدون بطاقة. التفريغ بيرجّع كمان مين اللي بيتكلم في كل سطر (بتكلفة صغيرة زيادة من الرصيد)." to "Free $200 credit, no card. The transcript also tells who speaks each line (a small extra cost from the credit)."),
+    "cloudflare" to ("10,000 وحدة مجانية كل يوم لكل حساب، وهي حصة مستقلة عن Gemini وGroq (للنصوص بس: صياغة الدبلجة وفحص المعنى والمراجعة). الصق المفتاح بالشكل ACCOUNT_ID:TOKEN: رقم الحساب (Account ID) من لوحة Cloudflare، بعده نقطتين، وبعده توكن API فيه صلاحية Workers AI." to
+        "10,000 free units a day per account, a quota separate from Gemini and Groq (text only: dub wording, meaning check, proofreading). Paste the key as ACCOUNT_ID:TOKEN: the Account ID from the Cloudflare dashboard, a colon, then an API token with Workers AI access."),
     "assemblyai" to ("رصيد مجاني بدون بطاقة" to "Free credit, no card"),
 )
 
@@ -293,7 +295,7 @@ internal fun ApiKeysScreen(
                         Triple("main", if (ar) "الأساسي" else "Core", listOf("groq", "gemini")),
                         Triple("gemini-backup", if (ar) "مفاتيح Gemini الاحتياطية (2–10)" else "Gemini backup keys (2–10)", AppSettings.geminiSlots.drop(1)),
                         Triple("transcribe", if (ar) "التفريغ الصوتي" else "Transcription", listOf("deepgram", "assemblyai", "siliconflow")),
-                        Triple("translate", if (ar) "الترجمة" else "Translation", listOf("cohere", "cerebras", "sambanova", "nvidia", "openrouter", "zai")),
+                        Triple("translate", if (ar) "الترجمة" else "Translation", listOf("cohere", "cerebras", "sambanova", "nvidia", "openrouter", "zai", "cloudflare")),
                         Triple("dub", if (ar) "الدبلجة" else "Dubbing", listOf("azure", "googletts")),
                     )
                     for ((sid, title, ids) in sections) {
