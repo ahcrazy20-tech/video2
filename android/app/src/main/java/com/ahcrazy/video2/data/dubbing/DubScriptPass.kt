@@ -30,12 +30,13 @@ internal object DubScriptPass {
                       originalTrack: File?, adapt: Boolean, check: Boolean, cacheOnly: Boolean = false,
                       background: String = ""): DubPlan =
         applyWith(context, { system, user -> translations.askAnyChat(system, user) }, translations.arabicStyleFor(videoId) == "gulf",
-            videoId, source, plan, originalTrack, adapt, check, cacheOnly, background)
+            videoId, source, plan, originalTrack, adapt, check, cacheOnly, background,
+            glossary = runCatching { com.ahcrazy.video2.core.util.Glossary.parse(translations.glossaryText).map { it.source to it.target } }.getOrDefault(emptyList()))
 
     /** The same pass with the model call and the dialect handed in, so it can run in a unit test without a phone or a key. */
     internal suspend fun applyWith(context: Context, askModel: suspend (String, String) -> String?, gulf: Boolean, videoId: String, source: DubSource,
                                    plan: DubPlan, originalTrack: File?, adapt: Boolean, check: Boolean, cacheOnly: Boolean = false,
-                                   background: String = ""): DubPlan = withContext(Dispatchers.IO) {
+                                   background: String = "", glossary: List<Pair<String, String>> = emptyList()): DubPlan = withContext(Dispatchers.IO) {
         if (!adapt && !check) return@withContext plan
         val ctx = currentCoroutineContext()
         val language = SubLang.entries.firstOrNull { it.code == source.language }?.englishName?.takeIf { source.language != "auto" && source.language != null }
@@ -58,7 +59,6 @@ internal object DubScriptPass {
         // voice take (a line already spoken would be spoken again and spend quota).
         val known = LinkedHashMap<Int, String>(changes)
         val reasons = linkedMapOf<String, Int>()
-        val glossary = runCatching { com.ahcrazy.video2.core.util.Glossary.parse(translations.glossaryText).map { it.source to it.target } }.getOrDefault(emptyList())
         var flaggedTotal = 0
         var judgedTotal = 0; var badTotal = 0; var failedBatches = 0; var unchecked = 0
         try {
