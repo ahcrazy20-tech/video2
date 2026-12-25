@@ -36,7 +36,6 @@ import com.ahcrazy.video2.app
 import com.ahcrazy.video2.core.dubbing.DubFailure
 import com.ahcrazy.video2.core.dubbing.DUB_SAMPLE_RATE
 import com.ahcrazy.video2.core.dubbing.planDub
-import com.ahcrazy.video2.core.dubbing.withSpelledNumbers
 import com.ahcrazy.video2.core.model.SubLang
 import com.ahcrazy.video2.core.util.SrtCodec
 import com.ahcrazy.video2.data.dubbing.DubLanguages
@@ -122,11 +121,6 @@ import java.util.UUID
 
 /** About 13 requests a minute per key, comfortably under the free tier's per-minute limits. */
 private const val GEMINI_PACE_MS = 4_500L
-/** Free-tier speech models allow 3 requests a minute per key (measured), so each parallel lane sends one every ~20 s. */
-private const val GEMINI_LANE_PACE_MS = 20_500L
-
-private const val PREFETCH_ROUNDS = 2
-
 private data class TightCueChoice(val line: Int, val answer: CompletableDeferred<Boolean>)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -328,27 +322,16 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             maxLanes = opts.parallelLanes, mixModels = opts.mixModels)
         // Keys that a key test showed to be from one Google project share a quota and count as one lane per model.
         val projects = withContext(Dispatchers.IO) { geminiKeyInfos(ctx, loadGeminiDubKeys(app.settings).slots) }.map { it.project }
-        val lanes = buildTtsLanes(selection.api.keyCount, settings) { projects.getOrNull(it) }
-        if (lanes.size < 2) return
-        val scheduler = TtsScheduler(lanes, settings, paceMs = GEMINI_LANE_PACE_MS,
-            park = { lane, until -> pool.parkLane(lane.key, lane.model.id, until) },
-            parked = { lane -> !pool.isLaneAvailable(lane.key, lane.model.id) },
-            projectOf = { projects.getOrNull(it) })
         val resume = DubResume.forVideo(ctx, video.id)
         try {
-            // Lines that failed or never reached a lane (a split batch, a lane that died) are tried again on every key and
-            // model that is still usable, in parallel, instead of being left to the one-by-one pass that follows.
-            repeat(PREFETCH_ROUNDS) {
-                val outcome = selection.session.prefetchSpeech(selection.api, opts, scheduler) { p ->
-                    withContext(Dispatchers.Main.immediate) {
-                        lanePanel = p
-                        progress = DubProgress(p.done, p.total)
-                        com.ahcrazy.video2.data.dubbing.DubBackground.report(video.id, p.done, p.total)
-                        maybePartial(selection, p.done)
-                    }
-                    withContext(Dispatchers.IO) { resume.recordState(DubRunState.RUNNING) }
-                } ?: return@repeat
-                if (outcome.done.isEmpty() || (outcome.failed.isEmpty() && outcome.leftover.isEmpty())) return
+            com.ahcrazy.video2.data.dubbing.DubSteps.prefetch(selection, pool, settings, projects) { p ->
+                withContext(Dispatchers.Main.immediate) {
+                    lanePanel = p
+                    progress = DubProgress(p.done, p.total)
+                    com.ahcrazy.video2.data.dubbing.DubBackground.report(video.id, p.done, p.total)
+                    maybePartial(selection, p.done)
+                }
+                withContext(Dispatchers.IO) { resume.recordState(DubRunState.RUNNING) }
             }
         } finally { lanePanel = null }
     }
@@ -553,20 +536,11 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 pending?.join()
                 // Lines that cannot be spoken in their slot are reworded shorter first (the subtitles are untouched).
                 val localOnly = gemini && com.ahcrazy.video2.data.dubbing.OfflineNow.isFor(video.id) && com.ahcrazy.video2.data.dubbing.SupertonicModel.isReady(ctx)
-                com.ahcrazy.video2.data.CrashTrail.mark(ctx, "dub stage: script pass (local only: $localOnly)")
-                val scriptOn = app.settings.dubScript.first(); val checkOn = app.settings.dubMeaningCheck.first()
-                val origTrack = video.subtitleFiles["orig"]?.let(::File)
-                // A language model that never answers (all keys resting, no internet) must not hold the dub: after a few minutes the saved wording is used.
-                val scripted = ((if (localOnly) null else kotlinx.coroutines.withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
-                    com.ahcrazy.video2.data.dubbing.DubScriptPass.apply(ctx, app.translations, video.id, loadedCaptions, loadedCaptions.plan, origTrack, scriptOn, checkOn, background = app.translations.dubBackground(video.id, video.title, loadedCaptions.language ?: "ar"))
-                }) ?: com.ahcrazy.video2.data.dubbing.DubScriptPass.apply(ctx, app.translations, video.id, loadedCaptions, loadedCaptions.plan, origTrack, scriptOn, checkOn, cacheOnly = true, background = app.translations.dubBackground(video.id, video.title, loadedCaptions.language ?: "ar"))
-                // No language model in a fully local dub to write numbers out: do it here so the lengths below are the spoken lengths.
-                ).let { if (localOnly) it.withSpelledNumbers(loadedCaptions.language) else it }
-                com.ahcrazy.video2.data.CrashTrail.mark(ctx, "dub stage: shorten")
-                val shortened = (if (localOnly) null else kotlinx.coroutines.withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
-                    com.ahcrazy.video2.data.dubbing.DubShorten.apply(ctx, app.translations, video.id, loadedCaptions, scripted)
-                }) ?: com.ahcrazy.video2.data.dubbing.DubShorten.apply(ctx, app.translations, video.id, loadedCaptions, scripted, cacheOnly = true)
-                val captions = loadedCaptions.copy(plan = shortened)
+                // A language model that never answers (all keys resting, no internet) must not hold the dub: after a few minutes the saved
+                // wording is used. A fully local dub has no model to write numbers out, so the shared step does it (lengths = spoken lengths).
+                val captions = com.ahcrazy.video2.data.dubbing.DubSteps.wording(ctx, app, video, loadedCaptions, online = !localOnly, spellNumbers = localOnly) { step ->
+                    com.ahcrazy.video2.data.CrashTrail.mark(ctx, "dub stage: $step (local only: $localOnly)")
+                }
                 com.ahcrazy.video2.data.CrashTrail.mark(ctx, "dub stage: voices (analysis, then voice test)")
                 // Fail before spending analysis quota if the complete output would not fit.
                 withContext(Dispatchers.IO) { checkDubSpace(library.dubsDir, captions.plan) }
@@ -597,18 +571,12 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                     }
                 }, cinematic = cinematicOn)
                 com.ahcrazy.video2.data.CrashTrail.mark(ctx, "dub stage: rendering")
-                var report = render()
                 // Automatic review after dubbing: lines no engine could speak are asked for once more after the per-minute
                 // limits pass. Finished lines are saved, so only the missing ones cost a request.
-                if (chosen is DubSelection.Gemini && report.unspoken.isNotEmpty()) {
-                    val missing = report.unspoken.size
+                val report = com.ahcrazy.video2.data.dubbing.DubSteps.renderWithRepair(repair = chosen is DubSelection.Gemini, onWaiting = { missing ->
                     notice = DubNotice(if (ar) "مراجعة تلقائية: $missing سطر ما اتنطقوش، هنعيد المحاولة بعد دقيقة…"
                         else "Automatic review: $missing lines were not spoken; retrying them in a minute…")
-                    delay(AUTO_REPAIR_WAIT_MS)
-                    // A failed second pass must not lose the dub the first pass already saved.
-                    report = try { render() } catch (e: CancellationException) { throw e }
-                        catch (e: Exception) { com.ahcrazy.video2.data.DiagLog.log("dub", "automatic repair pass failed", e); report }
-                }
+                }) { render() }
                 withContext(Dispatchers.IO) { log?.recordState(DubRunState.DONE, skipped = report.skipped + report.unspoken) }
                 com.ahcrazy.video2.data.dubbing.DubReminder.cancel(ctx, video.id)
                 geminiSession?.direction?.let { dir ->
@@ -861,12 +829,8 @@ internal fun Throwable.dubMessage(ar: Boolean): String {
     return failure?.line?.let { (if (ar) "السطر $it: " else "Cue $it: ") + detail } ?: detail
 }
 
-/** Pause before the automatic second pass over unspoken lines: just over the per-minute rate-limit window. */
-private const val AUTO_REPAIR_WAIT_MS = 65_000L
 /** Most lines the dubbing director redoes per run, so a review never burns the free daily quota. */
 private const val DIRECTOR_REDO_BUDGET = 4
 /** Tone checks per run: each is one small analysis request, so only the hardest-delivery lines are listened to. */
 private const val DIRECTOR_TONE_BUDGET = 6
 
-/** Longest the online wording steps (spoken script, shortening) may take before the saved wording is used. */
-private const val WORDING_STEP_TIMEOUT_MS = 4 * 60_000L

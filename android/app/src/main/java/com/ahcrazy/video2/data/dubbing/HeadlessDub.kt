@@ -54,10 +54,6 @@ internal object HeadlessDub {
     /** Returned by an upgrade run that found no quota or no speaker to move: nothing was changed. */
     const val UPGRADE_NOTHING = -1
     private const val GEMINI_PACE_MS = 4_500L
-    private const val GEMINI_LANE_PACE_MS = 20_500L
-    private const val PREFETCH_ROUNDS = 2
-    private const val AUTO_REPAIR_WAIT_MS = 65_000L
-    private const val WORDING_STEP_TIMEOUT_MS = 4 * 60_000L
 
     /** Dubs [videoId]. Returns the number of lines left unspoken; throws on failure (progress stays saved for a resume). */
     suspend fun run(context: Context, videoId: String, upgrade: Boolean = false): Int {
@@ -161,12 +157,7 @@ internal object HeadlessDub {
                 withContext(Dispatchers.IO) { resume.recordState(DubRunState.RUNNING) }
                 DubBackground.report(video.id, done, total)
             }, cinematic = cinematic)
-            var report = render()
-            if (report.unspoken.isNotEmpty()) {
-                delay(AUTO_REPAIR_WAIT_MS)
-                report = try { render() } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { DiagLog.log("dub", "automatic repair pass failed", e); report }
-            }
+            val report = DubSteps.renderWithRepair(repair = true) { render() }
             withContext(Dispatchers.IO) { resume.recordState(DubRunState.DONE, skipped = report.skipped + report.unspoken) }
             DubReminder.cancel(ctx, video.id)
             withContext(Dispatchers.IO) { runCatching { SeriesVoices(File(ctx.filesDir, "series-voices.json")).learn(video.title, session.direction) } }
@@ -186,23 +177,14 @@ internal object HeadlessDub {
     }
 
     /**
-     * The spoken script and the shortening of lines that cannot fit, before any session exists. A language model that never answers
-     * must not hold the dub: after a few minutes the wording saved by earlier runs is used. Returns the source with the final plan.
+     * The wording steps before any session exists (see [DubSteps.wording]); an upgrade only applies saved wording. A run that is
+     * stopped here is recorded as paused, as a stop later in the dub is.
      */
     private suspend fun wording(ctx: Context, app: Video2Application, video: com.ahcrazy.video2.core.model.SavedVideo, source: DubSource,
                                 resume: DubResume, upgrade: Boolean): DubSource {
         if (!upgrade) withContext(Dispatchers.IO) { resume.recordState(DubRunState.RUNNING) }
         try {
-            val origTrack = video.subtitleFiles["orig"]?.let(::File)
-            val scriptOn = app.settings.dubScript.first(); val checkOn = app.settings.dubMeaningCheck.first()
-            val background = app.translations.dubBackground(video.id, video.title, source.language ?: "ar")
-            val scripted = (if (upgrade) null else kotlinx.coroutines.withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
-                DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, background = background)
-            }) ?: DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, cacheOnly = true, background = background)
-            val shortened = (if (upgrade) null else kotlinx.coroutines.withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
-                DubShorten.apply(ctx, app.translations, video.id, source, scripted)
-            }) ?: DubShorten.apply(ctx, app.translations, video.id, source, scripted, cacheOnly = true)
-            return source.copy(plan = shortened)
+            return DubSteps.wording(ctx, app, video, source, online = !upgrade)
         } catch (e: CancellationException) {
             if (!upgrade) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { resume.recordState(DubRunState.PAUSED) }
             throw e
@@ -211,18 +193,9 @@ internal object HeadlessDub {
 
     private suspend fun prefetch(ctx: Context, videoId: String, resume: DubResume, selection: DubSelection.Gemini, pool: GeminiKeyPool,
                                  settings: TtsSettings, projects: List<String?>) {
-        val lanes = buildTtsLanes(selection.api.keyCount, settings) { projects.getOrNull(it) }
-        if (lanes.size < 2) return
-        val scheduler = TtsScheduler(lanes, settings, paceMs = GEMINI_LANE_PACE_MS,
-            park = { lane, until -> pool.parkLane(lane.key, lane.model.id, until) },
-            parked = { lane -> !pool.isLaneAvailable(lane.key, lane.model.id) },
-            projectOf = { projects.getOrNull(it) })
-        repeat(PREFETCH_ROUNDS) {
-            val outcome = selection.session.prefetchSpeech(selection.api, selection.options, scheduler) { p ->
-                DubBackground.report(videoId, p.done, p.total)
-                withContext(Dispatchers.IO) { resume.recordState(DubRunState.RUNNING) }
-            } ?: return@repeat
-            if (outcome.done.isEmpty() || (outcome.failed.isEmpty() && outcome.leftover.isEmpty())) return
+        DubSteps.prefetch(selection, pool, settings, projects) { p ->
+            DubBackground.report(videoId, p.done, p.total)
+            withContext(Dispatchers.IO) { resume.recordState(DubRunState.RUNNING) }
         }
     }
 }
