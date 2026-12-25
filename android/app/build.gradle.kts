@@ -100,9 +100,14 @@ android {
 val sdkDir = androidComponents.sdkComponents.sdkDirectory
 val compileOfflineRuntimes by tasks.registering(Exec::class) {
     val script = rootProject.file("tools/build-offline.sh")
-    inputs.file(script)
-    inputs.dir(rootProject.file("native"))
+    // Relative paths, so the same sources give the same cache key on every machine.
+    inputs.file(script).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("buildScript")
+    inputs.dir(rootProject.file("native")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("nativeSources")
     outputs.dirs(offlineLibs, offlineNotices)
+    // Building the speech, translation and Bergamot engines for arm64 takes about 8 of the 10 minutes of every CI run, and the result only
+    // depends on the script and the native sources (the engine sources it downloads are pinned by hash). The local build cache
+    // (kept between CI runs by setup-gradle, written by builds of main) hands the finished libraries back when neither changed.
+    outputs.cacheIf("the engines are rebuilt only when the script or the native sources change") { true }
     doFirst {
         commandLine("bash", script, "android", layout.buildDirectory.dir("intermediates/offline").get().asFile,
             offlineLibs.get().asFile, sdkDir.get().asFile, offlineNotices.get().asFile)
