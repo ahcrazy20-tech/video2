@@ -133,9 +133,10 @@ internal object DubFast {
 
     fun save(context: Context, videoId: String, plan: DubPlan, fast: Map<Int, Float>) {
         runCatching {
-            val byNumber = plan.lines.withIndex().associate { it.value.number to it }
+            // Keyed by the line's number, not its place in this plan: the rendered plan can have fewer lines than the one that is shortened.
+            val byNumber = plan.lines.associateBy { it.number }
             val o = JSONObject()
-            fast.forEach { (number, squeeze) -> byNumber[number]?.let { (i, line) -> o.put(i.toString(), JSONObject().put("text", line.text).put("squeeze", squeeze.toDouble())) } }
+            fast.forEach { (number, squeeze) -> byNumber[number]?.let { line -> o.put(number.toString(), JSONObject().put("text", line.text).put("squeeze", squeeze.toDouble())) } }
             file(context, videoId).writeText(o.toString())
         }
     }
@@ -145,9 +146,10 @@ internal object DubFast {
         val f = file(context, videoId)
         if (!f.isFile) return emptyMap()
         val o = JSONObject(f.readText())
+        val indexOf = plan.lines.withIndex().associate { it.value.number to it.index }
         o.keys().asSequence().mapNotNull { k ->
-            val i = k.toInt()
-            if (i in skip || i !in plan.lines.indices) return@mapNotNull null
+            val i = indexOf[k.toInt()] ?: return@mapNotNull null
+            if (i in skip) return@mapNotNull null
             val e = o.getJSONObject(k)
             i to (e.getString("text") to e.getDouble("squeeze").toFloat())
         }.toMap()

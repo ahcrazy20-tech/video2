@@ -561,9 +561,10 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                     maybePartial(chosen, 15) // lines saved by an earlier run are playable right away
                     if (!localOnly) speechPrefetch(chosen)
                     // Dubbing director: bad lines (silent, cut off, too short) are redone within a small request budget.
-                    if (!localOnly) try { withContext(Dispatchers.IO) { chosen.session.directorReview(chosen.api, chosen.options, DIRECTOR_REDO_BUDGET, DIRECTOR_TONE_BUDGET) } }
+                    if (!localOnly) try { geminiStage = GeminiStage(GeminiStep.QUALITY_REVIEW); withContext(Dispatchers.IO) { chosen.session.directorReview(chosen.api, chosen.options, DIRECTOR_REDO_BUDGET, DIRECTOR_TONE_BUDGET) } }
                     catch (e: CancellationException) { throw e }
                     catch (e: Exception) { com.ahcrazy.video2.data.DiagLog.log("dub", "director review failed", e) }
+                    geminiStage = null
                     partialState.last = 0
                 }
                 val cinematicOn = app.settings.cinematicEffects.first()

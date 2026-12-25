@@ -226,11 +226,12 @@ internal fun GeminiStage.label(ar: Boolean) = when (step) {
     GeminiStep.RETRY_SKIPPED -> if (ar) "إعادة محاولة المشاهد المتخطاة · $part من $total" else "Retrying skipped scenes · $part of $total"
     GeminiStep.WORDING_SCRIPT -> if (ar) "قبل الأصوات: إعادة صياغة السطور ومراجعة المعنى (نص بس، لحد 4 دقايق)…" else "Before the voices: rewriting the lines and checking the meaning (text only, up to 4 min)…"
     GeminiStep.WORDING_SHORTEN -> if (ar) "قبل الأصوات: تقصير السطور الطويلة (نص بس، لحد 4 دقايق)…" else "Before the voices: shortening long lines (text only, up to 4 min)…"
+    GeminiStep.QUALITY_REVIEW -> if (ar) "فحص جودة الأصوات المتولّدة وإعادة الضعيف منها (لحد دقيقتين ونص)…" else "Checking the generated voices and redoing weak ones (up to 2.5 min)…"
     GeminiStep.ACTING_NOTES -> if (ar) "قبل الأصوات: كتابة توجيهات التمثيل (نص بس، لحد 3 دقايق)…" else "Before the voices: writing acting directions (text only, up to 3 min)…"
 }
 
 internal val GeminiStage.task: GeminiTask? get() = when (step) {
-    GeminiStep.EXTRACT_AUDIO, GeminiStep.WORDING_SCRIPT, GeminiStep.WORDING_SHORTEN, GeminiStep.ACTING_NOTES -> null
+    GeminiStep.EXTRACT_AUDIO, GeminiStep.WORDING_SCRIPT, GeminiStep.WORDING_SHORTEN, GeminiStep.ACTING_NOTES, GeminiStep.QUALITY_REVIEW -> null
     GeminiStep.ASSIGN_SPEAKERS -> GeminiTask.SPEAKERS
     GeminiStep.DIRECT_SCENES, GeminiStep.RETRY_SKIPPED -> GeminiTask.SCENE
 }
