@@ -61,6 +61,7 @@ internal object DubScript {
             "too long" -> "your last version had ${r.length} characters; the limit is ${c.maxChars}, so make it clearly shorter with the same meaning"
             "too short" -> "your last version dropped too much of the meaning; keep every fact of the line"
             "tags" -> "keep the sound tags in square brackets exactly as they are in the line, in the same order"
+            "negation" -> "the line says no/not (or does not); your last version changed that, keep exactly the same yes/no meaning"
             else -> "write one single line, with no line breaks"
         }
         "${i + 1}. [max ${c.maxChars}] ${SubtitleText.oneLine(c.text)}" + contextOf(c) + "   <<$why>>"
@@ -81,6 +82,7 @@ internal object DubScript {
                 out == c.text.trim() -> "unchanged"
                 out.any { it == '\n' } -> "line break"
                 tag.findAll(c.text).map { it.value }.toList() != tag.findAll(out).map { it.value }.toList() -> "tags"
+                Negation.flipped(c.text, out) -> "negation"
                 out.length > maxOf(c.maxChars * 13 / 10, 12) -> "too long"
                 out.length * 4 < c.text.length -> "too short"
                 else -> null
@@ -105,7 +107,7 @@ internal object DubScript {
     /** True = the line is bad. Unreadable answers count as fine: a wrong rewrite is worse than a skipped check. */
     fun parseVerdicts(reply: String?, count: Int): List<Boolean> {
         val bad = BooleanArray(count)
-        reply?.lines()?.forEach { raw ->
+        reply?.let { SubtitleText.stripReasoning(it) }?.lines()?.forEach { raw ->
             val m = Regex("""^\s*(\d+)\s*[.):\-]\s*(OK|BAD)\b""", RegexOption.IGNORE_CASE).find(raw) ?: return@forEach
             val n = m.groupValues[1].toInt()
             if (n in 1..count && m.groupValues[2].equals("BAD", true)) bad[n - 1] = true

@@ -1027,7 +1027,9 @@ class TranslationManager internal constructor(
                 runCatching { chatVia(id, key, system, user, router) }
                     .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException || it is InterruptedException) throw it }.getOrNull()
             }
-            if (!reply.isNullOrBlank()) return@withContext reply
+            // A reasoning model's <think> block is not part of the answer (it often holds a numbered list of its own).
+            val answer = reply?.let { SubtitleText.stripReasoning(it) }
+            if (!answer.isNullOrBlank()) return@withContext answer
             if (id == "gemini") {
                 geminiTextSkipUntil = System.currentTimeMillis() + GEMINI_TEXT_SKIP_MS
                 com.ahcrazy.video2.data.DiagLog.log("text", "Gemini gave no answer for a dub text step; other providers are used for the next few minutes")
