@@ -15,7 +15,11 @@ import com.ahcrazy.video2.core.model.TranslatorProvider
 import com.ahcrazy.video2.core.net.AlignmentException
 import com.ahcrazy.video2.core.net.ChatClient
 import com.ahcrazy.video2.core.net.GeminiThinking
+import com.ahcrazy.video2.core.net.ModelFamily
+import com.ahcrazy.video2.core.net.ProviderAnswer
 import com.ahcrazy.video2.core.net.ProviderProfiles
+import com.ahcrazy.video2.core.net.TextRouting
+import com.ahcrazy.video2.core.net.TextStage
 import com.ahcrazy.video2.core.net.TextTrace
 import com.ahcrazy.video2.data.dubbing.GeminiKeyPool
 import com.ahcrazy.video2.core.net.UsageStage
@@ -1003,24 +1007,27 @@ class TranslationManager internal constructor(
             OnScreenText.cues(seen, duration) to OnScreenText.placements(seen, duration)
         }
 
-    /** Gemini goes through the key-rotating router (when it has keys); every other provider uses the plain chat client. */
+    /** Gemini goes through the key-rotating router (when it has keys); every other provider uses the plain chat client. [usage] learns which model answered. */
     private fun chatVia(id: String, key: String, system: String, user: String,
-                        router: GeminiTranslateRouter? = null): String {
+                        router: GeminiTranslateRouter? = null, usage: ModelUsage? = null): String {
         val r = router ?: if (id == "gemini") translator.geminiRouter(geminiHealth, stage = UsageStage.REVIEW) else null
-        return if (r != null && r.hasKeys) r.run(system, user).text else chat.chatKeys(id, settings.getKeys(id).ifEmpty { listOf(key) }, system, user)
+        if (r != null && r.hasKeys) return r.run(system, user).also { usage?.used("gemini", it.model) }.text
+        return chat.chatKeys(id, settings.getKeys(id).ifEmpty { listOf(key) }, system, user, usage = usage)
     }
 
     /**
-     * One text request to the first language model that answers (the user's usual order, then every other saved key).
+     * One text request to the first language model that answers, in the order of [TextRouting] for the [stage] (a meaning check
+     * prefers a provider whose model family is not [avoidFamily], the family of the model that wrote what it judges).
      * Null when no key is saved or every provider failed, so callers can simply keep their original text.
      */
-    internal suspend fun askAnyChat(system: String, user: String): String? = withContext(Dispatchers.IO) {
+    internal suspend fun askAnyChat(system: String, user: String, stage: TextStage = TextStage.WORDING,
+                                    avoidFamily: String? = null): String? = withContext(Dispatchers.IO) {
         val ctx = currentCoroutineContext()
-        val order = listOf("gemini", "groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter")
-        val ids = ChatClient.endpoints.keys.filter { settings.hasKey(it) }.sortedBy { order.indexOf(it) }
-        logTextProviders(ids)
+        val keyed = ChatClient.endpoints.keys.filter { settings.hasKey(it) }
+        logTextProviders(keyed)
         sizeSkip = false
-        for (id in ids) {
+        answerFamily = null
+        for (id in TextRouting.order(keyed, stage, avoidFamily)) {
             ctx.ensureActive()
             // A request over a provider's per-request limit (Groq's free minute budget) can never work there: skip it and say so.
             if (ProviderProfiles.tooLarge(id, system, user)) {
@@ -1033,29 +1040,50 @@ class TranslationManager internal constructor(
             // Gemini is skipped for a few minutes and every request goes straight to the other providers.
             if (id == "gemini" && System.currentTimeMillis() < geminiTextSkipUntil) continue
             val key = settings.getKey(id) ?: continue
-            var failure: String? = null
-            val started = System.nanoTime()
-            // The limit interrupts the blocking request chain (see BlockingDeadline); a plain withTimeoutOrNull only returned after it ended.
-            val reply = com.ahcrazy.video2.core.util.BlockingDeadline.run(ASK_ANY_TIMEOUT_MS) { inner ->
-                // Short, rule-bound text steps: Gemini thinks little (low) and a hanging attempt is cut after 45 s so the next model/key runs.
-                val router = if (id == "gemini") translator.geminiRouter(geminiHealth, check = { inner.ensureActive() }, stage = UsageStage.REVIEW,
-                    effort = GeminiThinking.LOW, attemptTimeoutMs = TEXT_ATTEMPT_TIMEOUT_MS,
-                    trace = { line -> com.ahcrazy.video2.data.DiagLog.log("text", line) }) else null
-                runCatching { chatVia(id, key, system, user, router) }
-                    .onFailure {
-                        if (it is kotlin.coroutines.cancellation.CancellationException || it is InterruptedException) throw it
-                        failure = it.message?.takeIf { m -> m.isNotBlank() } ?: it.javaClass.simpleName
-                    }.getOrNull()
+            val r = askOne(id, key, system, user, ASK_ANY_TIMEOUT_MS, GeminiThinking.LOW)
+            if (r.text != null) {
+                answerFamily = ModelFamily.of(id, r.model)
+                com.ahcrazy.video2.data.DiagLog.log("text", "${stage.name.lowercase()}: ${id}${r.model?.let { "/$it" }.orEmpty()} answered in ${r.ms / 1000} s")
+                return@withContext r.text
             }
-            // A reasoning model's <think> block is not part of the answer (it often holds a numbered list of its own).
-            val answer = reply?.let { SubtitleText.stripReasoning(it) }
-            if (!answer.isNullOrBlank()) return@withContext answer
-            com.ahcrazy.video2.data.DiagLog.log("text", TextTrace.noAnswer(id, (System.nanoTime() - started) / 1_000_000L,
-                ASK_ANY_TIMEOUT_MS, failure, emptyReply = reply != null))
+            com.ahcrazy.video2.data.DiagLog.log("text", TextTrace.noAnswer(id, r.ms, ASK_ANY_TIMEOUT_MS, r.failure, r.emptyReply))
             if (id == "gemini") geminiTextSkipUntil = System.currentTimeMillis() + GEMINI_TEXT_SKIP_MS
         }
         null
     }
+
+    /**
+     * One request to one provider, with the dub text steps' settings: the limit interrupts the blocking request chain (see
+     * BlockingDeadline; a plain withTimeoutOrNull only returned after it ended), Gemini thinks as little as [effort] says and a
+     * hanging Gemini attempt is cut after 45 s so the next model or key runs. A reasoning model's `<think>` block is not part of the answer.
+     */
+    private suspend fun askOne(id: String, key: String, system: String, user: String, limitMs: Long, effort: String): ProviderAnswer {
+        var failure: String? = null
+        val usage = ModelUsage()
+        val started = System.nanoTime()
+        val reply = com.ahcrazy.video2.core.util.BlockingDeadline.run(limitMs) { inner ->
+            val router = if (id == "gemini") translator.geminiRouter(geminiHealth, check = { inner.ensureActive() }, stage = UsageStage.REVIEW,
+                effort = effort, attemptTimeoutMs = TEXT_ATTEMPT_TIMEOUT_MS,
+                trace = { line -> com.ahcrazy.video2.data.DiagLog.log("text", line) }) else null
+            runCatching { chatVia(id, key, system, user, router, usage) }
+                .onFailure {
+                    if (it is kotlin.coroutines.cancellation.CancellationException || it is InterruptedException) throw it
+                    failure = it.message?.takeIf { m -> m.isNotBlank() } ?: it.javaClass.simpleName
+                }.getOrNull()
+        }
+        val answer = reply?.let { SubtitleText.stripReasoning(it) }?.takeIf { it.isNotBlank() }
+        return ProviderAnswer(answer, usage.last?.second, (System.nanoTime() - started) / 1_000_000L, failure, emptyReply = reply != null && answer == null)
+    }
+
+    /** Asks ONE provider (no fallback, no size skip, thinking as in a real translation): for the side-by-side model comparison. */
+    internal suspend fun askProvider(id: String, system: String, user: String, limitMs: Long = 120_000L): ProviderAnswer = withContext(Dispatchers.IO) {
+        val key = settings.getKey(id) ?: return@withContext ProviderAnswer(null, null, 0L, "no key saved")
+        askOne(id, key, system, user, limitMs, GeminiThinking.MEDIUM)
+    }
+
+    /** The model family of the latest answer of [askAnyChat] (null before one, or after a call nobody answered). */
+    internal fun lastAnswerFamily(): String? = answerFamily
+    @Volatile private var answerFamily: String? = null
 
     /** True when the last [askAnyChat] left a provider out only because the request was too big for it: the caller may ask again in smaller pieces. */
     internal fun lastAskSkippedForSize(): Boolean = sizeSkip

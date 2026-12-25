@@ -144,6 +144,19 @@ class DubWordingStepsTest {
         assertEquals(0, again.calls)
     }
 
+    @Test fun theMeaningCheckIsAskedOfTheJudgeModelAndTheRewriteOfTheWriter() = runBlocking<Unit> {
+        val id = UUID.randomUUID().toString()
+        val src = source(plan(3) { "مرحبا يا صديقي رقم $it" })
+        val track = File(ctx.cacheDir, "orig-${UUID.randomUUID()}.srt").apply { writeText(srt(3) { "Hello my friend $it" }) }
+        val writer = Model { _, user -> rewriteAll(user) }
+        val judge = Model { _, user -> user.lines().filter { it.contains("SOURCE:") }.indices.joinToString("\n") { "${it + 1}. OK" } }
+        val out = DubScriptPass.applyWith(ctx, { s, u -> writer.ask(s, u) }, false, id, src, src.plan, track, adapt = true, check = true,
+            judgeModel = { s, u -> judge.ask(s, u) })
+        assertTrue(out.lines.all { it.text.startsWith("اهلا") })
+        assertEquals(1, writer.calls) // the rewrite only
+        assertEquals(1, judge.calls)  // the meaning check only, by the other model
+    }
+
     @Test fun aRewriteNobodyAnsweredIsNotMeaningCheckedEither() = runBlocking<Unit> {
         val id = UUID.randomUUID().toString()
         val src = source(plan(3) { "مرحبا يا صديقي رقم $it" })
