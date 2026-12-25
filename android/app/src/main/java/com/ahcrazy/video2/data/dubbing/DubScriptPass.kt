@@ -24,7 +24,7 @@ import java.security.MessageDigest
 internal object DubScriptPass {
     private const val ADAPT_BATCH = 40
     private const val CHECK_BATCH = 50
-    private val RETRY_REASONS = setOf("too long", "tags", "line break", "too short")
+    private val RETRY_REASONS = setOf("too long", "tags", "line break", "too short", "negation")
 
     suspend fun apply(context: Context, translations: TranslationManager, videoId: String, source: DubSource, plan: DubPlan,
                       originalTrack: File?, adapt: Boolean, check: Boolean, cacheOnly: Boolean = false,

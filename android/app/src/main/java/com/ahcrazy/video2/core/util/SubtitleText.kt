@@ -33,6 +33,23 @@ object SubtitleText {
     /** Invisible direction marks that Arabic replies often carry next to the number (LRM, RLM, ALM, embeddings, isolates, BOM). */
     private const val DIRECTION_MARKS = "\u200E\u200F\u061C\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069\uFEFF"
 
+    private val reasoningBlock = Regex("<(think|thinking|reasoning)>.*?</\\1>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val reasoningOpen = Regex("<(?:think|thinking|reasoning)>", RegexOption.IGNORE_CASE)
+    private val reasoningClose = Regex("</(?:think|thinking|reasoning)>", RegexOption.IGNORE_CASE)
+
+    /**
+     * The answer of a reply that starts with the model's reasoning: `<think>...</think>` blocks are removed, a closing tag
+     * with no opening one (some chat templates add the opening tag themselves) keeps only what follows it, and a reply that was
+     * cut off inside its reasoning has no answer at all (empty). A reply without such tags is returned as it came.
+     */
+    fun stripReasoning(reply: String): String {
+        if ('<' !in reply) return reply
+        var out = reasoningBlock.replace(reply, "")
+        reasoningClose.findAll(out).lastOrNull()?.let { out = out.substring(it.range.last + 1) }
+        reasoningOpen.find(out)?.let { out = out.substring(0, it.range.first) }
+        return if (out == reply) reply else out.trim()
+    }
+
     /**
      * Reads the model reply back by line NUMBER, so an extra greeting or note cannot shift
      * subtitles. Returns null unless every number 1..count appears exactly once.
@@ -42,8 +59,10 @@ object SubtitleText {
      * last line), direction marks or "،" next to the number, numbering that starts at 0, and a bare "N." for a line
      * with nothing to say (it becomes [keep] of that line when given, else an empty string).
      */
-    fun parseNumbered(output: String, count: Int, keep: List<String>? = null): List<String>? {
+    fun parseNumbered(reply: String, count: Int, keep: List<String>? = null): List<String>? {
         if (count <= 0) return emptyList()
+        // A reasoning model's <think> block often holds its own numbered list: it must not be read as the answer.
+        val output = stripReasoning(reply)
         val numbers = ArrayList<Int>()
         val texts = ArrayList<StringBuilder>()
         val pending = ArrayList<String>()

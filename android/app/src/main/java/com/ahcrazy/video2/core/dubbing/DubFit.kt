@@ -73,7 +73,8 @@ internal object DubFit {
         val lines = reply?.let { SubtitleText.parseNumbered(it, batch.size) } ?: return batch.map { null }
         return batch.mapIndexed { i, c ->
             val out = lines[i].replace(Regex("^\\[max \\d+]\\s*"), "").trim()
-            out.takeIf { it.isNotEmpty() && it.length < c.text.length && it.length <= c.maxChars * 13 / 10 }
+            // A shorter line that dropped or added a "no/not" is refused: the line then stays and is sped up instead.
+            out.takeIf { it.isNotEmpty() && it.length < c.text.length && it.length <= c.maxChars * 13 / 10 && !Negation.flipped(c.text, it) }
         }
     }
 
