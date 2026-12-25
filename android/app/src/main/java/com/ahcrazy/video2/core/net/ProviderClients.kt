@@ -186,21 +186,40 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
         throw IllegalStateException(failure)
     }
 
-    /** One request to Gemini's OpenAI-compatible endpoint with no retrying: the router decides what a failure means. */
-    internal fun geminiAttempt(apiKey: String, model: String, system: String, user: String): GeminiAttempt {
+    /**
+     * One request to Gemini's OpenAI-compatible endpoint with no retrying: the router decides what a failure means.
+     * No `temperature` is sent: Google asks Gemini 3 to keep its default (a lower value can loop or degrade the answer).
+     * [effort] (`low`/`medium`, see [GeminiThinking]) limits how long the model thinks; a model that refuses the field is
+     * asked once more without it and remembered. [timeoutMs] cuts a request that hangs so the router moves to the next
+     * model or key instead of waiting out the whole call limit.
+     */
+    internal fun geminiAttempt(apiKey: String, model: String, system: String, user: String,
+                               effort: String? = null, timeoutMs: Long? = null): GeminiAttempt {
+        val asked = effort?.takeUnless { GeminiThinking.refusedBy(model) }
+        val first = geminiCall(apiKey, model, system, user, asked, timeoutMs)
+        if (asked != null && first is GeminiAttempt.Error && GeminiThinking.isEffortRefusal(first.status, first.body)) {
+            GeminiThinking.markRefused(model)
+            return geminiCall(apiKey, model, system, user, null, timeoutMs)
+        }
+        return first
+    }
+
+    private fun geminiCall(apiKey: String, model: String, system: String, user: String,
+                           effort: String?, timeoutMs: Long?): GeminiAttempt {
         val body = JSONObject().apply {
             put("model", model)
             put("messages", JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content", system))
                 put(JSONObject().put("role", "user").put("content", user))
             })
-            put("temperature", 0.2)
+            if (effort != null) put("reasoning_effort", effort)
         }
         val req = Request.Builder().url("${endpoints.getValue("gemini").baseUrl}/chat/completions")
             .header("Authorization", "Bearer $apiKey")
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        val client = if (timeoutMs != null) http.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build() else http
         return try {
-            http.newCall(req).execute().use { res ->
+            client.newCall(req).execute().use { res ->
                 val text = res.body?.string().orEmpty()
                 if (res.isSuccessful) {
                     val reply = runCatching { JSONObject(text).getJSONArray("choices").getJSONObject(0)
@@ -209,7 +228,10 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
                     if (reply.isNullOrBlank()) GeminiAttempt.Error(0, "empty reply") else GeminiAttempt.Text(reply)
                 } else GeminiAttempt.Error(res.code, text.take(4000), com.ahcrazy.video2.core.media.retryAfterMillis(res.header("Retry-After")))
             }
-        } catch (e: java.io.IOException) { GeminiAttempt.Error(0, e.message.orEmpty()) }
+        } catch (e: java.io.IOException) {
+            val timedOut = e is java.net.SocketTimeoutException || e.message.equals("timeout", ignoreCase = true)
+            GeminiAttempt.Error(0, if (timedOut && timeoutMs != null) "no answer within ${timeoutMs / 1000} s" else e.message.orEmpty())
+        }
     }
 
     /** Live free-model list for OpenRouter (public — mirrors iOS behaviour). */
@@ -239,7 +261,10 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
                               paceMs: Long = com.ahcrazy.video2.data.GEMINI_TRANSLATE_PACE_MS,
                               stage: UsageStage = UsageStage.TRANSLATE,
                               maxWaitMs: Long = Long.MAX_VALUE,
-                              onEvent: (GeminiTranslateEvent) -> Unit = {}): GeminiTranslateRouter {
+                              onEvent: (GeminiTranslateEvent) -> Unit = {},
+                              effort: String? = GeminiThinking.forStage(stage),
+                              attemptTimeoutMs: Long? = null,
+                              trace: ((String) -> Unit)? = null): GeminiTranslateRouter {
         val keys = AppSettings.geminiSlots.mapNotNull { slot -> settings.getKey(slot)?.let { slot to it } }.distinctBy { it.second }
         val slots = keys.map { (slot, key) -> GeminiKeyPool.label(slot, key) }
         val pool = if (health != null) GeminiKeyPool.forApp(health, slots) else GeminiKeyPool(slots)
@@ -247,7 +272,13 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
         // best model's quota for translation. Keys are used round-robin so the nine projects' quotas wear evenly.
         val chain = models ?: if (stage == UsageStage.DUB_ANALYSIS) ModelChain.liteFirst("gemini") else ModelChain.modelsFor("gemini", "gemini-3.8-flash")
         return GeminiTranslateRouter(keys.map { it.second }, chain, pool, paceMs = paceMs,
-            check = check, onEvent = onEvent, stage = stage, spread = true, send = chat::geminiAttempt, maxWaitMs = maxWaitMs)
+            check = check, onEvent = onEvent, stage = stage, spread = true, maxWaitMs = maxWaitMs,
+            send = { secret, model, system, user ->
+                val started = System.nanoTime()
+                chat.geminiAttempt(secret, model, system, user, effort, attemptTimeoutMs).also { result ->
+                    trace?.let { t -> TextTrace.attempt(model, result, (System.nanoTime() - started) / 1_000_000L)?.let(t) }
+                }
+            })
     }
 
     fun translateBatch(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider,

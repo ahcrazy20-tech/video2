@@ -14,6 +14,8 @@ import com.ahcrazy.video2.core.model.TranslationMode
 import com.ahcrazy.video2.core.model.TranslatorProvider
 import com.ahcrazy.video2.core.net.AlignmentException
 import com.ahcrazy.video2.core.net.ChatClient
+import com.ahcrazy.video2.core.net.GeminiThinking
+import com.ahcrazy.video2.core.net.TextTrace
 import com.ahcrazy.video2.data.dubbing.GeminiKeyPool
 import com.ahcrazy.video2.core.net.UsageStage
 import com.ahcrazy.video2.core.net.ModelUsage
@@ -1015,28 +1017,46 @@ class TranslationManager internal constructor(
         val ctx = currentCoroutineContext()
         val order = listOf("gemini", "groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "openrouter")
         val ids = ChatClient.endpoints.keys.filter { settings.hasKey(it) }.sortedBy { order.indexOf(it) }
+        logTextProviders(ids)
         for (id in ids) {
             ctx.ensureActive()
             // Gemini's router waits (up to 35 min) when every key rests; a dub's text steps must not sit there, so a resting
             // Gemini is skipped for a few minutes and every request goes straight to the other providers.
             if (id == "gemini" && System.currentTimeMillis() < geminiTextSkipUntil) continue
             val key = settings.getKey(id) ?: continue
+            var failure: String? = null
+            val started = System.nanoTime()
             // The limit interrupts the blocking request chain (see BlockingDeadline); a plain withTimeoutOrNull only returned after it ended.
             val reply = com.ahcrazy.video2.core.util.BlockingDeadline.run(ASK_ANY_TIMEOUT_MS) { inner ->
-                val router = if (id == "gemini") translator.geminiRouter(geminiHealth, check = { inner.ensureActive() }, stage = UsageStage.REVIEW) else null
+                // Short, rule-bound text steps: Gemini thinks little (low) and a hanging attempt is cut after 45 s so the next model/key runs.
+                val router = if (id == "gemini") translator.geminiRouter(geminiHealth, check = { inner.ensureActive() }, stage = UsageStage.REVIEW,
+                    effort = GeminiThinking.LOW, attemptTimeoutMs = TEXT_ATTEMPT_TIMEOUT_MS,
+                    trace = { line -> com.ahcrazy.video2.data.DiagLog.log("text", line) }) else null
                 runCatching { chatVia(id, key, system, user, router) }
-                    .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException || it is InterruptedException) throw it }.getOrNull()
+                    .onFailure {
+                        if (it is kotlin.coroutines.cancellation.CancellationException || it is InterruptedException) throw it
+                        failure = it.message?.takeIf { m -> m.isNotBlank() } ?: it.javaClass.simpleName
+                    }.getOrNull()
             }
             // A reasoning model's <think> block is not part of the answer (it often holds a numbered list of its own).
             val answer = reply?.let { SubtitleText.stripReasoning(it) }
             if (!answer.isNullOrBlank()) return@withContext answer
-            if (id == "gemini") {
-                geminiTextSkipUntil = System.currentTimeMillis() + GEMINI_TEXT_SKIP_MS
-                com.ahcrazy.video2.data.DiagLog.log("text", "Gemini gave no answer for a dub text step; other providers are used for the next few minutes")
-            }
+            com.ahcrazy.video2.data.DiagLog.log("text", TextTrace.noAnswer(id, (System.nanoTime() - started) / 1_000_000L,
+                ASK_ANY_TIMEOUT_MS, failure, emptyReply = reply != null))
+            if (id == "gemini") geminiTextSkipUntil = System.currentTimeMillis() + GEMINI_TEXT_SKIP_MS
         }
         null
     }
+
+    /** At most every 10 minutes: which providers have how many keys, so a provider with no key is visible in the log. */
+    private fun logTextProviders(ids: List<String>) {
+        val now = System.currentTimeMillis()
+        if (now < textProvidersLoggedUntil) return
+        textProvidersLoggedUntil = now + 10 * 60_000L
+        com.ahcrazy.video2.data.DiagLog.log("text", "providers with a key: " +
+            TextTrace.providers(ids.associateWith { settings.getKeys(it).size }))
+    }
+    @Volatile private var textProvidersLoggedUntil = 0L
 
     /** Until when [askAnyChat] does not try Gemini (it just failed or timed out). */
     @Volatile private var geminiTextSkipUntil = 0L
@@ -1217,4 +1237,6 @@ class TranslationManager internal constructor(
 }
 
 private const val ASK_ANY_TIMEOUT_MS = 100_000L
+/** One Gemini request of a dub text step: longer than this is a model that thinks too long or hangs; the next model or key is tried. */
+private const val TEXT_ATTEMPT_TIMEOUT_MS = 45_000L
 private const val GEMINI_TEXT_SKIP_MS = 10 * 60_000L
