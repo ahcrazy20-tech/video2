@@ -20,6 +20,8 @@ class LibraryStore(ctx: Context) {
     val subtitlesDir: File = File(ctx.filesDir, "Subtitles").apply { mkdirs() }
     val dubsDir: File = File(ctx.filesDir, "Dubbing").apply { mkdirs() }
     private val indexFile = AtomicFile(File(ctx.filesDir, "library.json"))
+    private val filesRoot: File = ctx.filesDir
+    private val cacheRoot: File = ctx.cacheDir
 
     private val _videos = MutableStateFlow<List<SavedVideo>>(emptyList())
     val videos: StateFlow<List<SavedVideo>> = _videos
@@ -115,6 +117,8 @@ class LibraryStore(ctx: Context) {
         video.dubbedAudioPath?.let { File(it).delete() }
         File(dubsDir, "${video.id}.music.wav").delete()
         File(dubsDir, video.id).takeIf { it.canonicalFile.parentFile == dubsDir.canonicalFile }?.deleteRecursively()
+        // The saved voices, wording and notes of its dub (they were left behind: hundreds of MB per dubbed video).
+        com.ahcrazy.video2.data.dubbing.DubLeftovers.clear(filesRoot, cacheRoot, video.id)
     }
 
     @Synchronized fun rename(video: SavedVideo, newTitle: String) {
