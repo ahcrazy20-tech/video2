@@ -94,6 +94,24 @@ internal object DubScript {
     /** A rewrite is kept only when it is real speech of sensible size that keeps the same sound tags. */
     fun acceptAdapted(batch: List<Item>, reply: String?): List<String?> = judgeAdapted(batch, reply).map { it.first }
 
+    // ---- free local checks ----------------------------------------------------------------------------------------
+
+    private val latinWord = Regex("[A-Za-z]{4,}")
+
+    /**
+     * Cheap checks that need no model, run on every new line before the meaning check; a flagged line goes to the repair step even
+     * when the judge said OK. Flags: an English word the dub line has but the source line does not (the translator left something
+     * untranslated, names kept as written are in the source too), and a glossary term of the viewer that the source has but the dub
+     * line does not use. Only meaningful for lines that have a source reference.
+     */
+    fun localFlag(dub: String, reference: String?, glossary: List<Pair<String, String>>): Boolean {
+        if (reference.isNullOrBlank()) return false
+        val ref = reference.lowercase()
+        val text = tag.replace(dub, " ")
+        if (latinWord.findAll(text).any { it.value.lowercase() !in ref }) return true
+        return glossary.any { (source, target) -> source.length >= 3 && ref.contains(source.lowercase()) && !dub.contains(target, ignoreCase = true) }
+    }
+
     // ---- meaning check -------------------------------------------------------------------------------------------
 
     fun judgeSystem(language: String) =

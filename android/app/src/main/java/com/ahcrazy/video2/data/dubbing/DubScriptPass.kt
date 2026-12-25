@@ -30,18 +30,19 @@ internal object DubScriptPass {
                       originalTrack: File?, adapt: Boolean, check: Boolean, cacheOnly: Boolean = false,
                       background: String = ""): DubPlan =
         applyWith(context, { system, user -> translations.askAnyChat(system, user) }, translations.arabicStyleFor(videoId) == "gulf",
-            videoId, source, plan, originalTrack, adapt, check, cacheOnly, background)
+            videoId, source, plan, originalTrack, adapt, check, cacheOnly, background,
+            glossary = runCatching { com.ahcrazy.video2.core.util.Glossary.parse(translations.glossaryText).map { it.source to it.target } }.getOrDefault(emptyList()))
 
     /** The same pass with the model call and the dialect handed in, so it can run in a unit test without a phone or a key. */
     internal suspend fun applyWith(context: Context, askModel: suspend (String, String) -> String?, gulf: Boolean, videoId: String, source: DubSource,
                                    plan: DubPlan, originalTrack: File?, adapt: Boolean, check: Boolean, cacheOnly: Boolean = false,
-                                   background: String = ""): DubPlan = withContext(Dispatchers.IO) {
+                                   background: String = "", glossary: List<Pair<String, String>> = emptyList()): DubPlan = withContext(Dispatchers.IO) {
         if (!adapt && !check) return@withContext plan
         val ctx = currentCoroutineContext()
         val language = SubLang.entries.firstOrNull { it.code == source.language }?.englishName?.takeIf { source.language != "auto" && source.language != null }
             ?: "the same language as the line"
         // The rewrite keeps the dialect the viewer chose for the translation (Gulf); otherwise spoken Egyptian, as before.
-        val hint = if (source.language == "ar") (if (gulf) ", spoken Gulf (Saudi) colloquial Arabic" else ", spoken Egyptian colloquial Arabic") else ""
+        val hint = if (source.language == "ar") (if (gulf) ", spoken Gulf (Saudi) colloquial Arabic" else ", spoken Egyptian colloquial Arabic (words like مش، ده، دلوقتي، عشان، إزاي، كده، عايز; never لن، لم، سوف، ماذا، لماذا، الآن، يجب أن)") else ""
         val refs = DubScript.matchReferences(plan, readTrack(originalTrack, source.file))
         val items = DubScript.items(plan, refs)
         if (items.isEmpty()) return@withContext plan
@@ -58,6 +59,7 @@ internal object DubScriptPass {
         // voice take (a line already spoken would be spoken again and spend quota).
         val known = LinkedHashMap<Int, String>(changes)
         val reasons = linkedMapOf<String, Int>()
+        var flaggedTotal = 0
         var judgedTotal = 0; var badTotal = 0; var failedBatches = 0; var unchecked = 0
         try {
             for (batch in todo.chunked(ADAPT_BATCH)) {
@@ -97,6 +99,10 @@ internal object DubScriptPass {
                     // A rewrite that was answered is kept even when its meaning check was not: dropping it would make the next try
                     // ask again, and a different rewrite is a new voice take for a line that may already be spoken.
                     if (!adapt) answered = checkAnswered
+                    // Free local checks (English left in the line, a glossary term not used) send a line to repair even when the judge said OK.
+                    val flagged = judged.filter { j -> bad.none { it.index == j.index } && DubScript.localFlag(adapted[j.index] ?: j.text, j.reference, glossary) }
+                    flaggedTotal += flagged.size
+                    bad.addAll(flagged)
                     for (part in bad.chunked(CHECK_BATCH)) {
                         ctx.ensureActive()
                         val req = part.map { Triple(it.reference!!, adapted[it.index] ?: it.text, it.maxChars) }
@@ -121,7 +127,7 @@ internal object DubScriptPass {
                 (if (failedBatches > 0) " ($failedBatches batches got no answer${if (failedBatches >= 2) ", stopped asking" else ""}, they are asked again on the next try)" else "") +
                 (if (unchecked > 0) ", $unchecked reworded lines were not meaning-checked (no answer)" else ""))
             if (adapt && reasons.isNotEmpty()) DiagLog.log("dub", "script pass: rewrite results ${reasons.entries.joinToString(", ") { "${it.key} ${it.value}" }}")
-            if (check) DiagLog.log("dub", "meaning check: $judgedTotal lines, $badTotal repaired")
+            if (check) DiagLog.log("dub", "meaning check: $judgedTotal lines, $badTotal sent to repair ($flaggedTotal by the local checks)")
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { DiagLog.log("dub", "script pass failed", e) }
         DubScript.apply(plan, changes)

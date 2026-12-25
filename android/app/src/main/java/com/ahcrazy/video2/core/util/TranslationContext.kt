@@ -4,9 +4,9 @@ import com.ahcrazy.video2.core.model.SubCue
 
 /** How Arabic subtitles should sound (cloud translation only). */
 enum class ArabicStyle(val id: String, val titleAr: String, val titleEn: String, val instruction: String) {
-    MSA("msa", "فصحى مبسطة", "Simple Modern Standard Arabic", "Write clear, natural Modern Standard Arabic."),
-    EGYPTIAN("egyptian", "عامية مصرية", "Egyptian Arabic", "Write natural spoken Egyptian Arabic."),
-    GULF("gulf", "لهجة خليجية", "Gulf Arabic", "Write natural spoken Gulf (Saudi) Arabic.");
+    MSA("msa", "فصحى مبسطة", "Simple Modern Standard Arabic", "Write clear, natural Modern Standard Arabic: short sentences that read well as subtitles, no dialect words."),
+    EGYPTIAN("egyptian", "عامية مصرية", "Egyptian Arabic", "Write natural spoken Egyptian Arabic (عامية مصرية) the way people in Cairo talk: colloquial words and spelling such as مش، ده/دي/دول، إزاي، ليه، عشان، دلوقتي، كده، فين، إيه، عايز، بقى, and never heavy Modern Standard forms such as لن، لم، سوف، ماذا، لماذا، كيف، الآن، يجب أن. Keep each speaker's register (formal for an official, relaxed among friends), one dialect in every line, and names and quoted titles as they are."),
+    GULF("gulf", "لهجة خليجية", "Gulf Arabic", "Write natural spoken Gulf (Saudi) Arabic the way people in the Gulf talk: colloquial words such as مو، وش، شلون، ليش، الحين، أبغى، زين، كذا, and never heavy Modern Standard forms such as لن، لم، سوف، ماذا، لماذا، الآن. Keep each speaker's register, one dialect in every line, and names and quoted titles as they are.");
     companion object { fun of(id: String?) = entries.firstOrNull { it.id == id } ?: MSA }
 }
 

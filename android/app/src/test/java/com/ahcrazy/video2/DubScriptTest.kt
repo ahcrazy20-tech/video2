@@ -79,4 +79,18 @@ class DubScriptTest {
         val echoed = DubScript.judgeAdapted(items.take(1), "1. [max 20] مرحبا [ضحك] يا بيك   (source: hello | before: x)")
         assertEquals("مرحبا [ضحك] يا بيك", echoed[0].first)
     }
+
+    @Test fun localChecksFlagLeftOverEnglishAndUnusedGlossaryTermsOnly() {
+        val glossary = listOf("Netflix" to "نتفليكس", "tip" to "نصيحة")
+        // English word that is not in the source: flagged. The same word kept from the source (a name): fine.
+        assertTrue(DubScript.localFlag("اسمع الـ listening كويس", "Listen well", emptyList()))
+        assertFalse(DubScript.localFlag("شوفه على Netflix دلوقتي", "Watch it on Netflix now", emptyList()))
+        // Sound tags and short Latin bits are not counted.
+        assertFalse(DubScript.localFlag("[Music] اسمع كويس يا OK", "Listen well", emptyList()))
+        // A glossary term in the source must show up as the viewer wrote it.
+        assertTrue(DubScript.localFlag("خد معلومة صغيرة", "Take this tip", glossary))
+        assertFalse(DubScript.localFlag("خد نصيحة صغيرة", "Take this tip", glossary))
+        // Without a source line nothing is judged.
+        assertFalse(DubScript.localFlag("اسمع الـ listening", null, glossary))
+    }
 }
