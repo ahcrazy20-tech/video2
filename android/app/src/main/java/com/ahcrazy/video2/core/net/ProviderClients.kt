@@ -31,7 +31,8 @@ import java.util.concurrent.TimeUnit
  * exactly like the iOS providers, which are all /chat/completions under the hood.
  */
 class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(30, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).build()) {
+    // callTimeout: no single request may take longer than this in total (a slow reply used to hold a whole text step for minutes).
+    .connectTimeout(30, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build()) {
 
     data class Endpoint(val baseUrl: String, val defaultModel: String)
     /** Every model of the chain failed for a reason that may pass; [retryAfterMs] comes from Retry-After. */
@@ -58,6 +59,14 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
     }
 
     /**
+     * A caller that gave up (BlockingDeadline, a stopped job) interrupts this thread. A network read is not interrupted by that, so
+     * without this check the rest of the model chain would still be walked, one slow request after another.
+     */
+    private fun stopIfInterrupted() {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("the caller gave up")
+    }
+
+    /**
      * A temporary failure (429 per-minute limit, 503, 5xx, network blip) must not make the caller drop the
      * whole batch and fail over to another provider: after every model of the chain was tried, wait with
      * backoff and walk the chain again a few times. A daily quota (it never recovers by waiting) is not retried.
@@ -79,6 +88,7 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
         if (keys.isEmpty()) throw IllegalStateException("مفيش مفتاح محفوظ لـ ${ModelChain.displayName(providerId)}")
         var round = 0
         while (true) {
+            stopIfInterrupted()
             try {
                 return roundOverKeys(providerId, keys, system, user, model, usage, cooldowns)
             } catch (e: TransientChatException) {
@@ -100,6 +110,7 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
         var transient: TransientChatException? = null
         var failure: Exception? = null
         for ((n, key) in ordered.withIndex()) {
+            stopIfInterrupted()
             try {
                 return chatRound(providerId, key, system, user, model, usage, cooldowns, keyTag(key), n == ordered.lastIndex)
             } catch (e: TransientChatException) { transient = e; failure = e }
@@ -124,6 +135,7 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
         var transient = false
         var retryAfter: Long? = null
         for ((n, name) in candidates.withIndex()) {
+            stopIfInterrupted()
             val last = n == candidates.lastIndex
             val body = JSONObject().apply {
                 put("model", name)

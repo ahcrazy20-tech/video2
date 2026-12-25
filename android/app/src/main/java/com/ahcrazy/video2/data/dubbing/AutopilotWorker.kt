@@ -60,7 +60,7 @@ class AutopilotWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val tasks = com.ahcrazy.video2.core.dubbing.AutopilotPlan.candidates(ctx.library.videos.value, Autopilot.triedRecently(ctx))
         if (tasks.isEmpty()) return Result.success()
         val key = "autopilot"
-        KeepAlive.acquire(ctx, key, "الطيار الآلي للمسلسلات")
+        if (!KeepAlive.goForeground(this, "الطيار الآلي للمسلسلات")) KeepAlive.acquire(ctx, key, "الطيار الآلي للمسلسلات")
         try {
             for (task in tasks) {
                 Autopilot.markTried(ctx, task.video.id)
@@ -78,8 +78,10 @@ class AutopilotWorker(context: Context, params: WorkerParameters) : CoroutineWor
                         if (ctx.translations.jobs.value.firstOrNull { it.id == job.id }?.phase != TranslationPhase.DONE) continue
                     }
                     HeadlessDub.run(ctx, task.video.id)
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { DiagLog.log("dub", "autopilot of ${task.video.id} failed", e) }
+                } catch (e: CancellationException) {
+                    DiagLog.log("dub", "autopilot of ${task.video.id} stopped by Android (${KeepAlive.stopReasonText(this)})")
+                    throw e
+                } catch (e: Exception) { DiagLog.log("dub", "autopilot of ${task.video.id} failed", e) }
             }
         } finally { KeepAlive.release(ctx, key) }
         return Result.success()

@@ -76,15 +76,17 @@ class DubUpgradeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val ids = DubUpgrade.candidates(ctx)
         if (ids.isEmpty()) return Result.success()
         val key = "dub-upgrade"
-        KeepAlive.acquire(ctx, key, "ترقية الدبلجة بصوت Gemini")
+        if (!KeepAlive.goForeground(this, "ترقية الدبلجة بصوت Gemini")) KeepAlive.acquire(ctx, key, "ترقية الدبلجة بصوت Gemini")
         try {
             for (id in ids) {
                 DubUpgrade.markTried(ctx, id)
                 try {
                     // No quota left tonight: the next video would find the same, so stop and try again at the next run.
                     if (HeadlessDub.run(ctx, id, upgrade = true) == HeadlessDub.UPGRADE_NOTHING) break
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { DiagLog.log("dub", "dub upgrade of $id failed", e) }
+                } catch (e: CancellationException) {
+                    DiagLog.log("dub", "dub upgrade of $id stopped by Android (${KeepAlive.stopReasonText(this)})")
+                    throw e
+                } catch (e: Exception) { DiagLog.log("dub", "dub upgrade of $id failed", e) }
             }
         } finally { KeepAlive.release(ctx, key) }
         return Result.success()

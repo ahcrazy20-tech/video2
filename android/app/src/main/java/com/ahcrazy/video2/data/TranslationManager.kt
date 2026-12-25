@@ -1021,11 +1021,11 @@ class TranslationManager internal constructor(
             // Gemini is skipped for a few minutes and every request goes straight to the other providers.
             if (id == "gemini" && System.currentTimeMillis() < geminiTextSkipUntil) continue
             val key = settings.getKey(id) ?: continue
-            val reply = kotlinx.coroutines.withTimeoutOrNull(ASK_ANY_TIMEOUT_MS) {
-                val inner = currentCoroutineContext()
+            // The limit interrupts the blocking request chain (see BlockingDeadline); a plain withTimeoutOrNull only returned after it ended.
+            val reply = com.ahcrazy.video2.core.util.BlockingDeadline.run(ASK_ANY_TIMEOUT_MS) { inner ->
                 val router = if (id == "gemini") translator.geminiRouter(geminiHealth, check = { inner.ensureActive() }, stage = UsageStage.REVIEW) else null
                 runCatching { chatVia(id, key, system, user, router) }
-                    .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }.getOrNull()
+                    .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException || it is InterruptedException) throw it }.getOrNull()
             }
             if (!reply.isNullOrBlank()) return@withContext reply
             if (id == "gemini") {
