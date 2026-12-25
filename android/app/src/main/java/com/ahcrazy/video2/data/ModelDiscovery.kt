@@ -81,7 +81,7 @@ internal object ModelDiscovery {
         for (model in ModelChain.alive(provider, ModelChain.preferred(provider))) {
             val id = "$provider/$model"
             if (prefs.getBoolean("ok:$id", false)) continue
-            if (now - prefs.getLong("bad:$id", 0L) < REJECT_MS) continue
+            if (prefs.contains("bad:$id") && now - prefs.getLong("bad:$id", 0L) < REJECT_MS) continue
             val (status, text) = chat.askOnce(provider, key, model, ModelProbe.SYSTEM, ModelProbe.USER)
             when (ModelProbe.verdict(status, text)) {
                 ModelProbe.Verdict.OK -> { prefs.edit().putBoolean("ok:$id", true).remove("bad:$id").apply(); DiagLog.log("models", "$id: Arabic check passed") }
