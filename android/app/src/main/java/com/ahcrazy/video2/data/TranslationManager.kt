@@ -15,6 +15,7 @@ import com.ahcrazy.video2.core.model.TranslationMode
 import com.ahcrazy.video2.core.model.TranslatorProvider
 import com.ahcrazy.video2.core.net.AlignmentException
 import com.ahcrazy.video2.core.net.ChatClient
+import com.ahcrazy.video2.core.net.GeminiRefusal
 import com.ahcrazy.video2.core.net.GeminiThinking
 import com.ahcrazy.video2.core.net.ModelFamily
 import com.ahcrazy.video2.core.net.ProviderAnswer
@@ -280,13 +281,19 @@ class TranslationManager internal constructor(
 
     /** Gemini ran out and the user chose to go on with Groq/other keyed providers now instead of waiting. */
     @Synchronized fun resumeWithFallback(id: String) {
-        choices.edit().putBoolean("fallback-$id", true).apply()
+        choices.edit().putBoolean("fallback-$id", true).remove("leave-refused-$id").apply()
         resume(id)
     }
 
     /** Resume and wait for Gemini only. */
     @Synchronized fun resumeWaitingForGemini(id: String) {
-        choices.edit().putBoolean("fallback-$id", false).apply()
+        choices.edit().putBoolean("fallback-$id", false).remove("leave-refused-$id").apply()
+        resume(id)
+    }
+
+    /** Google's content filter refused some lines and the user chose to finish without them: they stay in their own language. */
+    @Synchronized fun finishWithoutRefused(id: String) {
+        choices.edit().putBoolean("leave-refused-$id", true).apply()
         resume(id)
     }
 
@@ -411,6 +418,8 @@ class TranslationManager internal constructor(
         KeepAlive.acquire(appContext, keepKey, "جارٍ ترجمة الترجمات في الخلفية")
         val worker = scope.launch(start = CoroutineStart.LAZY) {
             val dir = File(root, job.id).apply { mkdirs() }
+            // Lines Google's content filter refused and no other provider translated, in this run.
+            val refusedLines = AtomicInteger()
             try {
                 val video = library.byId(job.videoId) ?: throw IllegalStateException("الفيديو اتحذف")
                 // 1) Transcript reuse or STT
@@ -465,6 +474,7 @@ class TranslationManager internal constructor(
                 val usage = ModelUsage()
                 val batchLines = TranslationPrompts.batchLines(job.translatorProvider.let { it == "auto" || it == "gemini" } && settings.hasKey("gemini"))
                 val batches = cues.indices.chunked(batchLines).filter { range -> range.any { !done.containsKey(cues[it].index) } }
+                val leaveRefused = choices.getBoolean("leave-refused-${job.id}", false)
                 if (batches.isNotEmpty()) {
                     val base = TranslationContext(title = job.videoTitle,
                         notes = translationNotes(job, cues, target, File(dir, "notes-${target.code}.txt"), sceneBrief(job, video, dir)),
@@ -484,21 +494,39 @@ class TranslationManager internal constructor(
                         patch(job.id, progressOnly = true) { it.copy(message = status(ev)) }
                     }
                     val pastLines = com.ahcrazy.video2.core.util.SeriesLines(File(root, "series-lines")).recall(job.videoTitle)
+                    // A batch Google's content filter refuses does not stop the others: they finish first, then the user is asked once.
+                    // When the first few are all refused (it is the whole video, not a scene) the rest is not sent at all.
+                    val refusal = java.util.concurrent.atomic.AtomicReference<GeminiRefusedException?>(null)
+                    val refusedBatches = AtomicInteger()
+                    val translatedBatches = AtomicInteger()
                     CloudSpeed.mapParallel(batches, limit = if (router.hasKeys) (router.projectCount * 2).coerceIn(CloudSpeed.PARALLEL, 12) else CloudSpeed.PARALLEL) { _, range ->
                         // Copies: other batches are being saved while this one is still being filled.
                         val pending = range.map { cues[it] }.filter { !done.containsKey(it.index) }.map { it.copy() }
-                        translateCloud(pending, SubLang.of(job.sourceLang), target, TranslatorProvider.of(job.translatorProvider),
-                            TranslationPrompts.around(cues, range.first(), range.last(), base)
-                                .let { it.copy(similar = TranslationPrompts.similarNote(pastLines, pending.map { c -> c.original })) },
-                            usage = usage, gemini = router,
-                            fallbackAfterGemini = choices.getBoolean("fallback-${job.id}", false))
+                        val ready = try {
+                            translateCloud(pending, SubLang.of(job.sourceLang), target, TranslatorProvider.of(job.translatorProvider),
+                                TranslationPrompts.around(cues, range.first(), range.last(), base)
+                                    .let { it.copy(similar = TranslationPrompts.similarNote(pastLines, pending.map { c -> c.original })) },
+                                usage = usage, gemini = router,
+                                fallbackAfterGemini = choices.getBoolean("fallback-${job.id}", false))
+                            translatedBatches.incrementAndGet()
+                            pending
+                        } catch (e: GeminiRefusedException) {
+                            refusal.set(e)
+                            val kept = pending.filter { it.translated.isNotBlank() }
+                            refusedLines.addAndGet(pending.size - kept.size)
+                            DiagLog.log("translate", "content filter: Google refused a batch of ${pending.size} lines (${e.code})" +
+                                (e.other?.let { ", the other providers did not take it either: ${it.take(120)}" } ?: ""))
+                            if (refusedBatches.incrementAndGet() >= REFUSED_BATCHES_STOP && translatedBatches.get() == 0 && done.isEmpty()) throw e
+                            kept
+                        }
                         synchronized(lock) {
-                            pending.forEach { done[it.index] = it }
+                            ready.forEach { done[it.index] = it }
                             CueJson.write(checkpoint, snapshot())
                             patch(job.id, progressOnly = true) { it.copy(progress = 0.65 + 0.30 * done.size / cues.size.coerceAtLeast(1),
                                 message = status(lastGemini.get()) ?: it.message) }
                         }
                     }
+                    refusal.get()?.let { if (!leaveRefused || done.isEmpty()) throw it }
                 }
                 ensureActive()
                 CueJson.write(checkpoint, snapshot())
@@ -527,7 +555,8 @@ class TranslationManager internal constructor(
                     exportSubtitles(job, video.localPath, cues, target)
                     com.ahcrazy.video2.core.util.SeriesLines(File(root, "series-lines")).remember(job.videoTitle, cues)
                     dir.listFiles { f -> f.name.startsWith("hls-audio.") }?.forEach { it.delete() }
-                    patch(job.id) { it.copy(phase = TranslationPhase.DONE, progress = 1.0, cueCount = cues.size, message = usage.summary()) }
+                    patch(job.id) { it.copy(phase = TranslationPhase.DONE, progress = 1.0, cueCount = cues.size,
+                        message = listOfNotNull(usage.summary(), refusedLines.get().takeIf { n -> n > 0 }?.let(GeminiRefusal::leftNote)).joinToString(" · ").ifBlank { null }) }
                     choices.edit().remove("autoresume-${job.id}").apply()
                 }
             } catch (e: CancellationException) {
@@ -545,8 +574,15 @@ class TranslationManager internal constructor(
                     ensureActive()
                     patch(job.id) { it.copy(phase = TranslationPhase.PAUSED, message = (e.message ?: "حصة جمناي خلصت") + " — التقدم محفوظ، اضغط استئناف بعد ما الحصة ترجع") }
                 }
+            } catch (e: GeminiRefusedException) {
+                // Google's content filter refused some lines: everything else is translated and saved, and the user decides about these.
+                DiagLog.log("translate", "content filter refused some lines, paused for the user's choice", e)
+                synchronized(this@TranslationManager) {
+                    ensureActive()
+                    patch(job.id) { it.copy(phase = TranslationPhase.PAUSED, message = GeminiRefusal.pausedMessage(refusedLines.get(), it.cueCount, e.code, e.other)) }
+                }
             } catch (e: GeminiUnavailableException) {
-                // Gemini kept failing (overloaded, unreachable or refusing the text) after the patient waits: the finished batches stay
+                // Gemini kept failing (overloaded or unreachable) after the patient waits: the finished batches stay
                 // saved and the card offers the same choice as after a spent quota: wait for Gemini, or go on with Groq/other keys.
                 DiagLog.log("translate", "gemini unavailable, paused", e)
                 synchronized(this@TranslationManager) {
@@ -616,6 +652,8 @@ class TranslationManager internal constructor(
         for ((n, batch) in batches.withIndex()) {
             check()
             onStep(n + 1, batches.size)
+            // Lines the content filter refused (left untranslated by the user's choice) are not sent to it again here.
+            if (batch.any { it.translated.isBlank() }) { out += batch; continue }
             // Out of quota or Gemini unreachable: the rest of this optional pass is skipped, the translation is already complete.
             val alt = if (gaveUp || altId == null || altSystem == null) null else try {
                 alternativeTranslation(altId, altSystem, batch, check)
@@ -633,6 +671,7 @@ class TranslationManager internal constructor(
             } catch (e: android.os.OperationCanceledException) { throw e
             } catch (e: GeminiExhaustedException) { gaveUp = true; null
             } catch (e: GeminiUnavailableException) { gaveUp = true; null
+            } catch (e: GeminiRefusedException) { null // only this batch stays as it was translated
             } catch (e: Exception) { null }
             out += if (revised == null) batch else batch.mapIndexed { i, c ->
                 if (TranslationReview.accept(c.original, c.translated, revised[i])) c.copy(translated = revised[i]) else c
@@ -936,20 +975,22 @@ class TranslationManager internal constructor(
     private fun CoroutineScope.translateCloud(cues: List<SubCue>, source: SubLang, target: SubLang, provider: TranslatorProvider,
                                               context: TranslationContext, allowKeyless: Boolean = true,
                                               usage: ModelUsage? = null, gemini: GeminiTranslateRouter? = null,
-                                              fallbackAfterGemini: Boolean = true) {
+                                              fallbackAfterGemini: Boolean = true, refused: GeminiRefusedException? = null) {
         ensureActive()
         try {
-            val out = translator.translateBatch(cues, source, target, provider, context, allowKeyless, usage, gemini, fallbackAfterGemini)
+            val out = translator.translateBatch(cues, source, target, provider, context, allowKeyless, usage, gemini, fallbackAfterGemini, refused)
             cues.forEachIndexed { i, c -> c.translated = out[i] }
         } catch (e: AlignmentException) {
             if (cues.size == 1) throw e
+            // Lines Google's filter refused are not sent to Gemini again in smaller pieces.
+            val skip = refused ?: e.refused
             val half = cues.size / 2
             val left = cues.subList(0, half)
             val right = cues.subList(half, cues.size)
             translateCloud(left, source, target, provider,
-                context.copy(after = right.take(3).map { it.original }), allowKeyless, usage, gemini, fallbackAfterGemini)
+                context.copy(after = right.take(3).map { it.original }), allowKeyless, usage, gemini, fallbackAfterGemini, skip)
             translateCloud(right, source, target, provider,
-                context.copy(before = (context.before + left.map { it.original }).takeLast(8)), allowKeyless, usage, gemini, fallbackAfterGemini)
+                context.copy(before = (context.before + left.map { it.original }).takeLast(8)), allowKeyless, usage, gemini, fallbackAfterGemini, skip)
         }
     }
 
@@ -1032,10 +1073,13 @@ class TranslationManager internal constructor(
             val frames = VideoFrames.sampleAt(file, times)
             if (frames.isEmpty()) throw IllegalStateException("مقدرتش أخد لقطات من الفيديو")
             val batches = frames.chunked(OnScreenText.BATCH)
+            var refusedStills = 0
             val seen = batches.flatMapIndexed { i, batch ->
                 ensureActive()
                 onStep(i + 1, batches.size)
-                OnScreenText.parse(GeminiVision.ask(router, OnScreenText.prompt(batch, target.englishName), batch, OnScreenText.schema()), batch)
+                // Stills Google's content filter refuses are left out; the text on the others is still read.
+                try { OnScreenText.parse(GeminiVision.ask(router, OnScreenText.prompt(batch, target.englishName), batch, OnScreenText.schema()), batch) }
+                catch (e: GeminiRefusedException) { if (++refusedStills == batches.size) throw e; emptyList() }
             }
             OnScreenText.cues(seen, duration) to OnScreenText.placements(seen, duration)
         }
@@ -1080,7 +1124,8 @@ class TranslationManager internal constructor(
                 return@withContext r.text
             }
             com.ahcrazy.video2.data.DiagLog.log("text", TextTrace.noAnswer(id, r.ms, ASK_ANY_TIMEOUT_MS, r.failure, r.emptyReply))
-            if (id == "gemini") geminiTextSkipUntil = System.currentTimeMillis() + GEMINI_TEXT_SKIP_MS
+            // A refusal by the content filter is about this text only: the next request may go to Gemini as usual.
+            if (id == "gemini" && !r.refused) geminiTextSkipUntil = System.currentTimeMillis() + GEMINI_TEXT_SKIP_MS
         }
         null
     }
@@ -1092,6 +1137,7 @@ class TranslationManager internal constructor(
      */
     private suspend fun askOne(id: String, key: String, system: String, user: String, limitMs: Long, effort: String): ProviderAnswer {
         var failure: String? = null
+        var refused = false
         val usage = ModelUsage()
         val started = System.nanoTime()
         val reply = com.ahcrazy.video2.core.util.BlockingDeadline.run(limitMs) { inner ->
@@ -1101,11 +1147,12 @@ class TranslationManager internal constructor(
             runCatching { chatVia(id, key, system, user, router, usage) }
                 .onFailure {
                     if (it is kotlin.coroutines.cancellation.CancellationException || it is InterruptedException) throw it
+                    refused = it is GeminiRefusedException
                     failure = it.message?.takeIf { m -> m.isNotBlank() } ?: it.javaClass.simpleName
                 }.getOrNull()
         }
         val answer = reply?.let { SubtitleText.stripReasoning(it) }?.takeIf { it.isNotBlank() }
-        return ProviderAnswer(answer, usage.last?.second, (System.nanoTime() - started) / 1_000_000L, failure, emptyReply = reply != null && answer == null)
+        return ProviderAnswer(answer, usage.last?.second, (System.nanoTime() - started) / 1_000_000L, failure, emptyReply = reply != null && answer == null, refused = refused)
     }
 
     /** Asks ONE provider (no fallback, no size skip, thinking as in a real translation): for the side-by-side model comparison. */
@@ -1314,3 +1361,5 @@ private const val ASK_ANY_TIMEOUT_MS = 100_000L
 /** One Gemini request of a dub text step: longer than this is a model that thinks too long or hangs; the next model or key is tried. */
 private const val TEXT_ATTEMPT_TIMEOUT_MS = 45_000L
 private const val GEMINI_TEXT_SKIP_MS = 10 * 60_000L
+/** This many batches refused by Google's content filter before any was translated: the rest of the video is not sent. */
+private const val REFUSED_BATCHES_STOP = 3

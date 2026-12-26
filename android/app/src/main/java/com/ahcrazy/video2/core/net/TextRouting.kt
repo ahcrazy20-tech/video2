@@ -49,4 +49,6 @@ object TextRouting {
 }
 
 /** What one provider answered to a text request: the text (null = no usable answer), the model that answered, the time and the reason when none. */
-data class ProviderAnswer(val text: String?, val model: String?, val ms: Long, val failure: String? = null, val emptyReply: Boolean = false)
+data class ProviderAnswer(val text: String?, val model: String?, val ms: Long, val failure: String? = null, val emptyReply: Boolean = false,
+    /** Google's content filter refused this text: says nothing about the next request. */
+    val refused: Boolean = false)

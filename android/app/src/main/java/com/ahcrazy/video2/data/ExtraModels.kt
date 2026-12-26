@@ -12,6 +12,8 @@ import com.ahcrazy.video2.data.dubbing.GeminiDubModel
 import com.ahcrazy.video2.data.dubbing.GeminiLiveEngine
 import com.ahcrazy.video2.data.dubbing.LiveFailure
 import com.ahcrazy.video2.data.dubbing.LiveProblem
+import com.ahcrazy.video2.core.dubbing.DubFailure
+import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.dubbing.GeminiTake
 import com.ahcrazy.video2.core.dubbing.LiveReading
 import com.ahcrazy.video2.data.dubbing.loadGeminiDubConfig
@@ -64,7 +66,13 @@ internal object ExtraModels {
     private const val PREFS = "gemini-extra-models"
     private const val DAY_MS = 24 * 3_600_000L
     /** Raised when the way a model is judged changes: the first start after it checks everything again and trusts no old verdict. */
-    private const val PROBE_VERSION = 3
+    private const val PROBE_VERSION = 4
+    /** Up to this check a lost connection was read as "this model does not work", the weekly speech check included: it runs again. */
+    private const val OFFLINE_AWARE_VERSION = 4
+    /** A check the connection cut short is tried again this long after it, not a day later. */
+    private const val RETRY_AFTER_CUT_MS = 3_600_000L
+    /** Two models in a row that could not be reached at all: it is the phone's connection. */
+    private const val LOST_IN_ROW = 2
     /** Verdicts of the text models from this check on are real translations (the ones before were the "Say OK." request). */
     private const val REAL_CHECK_VERSION = 2
     private const val PROBE_TIMEOUT_MS = 45_000L
@@ -73,8 +81,13 @@ internal object ExtraModels {
     private const val BENCH_AFTER_CHECK_MS = 3 * 3_600_000L
     @Volatile private var verified: Set<String> = emptySet()
 
-    /** What one real request told about one model: [ok] only when it answered in Arabic in time; [note] says what it was or why not. */
-    data class Health(val ok: Boolean, val note: String, val limited: Boolean = false)
+    /**
+     * What one real request told about one model: [ok] only when it answered in Arabic in time; [note] says what it was or why not.
+     * [limited] (a spent quota) and [offline] (the phone had no connection) say nothing about the model: what was known before stays.
+     */
+    data class Health(val ok: Boolean, val note: String, val limited: Boolean = false, val offline: Boolean = false) {
+        val unknown: Boolean get() = limited || offline
+    }
 
     internal fun verdict(r: GeminiAttempt, ms: Long): Health = when (r) {
         is GeminiAttempt.Text -> when {
@@ -84,7 +97,10 @@ internal object ExtraModels {
         }
         is GeminiAttempt.Error -> when {
             r.status == 429 -> Health(false, "الكوتة واقفة (HTTP 429)", limited = true)
-            r.status == 0 -> Health(false, if (r.body.startsWith("no answer within")) "ما ردّش في ${PROBE_TIMEOUT_MS / 1000} ثانية" else "مفيش رد (${r.body.take(40)})")
+            r.blocked -> Health(false, "رفض النص (${r.body.removePrefix(GeminiAttempt.BLOCKED_PREFIX).trim()})")
+            r.status == 0 && r.body.startsWith("no answer within") -> Health(false, "ما ردّش في ${PROBE_TIMEOUT_MS / 1000} ثانية")
+            r.status == 0 && r.body.startsWith("empty reply") -> Health(false, "رد فاضي")
+            r.status == 0 -> Health(false, "الاتصال اتقطع", offline = true)
             else -> Health(false, "HTTP ${r.status}")
         }
     }
@@ -138,9 +154,14 @@ internal object ExtraModels {
         if (now - prefs.getLong("lastProbe", 0L) < DAY_MS && prefs.getInt("probeVersion", 0) >= PROBE_VERSION) return
         val keys = AppSettings.geminiSlots.mapNotNull { settings.getKey(it) }.distinct()
         if (keys.isEmpty()) return
-        probe(context, keys, settings, speech = now - prefs.getLong("lastSpeechProbe", 0L) >= 7 * DAY_MS)
-        prefs.edit().putLong("lastProbe", now).apply { if (prefs.contains("lastSpeechProbe").not() || now - prefs.getLong("lastSpeechProbe", 0L) >= 7 * DAY_MS) putLong("lastSpeechProbe", now) }.apply()
+        val speech = now - prefs.getLong("lastSpeechProbe", 0L) >= 7 * DAY_MS || prefs.getInt("probeVersion", 0) < OFFLINE_AWARE_VERSION
+        val report = check(context, keys, settings, speech = speech)
+        prefs.edit().putLong("lastProbe", if (report.complete) now else now - DAY_MS + RETRY_AFTER_CUT_MS)
+            .apply { if (speech && report.complete) putLong("lastSpeechProbe", now) }.apply()
     }
+
+    /** The Arabic [lines] of a check; not [complete] when the connection was lost before it ended (the rest keeps its old verdict). */
+    internal class Report(val lines: List<String>, val complete: Boolean)
 
     /**
      * One real three-line Arabic translation per Gemini text model (the front ones, the whole chain, the last-resort ones), on up to two
@@ -148,8 +169,18 @@ internal object ExtraModels {
      */
     fun probe(context: Context, keys: List<String>, settings: AppSettings? = null, speech: Boolean = true, chat: ChatClient = ChatClient(),
               live: (model: String, keys: List<String>) -> LiveCheck = ::checkLive,
-              transcribes: (key: String) -> Boolean = { GeminiProbe.check(it, TRANSCRIBE).first == GeminiProbe.Result.OK }): List<String> {
-        if (keys.isEmpty()) return emptyList()
+              transcribes: (key: String) -> Boolean? = ::checkTranscribe): List<String> =
+        check(context, keys, settings, speech, chat, live, transcribes).lines
+
+    /** Null = no connection, so nothing is known. */
+    private fun checkTranscribe(key: String): Boolean? = GeminiProbe.check(key, TRANSCRIBE).let { (r, note) ->
+        if (r == GeminiProbe.Result.OTHER && note == "network") null else r == GeminiProbe.Result.OK
+    }
+
+    internal fun check(context: Context, keys: List<String>, settings: AppSettings? = null, speech: Boolean = true, chat: ChatClient = ChatClient(),
+                       live: (model: String, keys: List<String>) -> LiveCheck = ::checkLive,
+                       transcribes: (key: String) -> Boolean? = ::checkTranscribe): Report {
+        if (keys.isEmpty()) return Report(emptyList(), complete = true)
         val lines = ArrayList<String>()
         val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val prefs = stored.edit()
@@ -162,7 +193,9 @@ internal object ExtraModels {
         val found = before + fresh.take(MAX_NEW_PER_CHECK)
         val keep = LinkedHashSet<String>()
         val models = (FRONT + ModelChain.preferred("gemini") + found + TAIL).distinct()
+        var lost = 0
         for ((i, model) in models.withIndex()) {
+            if (lost >= LOST_IN_ROW) { if (model in before) keep += model; continue }
             var health = Health(false, "")
             for (attempt in 0 until minOf(2, keys.size)) {
                 val key = keys[(i + attempt) % keys.size]
@@ -172,19 +205,21 @@ internal object ExtraModels {
                 health = verdict(r, ms)
                 if (health.ok || health.limited) break
             }
+            lost = if (health.offline) lost + 1 else 0
             val inChain = model in ModelChain.preferred("gemini")
             // A spent quota keeps the verdict the model had, unless that one is from the old "Say OK." check.
-            if (!inChain && (!health.limited || stored.getInt("probeVersion", 0) < REAL_CHECK_VERSION)) prefs.putBoolean(model, health.ok)
+            if (!inChain && (!health.unknown || stored.getInt("probeVersion", 0) < REAL_CHECK_VERSION)) prefs.putBoolean(model, health.ok)
             // A new name that failed is left alone for a week. "Limited" counts as failed for it: a quota nobody used yet is not spent, it is zero.
             if (model in found) {
-                if (health.ok || (health.limited && model in before)) keep += model else prefs.putLong("newBad:$model", now)
+                if (health.ok || (health.unknown && model in before)) keep += model else if (!health.offline) prefs.putLong("newBad:$model", now)
             }
             // A busy quota says nothing about the model; anything else that failed puts a chain model at the end of the line for a while.
             if (inChain) {
-                if (!health.ok && !health.limited) prefs.putLong("benchUntil:$model", now + BENCH_AFTER_CHECK_MS)
-                else prefs.remove("benchUntil:$model")
+                if (!health.ok && !health.unknown) prefs.putLong("benchUntil:$model", now + BENCH_AFTER_CHECK_MS)
+                else if (!health.offline) prefs.remove("benchUntil:$model")
             }
-            DiagLog.log("models", "gemini/$model: " + (if (health.ok) "real Arabic check passed, ${health.note}" else "real Arabic check failed, ${health.note}"))
+            DiagLog.log("models", "gemini/$model: " + (if (health.ok) "real Arabic check passed, ${health.note}"
+                else if (health.unknown) "real Arabic check not possible now, ${health.note}" else "real Arabic check failed, ${health.note}"))
             val role = when {
                 model in FRONT -> "هيتجرّب الأول قبل الباقي"
                 model in TAIL -> "احتياطي في الآخر"
@@ -193,13 +228,20 @@ internal object ExtraModels {
             }
             lines += when {
                 health.ok -> "✓ $model: ترجم بالعربي (${health.note}) — $role"
-                health.limited -> "– $model: ${health.note}، هتتفحص تاني بعدين"
+                health.unknown -> "– $model: ${health.note}، هتتفحص تاني بعدين"
                 inChain -> "✗ $model: ${health.note}، هيتأخّر لآخر الطابور كام ساعة"
                 else -> "✗ $model: ${health.note}، مش هيتستخدم"
             }
         }
         prefs.putInt("probeVersion", PROBE_VERSION)
         prefs.putStringSet("found", keep)
+        fun cutShort(): Report {
+            DiagLog.log("models", "the check stopped: no connection, the models that were not reached keep their old verdict")
+            prefs.apply()
+            load(context, now)
+            return Report(lines + "– الاتصال اتقطع في نص الفحص: اللي ما اتفحصش فضل زي ما كان، وهيتفحص تاني لوحده", complete = false)
+        }
+        if (lost >= LOST_IN_ROW) return cutShort()
         for (m in LiveReading.MODELS) {
             val check = live(m, keys)
             // No connection says nothing about the model: what was known before stays.
@@ -208,20 +250,31 @@ internal object ExtraModels {
             lines += if (check.ok) "✓ $m: قرا الجملة العربي بالنص (${check.note}) — صوت دبلجة احتياطي بعد ما كوتة الأصوات تخلص"
                 else "✗ $m: ${check.note}، مش هيتستخدم في الدبلجة"
         }
-        val transcribeOk = keys.any(transcribes)
+        var transcribeOk = false
+        var reached = false
+        for (key in keys) {
+            val there = transcribes(key) ?: continue
+            reached = true
+            if (there) { transcribeOk = true; break }
+        }
+        if (!reached) return cutShort()
         prefs.putBoolean(TRANSCRIBE, transcribeOk)
         lines += if (transcribeOk) "✓ $TRANSCRIBE: موجود على مفتاحك، هيتستخدم للتفريغ قبل 3.5-transcribe (التفريغ الفعلي ما اتجرّبش من هنا)"
             else "✗ $TRANSCRIBE: جوجل مش لاقيه على مفاتيحك، التفريغ زي ما هو"
         if (speech && settings != null) {
             val api = GeminiDubApi(runBlocking { loadGeminiDubConfig(settings) })
             for (m in TTS) {
-                val ok = runCatching { runBlocking { api.synthesizeOn(GeminiTake("Kore", "اختبار", "", "ar-EG"), null, 0, m) }.isNotEmpty() }.getOrDefault(false)
+                val spoken = runCatching { runBlocking { api.synthesizeOn(GeminiTake("Kore", "اختبار", "", "ar-EG"), null, 0, m) }.isNotEmpty() }
+                val issue = (spoken.exceptionOrNull() as? DubFailure)?.issue
+                if (issue == DubIssue.GEMINI_NETWORK) return cutShort()
+                if (issue == DubIssue.GEMINI_LIMIT) { lines += "– ${m.id}: الكوتة واقفة، هيتفحص تاني بعدين"; continue }
+                val ok = spoken.getOrDefault(false)
                 prefs.putBoolean(m.id, ok)
                 lines += if (ok) "✓ ${m.id}: صوت اشتغل — اتضاف كحصة صوت إضافية" else "✗ ${m.id}: ما اشتغلش، مش هيتستخدم"
             }
         }
         prefs.apply()
         load(context, now)
-        return lines
+        return Report(lines, complete = true)
     }
 }
