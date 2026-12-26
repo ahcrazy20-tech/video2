@@ -97,6 +97,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
     val backgroundPlayback by app.settings.backgroundPlayback.collectAsStateWithLifecycle(true)
     val cinematic by app.settings.cinematicEffects.collectAsStateWithLifecycle(true)
     val dubScript by app.settings.dubScript.collectAsStateWithLifecycle(true)
+    val geminiLiveVoice by app.settings.geminiLiveVoice.collectAsStateWithLifecycle(true)
     val dubDirector by app.settings.dubDirector.collectAsStateWithLifecycle(true)
     val dubMeaning by app.settings.dubMeaningCheck.collectAsStateWithLifecycle(true)
     val usageReport by app.settings.dailyUsageReport.collectAsStateWithLifecycle(true)
@@ -277,6 +278,10 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                     ToggleRow(if (ar) "سيناريو دبلجة بلغة منطوقة (طلبات نصية)" else "Spoken dubbing script (text requests)", dubScript) { scope.launch { app.settings.setDubScript(it) } }
                     ToggleRow(if (ar) "مخرج الدبلجة: تعليمات أداء لكل مشهد (طلبات نصية)" else "Dubbing director: acting notes per scene (text requests)", dubDirector) { scope.launch { app.settings.setDubDirector(it) } }
                     ToggleRow(if (ar) "فحص المعنى وإصلاح الأسطر" else "Meaning check and line repair", dubMeaning) { scope.launch { app.settings.setDubMeaningCheck(it) } }
+                    ToggleRow(if (ar) "صوت Gemini Live بعد ما كوتة الأصوات تخلص" else "Gemini Live voice after the speech quota is spent", geminiLiveVoice) { scope.launch { app.settings.setGeminiLiveVoice(it) } }
+                    Text(if (ar) "نفس أصوات Gemini من غير حد يومي معلن. كل جملة بتتراجع على النص، ولو الصوت قال حاجة تانية بيتكلم الصوت الاحتياطي اللي بعده. مش هيشتغل غير لما ينجح في «افحص دلوقتي» في شاشة الاستخدام."
+                        else "The same Gemini voices with no published daily limit. Every line is checked against its text, and the next backup voice speaks it when the voice said something else. It is used only after it passes “Check now” on the usage screen.",
+                        fontSize = 11.sp, color = V2.TextDim)
                     SelfTestCard(ar)
                     ModelCompareCard(ar)
                     KeyDoctorCard(ar)

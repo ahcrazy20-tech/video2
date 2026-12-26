@@ -392,7 +392,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         val azureFallback = if (offlineNow) null else loadAzureSpeechFallbackConfig(app.settings)?.let { azure ->
             AzureSpeechFallback(AzureDubEngine(azure), usage = com.ahcrazy.video2.data.dubbing.AzureCharCounter(ctx.getSharedPreferences("azure-usage", Context.MODE_PRIVATE))) { withContext(Dispatchers.Main.immediate) { usingGroq = true } }
         }
-        // Backup order when Gemini's quota is spent: Azure (official Egyptian Arabic male/female voices, 0.5M free characters a
+        // Backup order when Gemini's quota is spent: Gemini's own live voices (no daily limit, only once they passed their check), then Azure (official Egyptian Arabic male/female voices, 0.5M free characters a
         // month) first, then Groq, then Google Cloud TTS, then Edge (no key) and last the phone's own voice. A speaker keeps
         // the engine that spoke their first line.
         val paid = listOfNotNull(azureFallback?.let { "Azure" to it }, groqFallback?.let { "Groq" to it }, googleFallback?.let { "Google" to it })
@@ -406,7 +406,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         val fallback = ChainedSpeechFallback(firstFallback, EdgeSpeechFallback(EdgeTtsEngine(ctx.cacheDir)) {
             withContext(Dispatchers.Main.immediate) { usingGroq = true }
         }, offline = offline, offlineFirst = ctx.getSharedPreferences("offline-voices", Context.MODE_PRIVATE).getBoolean("first", false),
-            offlineOnly = offlineNow)
+            offlineOnly = offlineNow,
+            live = if (offlineNow) null else com.ahcrazy.video2.data.dubbing.loadLiveSpeechFallback(app.settings) { withContext(Dispatchers.Main.immediate) { usingGroq = true } })
         val deviceVoice = catalog?.let { c ->
             val lang = if (options.egyptianArabic) "ar" else (options.language ?: "ar").substringBefore('-').lowercase()
             val tag = c.dialects(lang).let { tags -> if ("ar-EG" in tags) "ar-EG" else tags.firstOrNull() }

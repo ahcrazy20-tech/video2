@@ -136,6 +136,30 @@ class EdgeTtsTest {
         assertEquals(2, groq.calls) // tried again after the pause
     }
 
+    @Test fun theLiveVoiceSpeaksFirstAndOneUnreadLineDoesNotSwitchItOff() = runBlocking<Unit> {
+        val groq = Fake(); val edge = Fake()
+        val live = object : GeminiSpeechFallback {
+            override var active = false
+            val lines = mutableListOf<Int>()
+            override suspend fun activate() { active = true }
+            override suspend fun synthesize(line: DubLine, direction: GeminiDirection, output: File): SpeechPcmHint {
+                lines += line.number
+                if (line.number == 2) throw DubFailure(DubIssue.SYNTHESIS, 2)
+                return SpeechPcmHint.HEADER
+            }
+        }
+        val chain = ChainedSpeechFallback(groq, edge, validate = { _, _ -> }, live = live)
+        val d = direction(List(3) { GeminiRegister.MASCULINE })
+        val engines = (1..3).map { n -> chain.synthesize(DubLine(n, 0, 24_000, "hi"), d, File("x")); chain.lastEngine }
+        assertEquals(listOf("GeminiLive", "first", "GeminiLive"), engines)
+        assertEquals(listOf(1, 2, 3), live.lines)
+        assertEquals(1, groq.calls); assertEquals(0, edge.calls)
+        // A speaker who already has lines from another engine keeps it.
+        chain.prefer("Edge")
+        chain.synthesize(line, d, File("x"))
+        assertEquals("Edge", chain.lastEngine)
+    }
+
     @Test fun withoutGroqEdgeIsTheOnlyFallback() = runBlocking<Unit> {
         val edge = Fake()
         ChainedSpeechFallback(null, edge, validate = { _, _ -> }).synthesize(line, direction(listOf(GeminiRegister.FEMININE)), File("x"))

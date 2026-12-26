@@ -126,10 +126,12 @@ internal object GeminiTranscriber {
      * the dedicated ones are the last resort.
      */
     fun models(speakersOnDevice: Boolean = false): List<String> =
-        orderModels(MODELS, com.ahcrazy.video2.data.ExtraModels.isVerified(TRANSCRIBE_MODEL_1), speakersOnDevice)
+        orderModels(MODELS, com.ahcrazy.video2.data.ExtraModels.isVerified(TRANSCRIBE_MODEL_1), speakersOnDevice,
+            com.ahcrazy.video2.core.net.ModelChain.verifiedFront)
 
-    internal fun orderModels(base: List<String>, extraVerified: Boolean, speakersOnDevice: Boolean): List<String> {
-        val flash = base.filterNot(::isTranscribeModel)
+    /** [newest]: Helium and Hydrogen take audio too; once they passed the real check they add their own quota after the known flash models. */
+    internal fun orderModels(base: List<String>, extraVerified: Boolean, speakersOnDevice: Boolean, newest: List<String> = emptyList()): List<String> {
+        val flash = (base.filterNot(::isTranscribeModel) + newest).distinct()
         val dedicated = base.filter(::isTranscribeModel)
         val all = (if (extraVerified) listOf(TRANSCRIBE_MODEL_1) else emptyList()) + dedicated
         return if (speakersOnDevice) all + flash else flash + all

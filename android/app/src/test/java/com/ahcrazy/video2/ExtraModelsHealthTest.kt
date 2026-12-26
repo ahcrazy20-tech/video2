@@ -5,6 +5,13 @@ import com.ahcrazy.video2.core.net.ModelBench
 import com.ahcrazy.video2.core.net.ModelChain
 import com.ahcrazy.video2.data.ExtraModels
 import com.ahcrazy.video2.data.GeminiAttempt
+import com.ahcrazy.video2.core.net.ChatClient
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,7 +31,69 @@ class ExtraModelsHealthTest {
 
     @After fun reset() {
         ModelChain.verifiedFront = emptyList(); ModelChain.verifiedExtras = emptyList(); ModelBench.shared.clear()
+        ModelChain.live = emptyMap()
         ctx.getSharedPreferences("gemini-extra-models", Context.MODE_PRIVATE).edit().clear().commit()
+        ExtraModels.load(ctx)
+    }
+
+    /** Answers like Google: [answer] gives the HTTP status for a model, 200 = the three Arabic lines. */
+    private fun google(asked: MutableList<String> = mutableListOf(), answer: (String) -> Int): ChatClient =
+        ChatClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val body = okio.Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+            val model = JSONObject(body).getString("model")
+            asked += model
+            val code = answer(model)
+            val text = if (code == 200) JSONObject().put("choices", org.json.JSONArray().put(JSONObject().put("message", JSONObject().put("content", arabic)))).toString()
+                else """{"error":{"code":$code,"message":"x"}}"""
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("x")
+                .body(text.toResponseBody("application/json".toMediaType())).build()
+        }.build())
+
+    private fun check(chat: ChatClient, live: (String) -> ExtraModels.LiveCheck = { ExtraModels.LiveCheck(false, "x") }) =
+        ExtraModels.probe(ctx, listOf("key-one", "key-two"), chat = chat, live = { m, _ -> live(m) }, transcribes = { false })
+
+    @Test fun onlyFreeTextModelsTheAppDoesNotKnowAreNew() {
+        val listed = listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-helium", "gemma-4-31b-it", "gemini-robotics-er-2-preview", // known
+            "gemini-4-carbon", "gemini-4-neon", "gemini-3.1-pro-preview", "gemini-2.5-pro", // no free tier
+            "gemini-3.5-flash", "gemini-3.7-flash", "gemini-2.5-flash", "gemini-flash-latest", "gemini-3.6-flash-001", // another name of a known model
+            "gemini-4-live", "gemini-3.8-flash-tts", "gemini-3.1-flash-image", "gemini-embedding-2", "gemini-transcribe-1", "gemini-decision-2",
+            "gemini-2.0-flash", "gemma-3-27b-it", "lyria-4", "imagen-4.0-generate",
+            "gemini-xenon", "gemma-5-40b-it")
+        assertEquals(listOf("gemma-5-40b-it", "gemini-xenon"), ExtraModels.unknownTextModels(listed))
+    }
+
+    @Test fun aNewModelThatPassesJoinsAsExtraCapacityAndOneWithNoFreeQuotaIsLeftAloneForAWeek() {
+        ModelChain.live = mapOf("gemini" to setOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-xenon", "gemini-argentum"))
+        val asked = mutableListOf<String>()
+        val lines = check(google(asked) { if (it == "gemini-argentum") 429 else if (it == "gemini-xenon" || it == "gemma-4-31b-it") 200 else 503 })
+        assertEquals(listOf("gemini-xenon", "gemma-4-31b-it"), ModelChain.verifiedExtras)
+        assertTrue(lines.any { it.startsWith("✓ gemini-xenon") })
+        assertTrue("gemini-argentum" in asked)
+        asked.clear()
+        check(google(asked) { 200 })
+        assertFalse("a new name that failed is not asked again the same week", "gemini-argentum" in asked)
+        assertTrue("gemini-xenon" in asked)
+    }
+
+    @Test fun aSpentQuotaDuringTheCheckDoesNotThrowOutAModelThatHadPassed() {
+        check(google { 200 })
+        assertEquals("gemini-helium", ModelChain.verifiedFront.first())
+        check(google { if (it == "gemini-helium") 429 else 200 })
+        assertEquals("gemini-helium", ModelChain.verifiedFront.first())
+        check(google { if (it == "gemini-helium") 503 else 200 })
+        assertFalse("gemini-helium" in ModelChain.verifiedFront)
+    }
+
+    @Test fun aLiveVoiceIsUsedOnlyAfterItReadALineAndALostConnectionChangesNothing() {
+        assertFalse(ExtraModels.isVerified("gemini-4-live"))
+        val lines = check(google { 200 }) { m -> ExtraModels.LiveCheck(m == "gemini-4-live", "note") }
+        assertTrue(ExtraModels.isVerified("gemini-4-live"))
+        assertFalse(ExtraModels.isVerified("gemini-3.8-live"))
+        assertTrue(lines.any { it.startsWith("✓ gemini-4-live") })
+        check(google { 200 }) { ExtraModels.LiveCheck(false, "offline", offline = true) }
+        assertTrue(ExtraModels.isVerified("gemini-4-live"))
+        check(google { 200 }) { ExtraModels.LiveCheck(false, "said something else") }
+        assertFalse(ExtraModels.isVerified("gemini-4-live"))
     }
 
     @Test fun aModelThatTranslatesIntoArabicInTimePasses() {

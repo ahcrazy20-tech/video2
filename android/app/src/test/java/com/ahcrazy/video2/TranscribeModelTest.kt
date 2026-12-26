@@ -27,4 +27,9 @@ class TranscribeModelTest {
         assertEquals(listOf(GeminiTranscriber.TRANSCRIBE_MODEL_1, GeminiTranscriber.TRANSCRIBE_MODEL, "flash-a", "flash-b"),
             GeminiTranscriber.orderModels(base, extraVerified = true, speakersOnDevice = true))
     }
+
+    @Test fun aNewestModelThatPassedItsCheckAddsItsQuotaAfterTheKnownFlashModels() {
+        assertEquals(listOf("flash-a", "flash-b", "gemini-helium", GeminiTranscriber.TRANSCRIBE_MODEL),
+            GeminiTranscriber.orderModels(base, extraVerified = false, speakersOnDevice = false, newest = listOf("gemini-helium", "flash-a")))
+    }
 }

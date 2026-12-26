@@ -399,7 +399,7 @@ internal fun describeEngineFailure(e: Throwable): String {
 internal class EngineChainFailure(message: String) : Exception(message)
 
 /**
- * Tries [first] (Groq Orpheus), then [last] (Edge), then [device] (the phone's own voice, no network, no quota) so a
+ * Tries [live] (Gemini's live voices, when they passed their check), [first] (Groq Orpheus), then [last] (Edge), then [device] (the phone's own voice, no network, no quota) so a
  * line is only left unspoken when all of them fail. After an engine fails it is skipped for a few minutes so each line
  * doesn't wait for it again. The reasons of the latest failure of each engine are kept in [notes].
  */
@@ -411,23 +411,25 @@ internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, p
                                      private val offline: GeminiSpeechFallback? = null,
                                      private val offlineFirst: Boolean = false,
                                      /** Only the offline voices (and the phone's own voice) speak: no cloud backup at all. */
-                                     private val offlineOnly: Boolean = false) : GeminiSpeechFallback {
+                                     private val offlineOnly: Boolean = false,
+                                     /** Gemini's live voices (free, no daily limit): the same voices the cast uses, so they go before every other backup. It rests by itself. */
+                                     private val live: GeminiSpeechFallback? = null) : GeminiSpeechFallback {
     private var skipFirstUntil = 0L
     private var skipLastUntil = 0L
     private var preferred: String? = null
     private val failures = linkedMapOf<String, String>()
-    override val active: Boolean get() = first?.active == true || last.active || device?.active == true || offline?.active == true
+    override val active: Boolean get() = live?.active == true || first?.active == true || last.active || device?.active == true || offline?.active == true
     override var lastEngine: String? = null
         private set
 
     /** Latest failure reason per engine ("Groq", "Edge", "Phone"). */
     val notes: Map<String, String> get() = synchronized(failures) { failures.toMap() }
 
-    override suspend fun activate() { (first ?: last).activate() }
+    override suspend fun activate() { (live ?: first ?: last).activate() }
 
     /** Asks for one engine to be tried first (a speaker keeps the engine that spoke their earlier lines); the others stay as backups. */
     override fun prefer(engine: String?) {
-        preferred = engine?.takeIf { it == EDGE || it == PHONE || it == OFFLINE }
+        preferred = engine?.takeIf { it == EDGE || it == PHONE || it == OFFLINE || it == LIVE }
         first?.prefer(if (preferred == null) engine else null)
     }
 
@@ -446,6 +448,7 @@ internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, p
         val phone = device
         val order = buildList {
             if (offline != null && offlineOnly) { add(OFFLINE); if (phone != null) add(PHONE); return@buildList }
+            if (live != null) add(LIVE)
             if (first != null) add(FIRST)
             if (offline != null && offlineFirst) add(OFFLINE)
             add(EDGE)
@@ -454,6 +457,7 @@ internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, p
         }
             .let { all -> preferred?.takeIf { it in all }?.let { p -> listOf(p) + (all - p) } ?: all }
         for (step in order) when (step) {
+            LIVE -> if (live != null) attempt(LIVE, live, line, direction, output)?.let { lastEngine = LIVE; return it }
             FIRST -> if (first != null && now() >= skipFirstUntil) {
                 attempt("Groq", first, line, direction, output)?.let { lastEngine = first.lastEngine ?: FIRST; return it }
                 skipFirstUntil = now() + SKIP_MS
@@ -471,5 +475,6 @@ internal class ChainedSpeechFallback(private val first: GeminiSpeechFallback?, p
     private companion object {
         const val SKIP_MS = 5 * 60_000L
         const val FIRST = "first"; const val EDGE = "Edge"; const val PHONE = "Phone"; const val OFFLINE = "Offline"
+        const val LIVE = "GeminiLive"
     }
 }
