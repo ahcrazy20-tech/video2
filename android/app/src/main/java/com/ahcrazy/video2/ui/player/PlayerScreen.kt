@@ -108,6 +108,15 @@ private const val PIP_TOGGLE = "com.ahcrazy.video2.pip.TOGGLE"
 /** Phases in which a translation job has partial lines that can already be shown. */
 private val liveTranslationPhases = setOf(TranslationPhase.REFINING, TranslationPhase.TRANSLATING, TranslationPhase.SAVING)
 
+private fun oneTapNotice(result: com.ahcrazy.video2.data.dubbing.OneTapResult, ar: Boolean): String = when (result) {
+    com.ahcrazy.video2.data.dubbing.OneTapResult.STARTED ->
+        if (ar) "بدأت الدبلجة في الخلفية. هييجيلك إشعار لما تخلص." else "Dubbing started in the background. You will get a notification when it is done."
+    com.ahcrazy.video2.data.dubbing.OneTapResult.ALREADY_RUNNING -> if (ar) "الدبلجة شغالة بالفعل للفيديو ده." else "This video is already being dubbed."
+    com.ahcrazy.video2.data.dubbing.OneTapResult.NEEDS_FIRST_DUB ->
+        if (ar) "اعمل دبلجة واحدة من شاشة الدبلجة الأول عشان أحفظ اختياراتك." else "Run one dub from the dubbing screen first so your choices are saved."
+    com.ahcrazy.video2.data.dubbing.OneTapResult.NO_VIDEO -> if (ar) "الفيديو مش موجود في المكتبة." else "This video is not in the library."
+}
+
 private fun rateLabel(rate: Float) = "${rate.toString().removeSuffix(".0")}×"
 
 @Composable
@@ -849,6 +858,10 @@ fun PlayerScreen(
                 PlayerTool(Icons.Filled.AutoAwesome, if (ar) "المساعد الذكي: ملخص وأسئلة" else "Smart assistant") { panel = Panel.ASSISTANT }
                     .takeIf { video != null && cues.isNotEmpty() },
                 PlayerTool(Icons.Filled.RecordVoiceOver, if (ar) "الدبلجة" else "Dubbed audio", if (dubOn) on else off) { dubOn = !dubOn; dismiss() }.takeIf { canDub },
+                PlayerTool(Icons.Filled.AutoAwesome, if (ar) "دبلج الفيديو ده تلقائياً" else "Dub this video automatically",
+                    if (ar) "تفريغ وترجمة ودبلجة في الخلفية بلمسة واحدة" else "Transcribe, translate and dub in the background with one tap") {
+                    video?.let { saved -> dismiss(); notice = oneTapNotice(com.ahcrazy.video2.data.dubbing.OneTapDub.start(ctx, saved.id), ar) }
+                }.takeIf { video != null && localFile && !canDub },
                 PlayerTool(Icons.Filled.MusicNote, if (ar) "الموسيقى والمؤثرات (فصل بالذكاء الاصطناعي)" else "Music & effects (AI separation)",
                     separationDetail(separation, musicReady, musicEnabled, ar)) {
                     val v = video ?: return@PlayerTool

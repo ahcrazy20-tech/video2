@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Folder
@@ -89,6 +90,8 @@ fun LibraryScreen(
     val folders by library.folders.collectAsStateWithLifecycle()
     val liveDownloads by app.downloads.jobs.collectAsStateWithLifecycle()
     val liveTranslations by app.translations.jobs.collectAsStateWithLifecycle()
+    val runningDubs by com.ahcrazy.video2.data.dubbing.DubBackground.running.collectAsStateWithLifecycle()
+    val dubProgress by com.ahcrazy.video2.data.dubbing.DubBackground.progress.collectAsStateWithLifecycle()
     val digests by app.videoNotes.notes.collectAsStateWithLifecycle()
     val digestBusy by app.videoNotes.busy.collectAsStateWithLifecycle()
     val digestError by app.videoNotes.error.collectAsStateWithLifecycle()
@@ -117,6 +120,20 @@ fun LibraryScreen(
     }
 
     fun warn(message: String) { scope.launch { snackbars.showSnackbar(message) } }
+    // One tap: transcribe and translate when needed, then dub, all in the background with the options of the last Gemini dub.
+    fun autoDub(video: SavedVideo) {
+        when (com.ahcrazy.video2.data.dubbing.OneTapDub.start(ctx, video.id)) {
+            com.ahcrazy.video2.data.dubbing.OneTapResult.STARTED -> warn(if (ar) "بدأت الدبلجة في الخلفية. التقدم في الرئيسية وهييجيلك إشعار لما تخلص."
+                else "Dubbing started in the background. Progress is on the home strip; you will get a notification when it is done.")
+            com.ahcrazy.video2.data.dubbing.OneTapResult.ALREADY_RUNNING -> warn(if (ar) "الدبلجة شغالة بالفعل للفيديو ده." else "This video is already being dubbed.")
+            com.ahcrazy.video2.data.dubbing.OneTapResult.NEEDS_FIRST_DUB -> {
+                warn(if (ar) "اعمل دبلجة واحدة من شاشة الدبلجة الأول عشان أحفظ اختياراتك، وبعدها الزرار ده بيشتغل بلمسة واحدة."
+                    else "Run one dub from the dubbing screen first so your choices are saved; then this button works with one tap.")
+                onDub(video)
+            }
+            com.ahcrazy.video2.data.dubbing.OneTapResult.NO_VIDEO -> Unit
+        }
+    }
     fun editLibrary(action: () -> Unit) {
         scope.launch {
             try { withContext(Dispatchers.IO) { action() } }
@@ -254,7 +271,7 @@ fun LibraryScreen(
                 }
             }
             if (term.isEmpty() && folderFilter == null && !audioOnly) item("home-live") {
-                HomeLive(ar, videos, onPlay, onTranslate, onOpenDownloads, liveDownloads, liveTranslations)
+                HomeLive(ar, videos, onPlay, onTranslate, onOpenDownloads, liveDownloads, liveTranslations, runningDubs, dubProgress, onDub)
             }
             if (featured != null) item("resume") {
                 Text(L10n.t(lang, "lib.continue"), style = MaterialTheme.typography.titleLarge,
@@ -284,6 +301,7 @@ fun LibraryScreen(
                         onAudio = { saveAudioOnly(video) }, onDigest = { app.videoNotes.request(video.id) },
                         onPlay = { focus.clearFocus(); onPlay(video) },
                         onTranslate = { onTranslate(video) }, onReview = { onReview(video) }, onDub = { onDub(video) },
+                        onAutoDub = { autoDub(video) },
                         onRename = { editing = video; titleInput = video.title }, onDelete = { deleting = video },
                         onBackup = { archiveVideoId = video.id; archiveSheet = true },
                         onShare = {
@@ -386,7 +404,7 @@ private fun ResumeCover(video: SavedVideo, ar: Boolean, onPlay: () -> Unit) {
 @Composable
 private fun LibraryVideoRow(video: SavedVideo, ar: Boolean, folders: List<LibraryFolder>, digest: VideoDigest?, digestBusy: Boolean,
                             onAudio: () -> Unit, onDigest: () -> Unit, onPlay: () -> Unit,
-                            onTranslate: () -> Unit, onReview: () -> Unit, onDub: () -> Unit,
+                            onTranslate: () -> Unit, onReview: () -> Unit, onDub: () -> Unit, onAutoDub: () -> Unit,
                             onRename: () -> Unit, onDelete: () -> Unit, onShare: () -> Unit, onBackup: () -> Unit,
                             onMove: (String?) -> Unit) {
     val art by libraryArtwork(video)
@@ -441,6 +459,8 @@ private fun LibraryVideoRow(video: SavedVideo, ar: Boolean, folders: List<Librar
                     if (video.subtitleTracks.isNotEmpty()) DropdownMenuItem(
                         text = { Text(if (ar) "ترجمات الصفحة (${video.subtitleTracks.size})" else "Page subtitles (${video.subtitleTracks.size})") },
                         leadingIcon = { Icon(Icons.Outlined.ClosedCaption, null) }, onClick = { menu = false; tracksOpen = true })
+                    if (!video.hasDubbedAudio) DropdownMenuItem(text = { Text(if (ar) "دبلج تلقائياً (بلمسة واحدة)" else "Dub automatically (one tap)") },
+                            leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null) }, onClick = { menu = false; onAutoDub() })
                     DropdownMenuItem(text = { Text(if (ar) { if (video.hasDubbedAudio) "إعادة الدبلجة" else "دبلجة" }
                         else if (video.hasDubbedAudio) "Dub again" else "Arabic dub") },
                         leadingIcon = { Icon(Icons.Outlined.Waves, null) }, onClick = { menu = false; onDub() })

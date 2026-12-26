@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.core.model.TranslationJob
 import com.ahcrazy.video2.core.model.TranslationPhase
+import com.ahcrazy.video2.data.dubbing.DubBgProgress
 import com.ahcrazy.video2.ui.components.GlassCard
 import com.ahcrazy.video2.ui.theme.V2
 
@@ -50,15 +51,18 @@ internal fun isActive(job: TranslationJob) = job.phase in setOf(TranslationPhase
 @Composable
 internal fun HomeLive(ar: Boolean, videos: List<SavedVideo>, onPlay: (SavedVideo) -> Unit,
                       onTranslate: (SavedVideo) -> Unit, onOpenDownloads: () -> Unit,
-                      downloads: List<com.ahcrazy.video2.core.model.DownloadJob>, translations: List<TranslationJob>) {
+                      downloads: List<com.ahcrazy.video2.core.model.DownloadJob>, translations: List<TranslationJob>,
+                      runningDubs: Set<String> = emptySet(), dubProgress: Map<String, DubBgProgress> = emptyMap(),
+                      onDub: (SavedVideo) -> Unit = {}) {
     val busyDownloads = downloads.filter { it.state.isBusy }
     val activeTranslations = translations.filter(::isActive)
+    val activeDubs = videos.filter { it.id in runningDubs }
     val dubbed = remember(videos) {
         videos.filter { it.hasDubbedAudio }.sortedByDescending { it.dubbedInfo?.createdAt ?: 0L }.take(10)
     }
-    if (busyDownloads.isEmpty() && activeTranslations.isEmpty() && dubbed.isEmpty()) return
+    if (busyDownloads.isEmpty() && activeTranslations.isEmpty() && activeDubs.isEmpty() && dubbed.isEmpty()) return
     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (busyDownloads.isNotEmpty() || activeTranslations.isNotEmpty()) {
+        if (busyDownloads.isNotEmpty() || activeTranslations.isNotEmpty() || activeDubs.isNotEmpty()) {
             Text(if (ar) "شغّال دلوقتي" else "Happening now", fontSize = 15.sp, fontWeight = FontWeight.Bold)
             busyDownloads.take(3).forEach { job ->
                 LiveRow(if (ar) "تحميل" else "Download", job.media.title, job.progress.toFloat().coerceIn(0f, 1f)) { onOpenDownloads() }
@@ -67,6 +71,15 @@ internal fun HomeLive(ar: Boolean, videos: List<SavedVideo>, onPlay: (SavedVideo
                 val video = videos.firstOrNull { it.id == job.videoId }
                 LiveRow((if (ar) "ترجمة · " else "Translation · ") + phaseLabel(job.phase, ar), job.videoTitle,
                     job.progress.toFloat().coerceIn(0f, 1f)) { video?.let(onTranslate) }
+            }
+            // A dub running in the background (one tap, the night queue or the dubbing sheet): lines done of lines to speak once they are counted.
+            activeDubs.take(3).forEach { video ->
+                val counted = dubProgress[video.id]?.takeIf { it.total > 0 }
+                LiveRow(when {
+                    counted != null -> if (ar) "دبلجة · ${counted.done} من ${counted.total} سطر" else "Dubbing · ${counted.done} of ${counted.total} lines"
+                    ar -> "دبلجة · بجهّز الصياغة والأصوات"
+                    else -> "Dubbing · preparing the wording and voices"
+                }, video.title, counted?.let { (it.done.toFloat() / it.total).coerceIn(0f, 1f) } ?: 0f) { onDub(video) }
             }
         }
         if (dubbed.isNotEmpty()) {
