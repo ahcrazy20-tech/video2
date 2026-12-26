@@ -1,5 +1,6 @@
 package com.ahcrazy.video2.data
 
+import com.ahcrazy.video2.core.net.GeminiRefusal
 import com.ahcrazy.video2.core.net.ModelBench
 import com.ahcrazy.video2.core.net.UsageLedger
 import com.ahcrazy.video2.core.net.UsageLedgers
@@ -18,10 +19,14 @@ import org.json.JSONObject
 sealed interface GeminiAttempt {
     data class Text(val value: String) : GeminiAttempt
     data class Error(val status: Int, val body: String = "", val retryAfterMs: Long? = null) : GeminiAttempt {
-        /** Google answered 200 but refused to write the text (its safety filter): asking the same text again will not help. */
+        /** Google answered 200 but its content filter refused this text (see [GeminiRefusal]): not a fault of the model or the key. */
         val blocked: Boolean get() = status == 0 && body.startsWith(GeminiAttempt.BLOCKED_PREFIX)
     }
-    companion object { const val BLOCKED_PREFIX = "blocked:" }
+    companion object {
+        const val BLOCKED_PREFIX = "blocked:"
+        /** The filter's refusal, with its own word for it ([code], e.g. PROHIBITED_CONTENT). */
+        fun refused(code: String) = Error(0, "$BLOCKED_PREFIX $code")
+    }
 }
 
 data class GeminiReply(val text: String, val model: String)
@@ -41,17 +46,22 @@ sealed interface GeminiTranslateEvent {
 class GeminiExhaustedException(val retryInMs: Long?, message: String = "حصة جمناي خلصت لكل المفاتيح") : IllegalStateException(message)
 
 /**
- * Gemini kept failing (overloaded, unreachable or refusing the text) well past the waits; progress is saved and a retry resumes.
+ * Gemini kept failing (overloaded or unreachable) well past the waits; progress is saved and a retry resumes.
  * [detail] is the last failure in plain words (status and a few words of Google's message, never a key), shown on the job card.
  */
 class GeminiUnavailableException(val detail: String? = null) :
     IllegalStateException("جمناي مش بيرد دلوقتي" + (detail?.takeIf { it.isNotBlank() }?.let { " (آخر رد: $it)" } ?: "") + " — الترجمة محفوظة وتكمل من نفس المكان")
 
+/**
+ * Google's content filter refused this text ([code] is its reason). The same text is not sent to another Gemini model or key: the
+ * caller leaves it out or, when the user chose so, gives it to another provider. [other] = why those did not take it either.
+ */
+class GeminiRefusedException(val code: String, val other: String? = null) :
+    IllegalStateException("جمناي رفض النص ده بسبب فلتر المحتوى عند جوجل ($code)")
+
 private const val MARGIN_MS = 500L
 internal const val GEMINI_TRANSLATE_PACE_MS = 6_500L
 private const val MAX_TRANSIENT = 14
-// A text Google's safety filter refused is refused by every model: a few of them is enough to know, no use asking 15 times.
-private const val MAX_BLOCKED = 4
 // Patient mode (the main translation): after this many transient failures in a row for one request every further try waits first,
 // 5 s more each time up to 45 s, so a Google hiccup of a few minutes does not use up all the tries in the first minute.
 private const val PATIENT_AFTER = 3
@@ -60,7 +70,6 @@ private const val PATIENT_MAX_MS = 45_000L
 // Patient mode: once one request gave up on Gemini, the other requests of the same job do not spend their own minutes on it.
 private const val DOWN_REST_MS = 5 * 60_000L
 private const val OTHER_REFUSAL_REST_MS = 10 * 60_000L
-private const val BLOCKED_REST_MS = 30_000L
 // A bare "Resource exhausted" is usually a per-minute token/request limit hit by the parallel workers, not a spent day:
 // it needs a longer streak and only a short rest, and a run where every lane rests briefly waits instead of giving up.
 private const val BARE_STREAK = 6
@@ -75,6 +84,7 @@ private const val MAX_WAIT_ALL_PARKED_MS = 35 * 60_000L
  *   retried from the same batch on another key/model, or after a visible countdown when everything is cooling.
  * - 500/502/503/504 and network drops back off briefly (4 s, 8 s ... up to 60 s) and rotate the same way.
  * - A rejected key is parked for an hour. Only when every key and model is parked does [GeminiExhaustedException] escape.
+ * - A text Google's content filter refuses ends that request at once with [GeminiRefusedException]; no key or model rests for it.
  */
 class GeminiTranslateRouter internal constructor(
     private val secrets: List<String>,
@@ -174,7 +184,6 @@ class GeminiTranslateRouter internal constructor(
     /** Same rotation, parking and waiting, for a request the caller builds itself (audio transcription). */
     fun runWith(maxFailuresPerModel: Int = Int.MAX_VALUE, call: (secret: String, model: String) -> GeminiAttempt): GeminiReply {
         var transient = 0
-        var blocked = 0
         var lastNote: String? = null
         // A model that failed this request [maxFailuresPerModel] times (on any keys) is left for the next model, so a
         // model that cannot do this request does not keep every key busy.
@@ -208,8 +217,10 @@ class GeminiTranslateRouter internal constructor(
             onEvent(if (!first && changed) GeminiTranslateEvent.Rotated(pick.key + 1, keyCount, pick.model)
                 else GeminiTranslateEvent.Using(pick.key + 1, keyCount, pick.model))
             val reply = call(secrets[pick.key], pick.model)
+            val refused = (reply as? GeminiAttempt.Error)?.blocked == true
             ledger()?.record(stage, slotKey(pick.key), pick.model, when {
-                reply is GeminiAttempt.Text -> UsageOutcome.OK
+                // A refusal is an answer: it is a spent request but not a failure that should push the model to the end of the line.
+                reply is GeminiAttempt.Text || refused -> UsageOutcome.OK
                 (reply as GeminiAttempt.Error).status == 429 -> UsageOutcome.LIMITED
                 else -> UsageOutcome.ERROR
             })
@@ -221,6 +232,10 @@ class GeminiTranslateRouter internal constructor(
                     return GeminiReply(r.value, pick.model)
                 }
                 is GeminiAttempt.Error -> {
+                    if (refused) {
+                        synchronized(lock) { streak.remove(lane); busyLanes.remove(lane) }
+                        throw GeminiRefusedException(r.body.removePrefix(GeminiAttempt.BLOCKED_PREFIX).trim())
+                    }
                     failures.merge(pick.model, 1, Int::plus)
                     lastNote = errorNote(r)
                     if (failsTheModel(r) && bench.strike(pick.model))
@@ -231,7 +246,6 @@ class GeminiTranslateRouter internal constructor(
                             if (patient) { downNote = lastNote; downUntil = wallClock() + DOWN_REST_MS }
                             throw GeminiUnavailableException(lastNote)
                         }
-                        Outcome.BLOCKED -> if (++blocked >= MAX_BLOCKED) throw GeminiUnavailableException(lastNote)
                         else -> {}
                     }
                 }
@@ -249,13 +263,13 @@ class GeminiTranslateRouter internal constructor(
         return if (r.status == 0) clean.ifBlank { "no answer (network or empty reply)" } else "HTTP ${r.status} $clean"
     }
 
-    private enum class Outcome { PARKED, COOLED, TRANSIENT, BLOCKED }
+    private enum class Outcome { PARKED, COOLED, TRANSIENT }
 
     /**
-     * A failure that says something about the MODEL (a busy server, no answer, an empty reply, a refusal of the request itself); a
+     * A failure that says something about the MODEL (a busy server, no answer, an empty reply, a request it does not accept); a
      * limit, a rejected key or a model that is gone for the account is handled by the parking and is not a strike.
      */
-    private fun failsTheModel(r: GeminiAttempt.Error): Boolean = !r.blocked && when {
+    private fun failsTheModel(r: GeminiAttempt.Error): Boolean = when {
         r.status == 0 || r.status in 500..599 -> true
         r.status == 400 -> !r.body.contains("API key", true)
         else -> r.status == 413 || r.status == 422
@@ -284,8 +298,6 @@ class GeminiTranslateRouter internal constructor(
             fun parkKey(untilMs: Long) = models.forEach { parkQuota(pick.key, it, untilMs, "project") }
             fun parkRejectedKey(untilMs: Long) = models.forEach { pool.parkLane(pick.key, it, untilMs) }
             when {
-                // Google's filter refused this text (HTTP 200, no text): rest this lane a little, count it, and stop soon.
-                r.blocked -> { cooling[lane] = now + BLOCKED_REST_MS; Outcome.BLOCKED }
                 r.status == 429 -> {
                     val q = geminiQuota(errorDetails(r.body), r.retryAfterMs)
                     val textDaily = r.body.contains("PerDay", true) || r.body.contains("limit: 0")

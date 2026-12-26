@@ -84,6 +84,24 @@ class ExtraModelsHealthTest {
         assertFalse("gemini-helium" in ModelChain.verifiedFront)
     }
 
+    // Build 536 log: the connection dropped in the last minute of the check and Gemma, 2.5-lite, the robotics model and transcribe-1 were thrown out.
+    @Test fun aLostConnectionStopsTheCheckAndKeepsWhatWasKnown() {
+        assertTrue(ExtraModels.check(ctx, listOf("key-one", "key-two"), chat = google { 200 }, live = { _, _ -> ExtraModels.LiveCheck(true, "x") }, transcribes = { true }).complete)
+        val front = ModelChain.verifiedFront; val extras = ModelChain.verifiedExtras
+        assertTrue("gemma-4-31b-it" in extras)
+        val asked = mutableListOf<String>()
+        val dead = ChatClient(OkHttpClient.Builder().addInterceptor { chain ->
+            asked += "x"; throw java.net.UnknownHostException("Unable to resolve host \"generativelanguage.googleapis.com\"") }.build())
+        val report = ExtraModels.check(ctx, listOf("key-one", "key-two"), chat = dead, live = { _, _ -> error("not asked without a connection") }, transcribes = { null })
+        assertFalse(report.complete)
+        assertEquals("two models on two keys, then it is the connection", 4, asked.size)
+        assertEquals(front, ModelChain.verifiedFront)
+        assertEquals(extras, ModelChain.verifiedExtras)
+        assertTrue(ExtraModels.isVerified("gemini-4-live"))
+        assertTrue(ExtraModels.isVerified(ExtraModels.TRANSCRIBE))
+        assertFalse("no model is benched for it", ModelBench.shared.isBenched("gemini-3.8-flash"))
+    }
+
     @Test fun aLiveVoiceIsUsedOnlyAfterItReadALineAndALostConnectionChangesNothing() {
         assertFalse(ExtraModels.isVerified("gemini-4-live"))
         val lines = check(google { 200 }) { m -> ExtraModels.LiveCheck(m == "gemini-4-live", "note") }
@@ -116,7 +134,11 @@ class ExtraModelsHealthTest {
         val down = ExtraModels.verdict(GeminiAttempt.Error(503, "overloaded"), 500)
         assertFalse(down.ok); assertFalse(down.limited); assertEquals("HTTP 503", down.note)
         val hung = ExtraModels.verdict(GeminiAttempt.Error(0, "no answer within 45 s"), 45_000)
-        assertFalse(hung.ok); assertTrue(hung.note, hung.note.contains("45"))
+        assertFalse(hung.ok); assertTrue(hung.note, hung.note.contains("45")); assertFalse(hung.unknown)
+        val lost = ExtraModels.verdict(GeminiAttempt.Error(0, "Unable to resolve host \"generativelanguage.googleapis.com\""), 20)
+        assertFalse(lost.ok); assertTrue(lost.offline)
+        assertFalse(ExtraModels.verdict(GeminiAttempt.Error(0, "empty reply (finish_reason=length)"), 900).unknown)
+        assertFalse(ExtraModels.verdict(GeminiAttempt.refused("SAFETY"), 900).unknown)
     }
 
     @Test fun anOldSayOkVerdictDoesNotPutHeliumFirstUntilTheRealCheckRan() {

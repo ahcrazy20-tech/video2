@@ -5,6 +5,7 @@ import com.ahcrazy.video2.data.GeminiAttempt
 import com.ahcrazy.video2.data.GeminiExhaustedException
 import com.ahcrazy.video2.data.GeminiTranslateEvent
 import com.ahcrazy.video2.data.GeminiTranslateRouter
+import com.ahcrazy.video2.data.GeminiRefusedException
 import com.ahcrazy.video2.data.GeminiUnavailableException
 import com.ahcrazy.video2.data.dubbing.GeminiKeyPool
 import com.ahcrazy.video2.data.geminiStatusText
@@ -189,13 +190,25 @@ class GeminiTranslateRouterTest {
         assertTrue(sent.size > before)
     }
 
-    @Test fun aTextGoogleFilterRefusesStopsAfterFourAnswersWithoutLongWaits() {
+    // Build 536 log: one refused batch was sent 23 times over 7 models, benched six of them and stopped the whole job as "not answering".
+    @Test fun aTextGoogleFilterRefusesIsAskedOnceAndBlamesNoModelOrKey() {
         val sent = mutableListOf<String>()
-        val r = patientRouter(keys = 2, models = listOf("big", "lite"), calls = sent) { _, _ -> GeminiAttempt.Error(0, "blocked: content_filter") }
-        val e = try { r.run("s", "u"); fail("expected unavailable"); return } catch (e: GeminiUnavailableException) { e }
-        assertEquals(4, sent.size)
-        assertTrue(e.message!!, e.message!!.contains("blocked: content_filter"))
-        assertTrue("waited ${waits.sum()} ms", waits.sum() < 60_000L)
+        val bench = com.ahcrazy.video2.core.net.ModelBench { now }
+        val r = GeminiTranslateRouter(
+            secrets = listOf("secret1", "secret2"), models = listOf("big", "lite"),
+            pool = GeminiKeyPool(listOf("k1", "k2"), wallClock = { now }), paceMs = 0, wallClock = { now },
+            sleep = { waits += it; now += it }, patient = true, bench = bench,
+            send = { secret, model, _, user -> sent += "$secret/$model"
+                if (user == "refused") GeminiAttempt.refused("PROHIBITED_CONTENT") else GeminiAttempt.Text("ok") })
+        repeat(5) {
+            val e = try { r.run("s", "refused"); fail("expected a refusal"); return } catch (e: GeminiRefusedException) { e }
+            assertEquals("PROHIBITED_CONTENT", e.code)
+        }
+        assertEquals("one request each, no other model or key for the same text", 5, sent.size)
+        assertEquals(0L, waits.sum())
+        assertFalse(bench.isBenched("big"))
+        // The next batch goes to the strongest model as if nothing had happened.
+        assertEquals("big", r.run("s", "other").model)
     }
 
     @Test fun anUnavailableMessageWithNoReasonStaysTheOldOne() {

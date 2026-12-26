@@ -3,6 +3,7 @@ package com.ahcrazy.video2.data
 import com.ahcrazy.video2.core.media.retryAfterMillis
 import com.ahcrazy.video2.core.model.SubCue
 import com.ahcrazy.video2.core.model.SubLang
+import com.ahcrazy.video2.core.net.GeminiRefusal
 import com.ahcrazy.video2.core.util.TranscriptCoverage
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -243,6 +244,12 @@ internal object GeminiTranscriber {
                     return@use GeminiAttempt.Error(res.code, text.take(4000), retryAfterMillis(res.header("Retry-After")))
                 }
                 val json = runCatching { JSONObject(text) }.getOrNull() ?: return@use GeminiAttempt.Error(0, "bad json")
+                // Refused by Google's content filter: no other Gemini model is asked for this part, another speech engine takes it.
+                GeminiRefusal.native(json.optJSONArray("candidates")?.optJSONObject(0)?.optString("finishReason"),
+                    json.optJSONObject("promptFeedback")?.optString("blockReason"))?.let { code ->
+                    DiagLog.log("transcribe", "$model: refused by Google's content filter ($code)")
+                    return@use GeminiAttempt.refused(code)
+                }
                 if (isTranscribeModel(model)) {
                     val words = parseTranscribeModel(json)
                     if (words.isEmpty()) return@use GeminiAttempt.Error(0, "transcribe model returned no words")

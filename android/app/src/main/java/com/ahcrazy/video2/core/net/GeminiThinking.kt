@@ -44,6 +44,7 @@ object TextTrace {
         return when (result) {
             is GeminiAttempt.Text -> if (ms >= SLOW_MS) "gemini/$model answered slowly, $secs s" else null
             is GeminiAttempt.Error -> {
+                if (result.blocked) return "gemini/$model refused this text in $secs s (Google's content filter, ${result.body.removePrefix(GeminiAttempt.BLOCKED_PREFIX).trim()})"
                 val what = if (result.status == 0) "no answer" else "HTTP ${result.status}"
                 "gemini/$model $what in $secs s: ${reason(result.body)}"
             }

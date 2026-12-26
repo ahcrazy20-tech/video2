@@ -13,6 +13,7 @@ import com.ahcrazy.video2.data.GeminiAttempt
 import com.ahcrazy.video2.data.GeminiTranslateRouter
 import com.ahcrazy.video2.data.GeminiTranslateEvent
 import com.ahcrazy.video2.data.GeminiExhaustedException
+import com.ahcrazy.video2.data.GeminiRefusedException
 import com.ahcrazy.video2.data.GeminiUnavailableException
 import com.ahcrazy.video2.data.dubbing.GeminiKeyPool
 import okhttp3.MediaType.Companion.toMediaType
@@ -264,10 +265,12 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
             client.newCall(req).execute().use { res ->
                 val text = res.body?.string().orEmpty()
                 if (res.isSuccessful) {
-                    val reply = runCatching { JSONObject(text).getJSONArray("choices").getJSONObject(0)
-                        .getJSONObject("message").getString("content") }.getOrNull()
-                    // An empty or malformed 200 is treated like a hiccup, not a translation, but its reason is kept.
-                    if (reply.isNullOrBlank()) emptyReply(text) else GeminiAttempt.Text(reply)
+                    val choice = runCatching { JSONObject(text).getJSONArray("choices").getJSONObject(0) }.getOrNull()
+                    val reply = runCatching { choice?.getJSONObject("message")?.getString("content") }.getOrNull()
+                    // An empty or malformed 200 is treated like a hiccup, not a translation, but its reason is kept. An answer the
+                    // content filter cut in the middle is a refusal too, not a short translation.
+                    if (reply.isNullOrBlank() || GeminiRefusal.code(choice?.optString("finish_reason")) != null) emptyReply(text)
+                    else GeminiAttempt.Text(reply)
                 } else GeminiAttempt.Error(res.code, text.take(4000), com.ahcrazy.video2.core.media.retryAfterMillis(res.header("Retry-After")))
             }
         } catch (e: java.io.IOException) {
@@ -277,16 +280,16 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
     }
 
     /**
-     * A 200 that holds no text. Google says why in `finish_reason` (`content_filter` = its safety filter refused this text, `length`,
-     * `stop` with nothing written ...): that goes into the note, and a refusal by the filter is marked [GeminiAttempt.Error.blocked].
+     * A 200 that holds no text. Google says why in `finish_reason` (`content_filter: PROHIBITED_CONTENT` = its filter refused this
+     * text, `length`, `stop` with nothing written ...): that goes into the note, and a refusal is marked [GeminiAttempt.Error.blocked].
      */
     internal fun emptyReply(responseBody: String): GeminiAttempt.Error {
         val choice = runCatching { JSONObject(responseBody).getJSONArray("choices").getJSONObject(0) }.getOrNull()
         val finish = choice?.optString("finish_reason").orEmpty()
         val promptBlock = runCatching { JSONObject(responseBody).optJSONObject("prompt_feedback")?.optString("block_reason").orEmpty() }.getOrDefault("")
+        val refusal = promptBlock.ifBlank { GeminiRefusal.code(finish).orEmpty() }
         return when {
-            finish.equals("content_filter", true) || finish.equals("safety", true) || promptBlock.isNotBlank() ->
-                GeminiAttempt.Error(0, GeminiAttempt.BLOCKED_PREFIX + " " + (promptBlock.ifBlank { finish }))
+            refusal.isNotBlank() -> GeminiAttempt.refused(refusal)
             choice == null -> GeminiAttempt.Error(0, "empty reply (no choices in the answer)")
             else -> GeminiAttempt.Error(0, "empty reply" + if (finish.isNotBlank()) " (finish_reason=$finish)" else "")
         }
@@ -303,7 +306,10 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
 }
 
 /** The reply could not be matched line by line to the subtitles that were sent. */
-class AlignmentException : IllegalStateException("رد المترجم ناقص أو سطوره مش مظبوطة")
+class AlignmentException(
+    /** Set when Gemini had refused these lines before the other provider's reply did not match: the smaller halves skip Gemini. */
+    val refused: GeminiRefusedException? = null,
+) : IllegalStateException("رد المترجم ناقص أو سطوره مش مظبوطة")
 
 /** Contextual batch translation with automatic failover — port of TranslateService. */
 class TranslateClient(private val settings: AppSettings, private val chat: ChatClient = ChatClient(),
@@ -346,7 +352,9 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
     fun translateBatch(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider,
                        baseContext: TranslationContext = TranslationContext(), allowKeyless: Boolean = true,
                        usage: ModelUsage? = null, gemini: GeminiTranslateRouter? = null,
-                       fallbackAfterGemini: Boolean = true): List<String> {
+                       fallbackAfterGemini: Boolean = true,
+                       /** Google's filter already refused these lines: Gemini is not asked for them again. */
+                       refused: GeminiRefusedException? = null): List<String> {
         val context = baseContext.copy(tones = TranslationPrompts.toneNote(cues), speakers = TranslationPrompts.speakerNote(cues))
         // Same lines + same language pair + same instructions and context as an earlier run: reuse its result, no request.
         val cacheKey = cache?.let {
@@ -354,13 +362,14 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
                 source.takeUnless { s -> s == SubLang.AUTO }?.englishName, context), cues.map { it.original })
         }
         if (cacheKey != null) cache?.get(cacheKey, cues.size)?.let { return it }
-        return translateBatchUncached(cues, source, target, preferred, context, allowKeyless, usage, gemini, fallbackAfterGemini)
+        return translateBatchUncached(cues, source, target, preferred, context, allowKeyless, usage, gemini, fallbackAfterGemini, refused)
             .also { out -> if (cacheKey != null) cache?.put(cacheKey, out) }
     }
 
     private fun translateBatchUncached(cues: List<SubCue>, source: SubLang, target: SubLang, preferred: TranslatorProvider,
                                        context: TranslationContext, allowKeyless: Boolean, usage: ModelUsage?,
-                                       gemini: GeminiTranslateRouter?, fallbackAfterGemini: Boolean): List<String> {
+                                       gemini: GeminiTranslateRouter?, fallbackAfterGemini: Boolean,
+                                       refusedBefore: GeminiRefusedException?): List<String> {
         val order = if (preferred == TranslatorProvider.AUTO) TranslatorProvider.failoverOrder
             else listOf(preferred) + TranslatorProvider.failoverOrder.filter { it != preferred }
         var last: Exception? = null
@@ -368,12 +377,14 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
         // Gemini ran out of quota: keyed providers may still help, but MyMemory (5K words/day, per line) must never be the
         // reason a job fails; the job stops with Gemini's own message and resumes from its checkpoint later.
         var geminiOut: GeminiExhaustedException? = null
-        // Gemini kept failing (overloaded, unreachable, refusing the text): the same rule, the user's choice decides.
+        // Gemini kept failing (overloaded, unreachable): the same rule, the user's choice decides.
         var geminiDown: GeminiUnavailableException? = null
-        val usable = order.filter { it.supportedOnAndroid &&
+        // Google's filter refused these lines: the same rule again, and Gemini is not asked for them a second time.
+        var refused = refusedBefore
+        val usable = order.filter { it.supportedOnAndroid && (it != TranslatorProvider.GEMINI || refusedBefore == null) &&
             if (it.keyId == null) allowKeyless || it != TranslatorProvider.MYMEMORY else settings.hasKey(it.id) }
         for (p in usable) {
-            if (p == TranslatorProvider.MYMEMORY && (geminiOut != null || geminiDown != null)) continue
+            if (p == TranslatorProvider.MYMEMORY && (geminiOut != null || geminiDown != null || refused != null)) continue
             try {
                 if (p == TranslatorProvider.GEMINI && gemini != null && gemini.hasKeys)
                     return translateWithGemini(gemini, cues, source, target, context, usage)
@@ -384,11 +395,16 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
             // Gemini is only overloaded/unreachable after many waits: stop here (progress is saved) unless the user chose to go on
             // with the other keyed providers (never MyMemory), like after a spent quota.
             catch (e: GeminiUnavailableException) { if (!fallbackAfterGemini) throw e; geminiDown = e; last = e }
+            catch (e: GeminiRefusedException) { if (!fallbackAfterGemini) throw e; refused = e; last = e }
             // The user chooses: wait for Gemini (stop here, progress saved) or continue with Groq/others (button on the job card).
             catch (e: GeminiExhaustedException) { if (!fallbackAfterGemini) throw e; geminiOut = e; last = e }
             catch (e: Exception) { last = e }
         }
         // Lets the caller retry with a smaller batch.
+        refused?.let { r ->
+            if (misaligned && cues.size > 1) throw AlignmentException(r)
+            throw GeminiRefusedException(r.code, last?.takeIf { it !is GeminiRefusedException }?.message)
+        }
         geminiOut?.let { throw it }
         geminiDown?.let { throw it }
         if (misaligned) throw AlignmentException()

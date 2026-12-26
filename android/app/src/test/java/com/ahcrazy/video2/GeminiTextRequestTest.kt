@@ -129,6 +129,8 @@ class GeminiTextRequestTest {
     @Test fun providersWithAKeyAreListedWithTheirCount() {
         assertEquals("gemini x9, groq x1", TextTrace.providers(linkedMapOf("gemini" to 9, "groq" to 1, "cohere" to 0)))
         assertEquals("none", TextTrace.providers(emptyMap()))
+        assertEquals("gemini/m refused this text in 0.6 s (Google's content filter, PROHIBITED_CONTENT)",
+            TextTrace.attempt("m", GeminiAttempt.refused("PROHIBITED_CONTENT"), 600))
     }
 
     @Test fun anEmptyAnswerSaysWhyGoogleLeftItEmpty() {
@@ -145,6 +147,12 @@ class GeminiTextRequestTest {
         val r = c.geminiAttempt("k", "gemini-3.8-flash", "s", "u") as GeminiAttempt.Error
         assertTrue(r.blocked)
         assertEquals("blocked: content_filter", r.body)
+        // What Google really sends (log of build 536): the reason comes after the word, and it was read as a broken model.
+        val real = client(seen) { 200 to """{"choices":[{"finish_reason":"content_filter: PROHIBITED_CONTENT","message":{"role":"assistant"}}]}""" }
+        assertEquals(GeminiAttempt.refused("PROHIBITED_CONTENT"), real.geminiAttempt("k", "gemini-3.8-flash", "s", "u"))
+        // An answer the filter cut in the middle is a refusal too, not a translation with missing lines.
+        val cut = client(seen) { 200 to """{"choices":[{"finish_reason":"content_filter: PROHIBITED_CONTENT","message":{"content":"1. سطر"}}]}""" }
+        assertTrue((cut.geminiAttempt("k", "gemini-3.8-flash", "s", "u") as GeminiAttempt.Error).blocked)
         assertFalse(GeminiAttempt.Error(0, "empty reply (finish_reason=stop)").blocked)
         assertFalse(GeminiAttempt.Error(503, "blocked: x").blocked)
     }

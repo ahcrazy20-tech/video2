@@ -3,6 +3,7 @@ package com.ahcrazy.video2.data
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import com.ahcrazy.video2.core.media.retryAfterMillis
+import com.ahcrazy.video2.core.net.GeminiRefusal
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -94,7 +95,9 @@ internal object GeminiVision {
                     val p = parts.optJSONObject(i) ?: continue
                     if (!p.optBoolean("thought")) out.append(p.optString("text"))
                 }
-                if (out.isBlank()) GeminiAttempt.Error(0, "finish=${cand?.optString("finishReason").orEmpty()}") else GeminiAttempt.Text(out.toString())
+                val refusal = GeminiRefusal.native(cand?.optString("finishReason"), json.optJSONObject("promptFeedback")?.optString("blockReason"))
+                if (refusal != null) GeminiAttempt.refused(refusal)
+                else if (out.isBlank()) GeminiAttempt.Error(0, "finish=${cand?.optString("finishReason").orEmpty()}") else GeminiAttempt.Text(out.toString())
             }
         } catch (e: IOException) { GeminiAttempt.Error(0, e.message.orEmpty()) }
     }

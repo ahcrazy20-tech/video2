@@ -211,6 +211,9 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
                             }
                         }
                         if (offline && job.phase == TranslationPhase.DONE) PerformanceButton(job, ar) { performanceId = job.id }
+                        // Google's content filter refused some lines: a film must not stay unfinished for them, so they can stay as they are.
+                        if (job.phase == TranslationPhase.PAUSED && com.ahcrazy.video2.core.net.GeminiRefusal.isPaused(job.message))
+                            TextButton(onClick = { app.translations.finishWithoutRefused(job.id) }) { Text(if (ar) "خلّص من غيرهم" else "Finish without them") }
                         Row {
                             if (job.phase == TranslationPhase.DONE) TextButton(onClick = { onReviewJob(job) }) { Text(if (ar) "مراجعة وتعديل" else "Review & edit") }
                             if (retryMoonshine != null && videos.any { it.id == job.videoId }) {
