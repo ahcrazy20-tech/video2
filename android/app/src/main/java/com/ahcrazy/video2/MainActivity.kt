@@ -11,6 +11,7 @@ import androidx.activity.enableEdgeToEdge
 import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.core.util.IncomingLink
 import com.ahcrazy.video2.core.model.SavedVideo
+import com.ahcrazy.video2.data.PerfTrace
 import com.ahcrazy.video2.ui.Video2Root
 import java.io.File
 
@@ -24,6 +25,15 @@ class MainActivity : ComponentActivity() {
         handleIncomingFile(intent)
         handleIncomingLink(intent)
         setContent { Video2Root() }
+        PerfTrace.mark("activity created")
+        PerfTrace.markFirstFrame(this)
+        PerfTrace.trackFrames(window)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Frame statistics of the screen that was on when the app went to the background.
+        Thread { PerfTrace.flush() }.start()
     }
 
     override fun onNewIntent(intent: Intent) {

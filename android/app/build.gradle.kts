@@ -58,6 +58,12 @@ android {
     }
 
     buildTypes {
+        // This is the build CI publishes and people install. A debuggable app runs ART in its slow mode (no ahead-of-time code from
+        // profiles, limited inlining, debug-mode dexing), which makes Compose scrolling and every start visibly slower. The code is
+        // still not shrunk (no R8, `isMinifyEnabled` stays false) and the signing key is unchanged, so updates install over the old build.
+        debug {
+            isDebuggable = false
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -145,6 +151,9 @@ val verifyOfflineDebugApk by tasks.registering {
                 check(zip.getEntry("lib/arm64-v8a/lib$engine.so") != null) { "${apk.name} is missing the $engine runtime" }
             }
             check(zip.getEntry("assets/licenses/foxlet-THIRD-PARTY.txt") != null) { "Missing Foxlet notices" }
+            // The baseline profile (src/main/baseline-prof.txt + the libraries' own) must be inside, or ART never compiles the app ahead of time.
+            check(zip.getEntry("assets/dexopt/baseline.prof") != null) { "${apk.name} carries no baseline profile (assets/dexopt/baseline.prof)" }
+            println("baseline.prof in ${apk.name}: ${zip.getEntry("assets/dexopt/baseline.prof").size} bytes")
             // Music separation needs the full ONNX Runtime (about 19 MB), not Moonshine's reduced copy (about 6 MB).
             check((zip.getEntry("lib/arm64-v8a/libonnxruntime.so")?.size ?: 0L) > 15L * 1024 * 1024) {
                 "${apk.name} packaged the reduced libonnxruntime.so, so music separation cannot load its model"
@@ -161,6 +170,8 @@ tasks.matching { it.name == "assembleDebug" }.configureEach { dependsOn(verifyOf
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    // Installs the baseline profile (src/main/baseline-prof.txt) on the first run of a sideloaded build; Play does this by itself.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     // Chromecast sender (the TV pulls the exported dubbed MP4 from the phone over Wi-Fi).
     implementation("com.google.android.gms:play-services-cast-framework:21.5.0")
     implementation("androidx.mediarouter:mediarouter:1.7.0")

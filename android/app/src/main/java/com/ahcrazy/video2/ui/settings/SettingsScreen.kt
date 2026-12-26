@@ -77,7 +77,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
     val scope = rememberCoroutineScope()
     var newPassword by remember { mutableStateOf("") }
     var pwMsg by remember { mutableStateOf<String?>(null) }
-    var hasPw by remember { mutableStateOf(app.settings.hasAppPassword()) }
+    var hasPw by remember { mutableStateOf(app.settings.appPasswordFlag() ?: app.settings.hasAppPassword()) }
     val maxHeight by app.settings.downloadMaxHeight.collectAsStateWithLifecycle(0)
     val appearance by app.settings.appearance.collectAsStateWithLifecycle("galaxy")
     val smartServers by app.settings.smartServersAllowed.collectAsStateWithLifecycle(false)
