@@ -334,6 +334,7 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
         val chain = models ?: if (stage == UsageStage.DUB_ANALYSIS) ModelChain.liteFirst("gemini") else ModelChain.modelsFor("gemini", "gemini-3.8-flash")
         return GeminiTranslateRouter(keys.map { it.second }, chain, pool, paceMs = paceMs,
             check = check, onEvent = onEvent, stage = stage, spread = true, maxWaitMs = maxWaitMs, patient = patient,
+            bench = if (stage == UsageStage.TRANSCRIBE) ModelBench.transcribe else ModelBench.shared,
             send = { secret, model, system, user ->
                 val started = System.nanoTime()
                 chat.geminiAttempt(secret, model, system, user, effort, attemptTimeoutMs).also { result ->
