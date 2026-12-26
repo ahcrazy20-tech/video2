@@ -10,17 +10,25 @@ class FrameTally {
         var over16 = 0
         var over33 = 0
         var worstMs = 0.0
+        var worstPhases: String? = null
     }
 
     private val buckets = linkedMapOf<String, Bucket>()
 
-    /** One finished frame of [screen] that took [totalMs] from the start of input handling until it was handed to the screen. */
-    @Synchronized fun add(screen: String, totalMs: Double) {
+    /**
+     * One finished frame of [screen] that took [totalMs] from the start of input handling until it was handed to the screen.
+     * [phases] says where that time went (layout, drawing, ...); it is asked for only when this frame is the slowest so far and slow,
+     * so the common frame pays nothing, and the report then names the phase that cost the worst frame.
+     */
+    @Synchronized fun add(screen: String, totalMs: Double, phases: (() -> String)? = null) {
         val b = buckets.getOrPut(screen) { Bucket() }
         b.frames++
         if (totalMs > SLOW_MS) b.over16++
         if (totalMs > STUTTER_MS) b.over33++
-        if (totalMs > b.worstMs) b.worstMs = totalMs
+        if (totalMs > b.worstMs) {
+            b.worstMs = totalMs
+            b.worstPhases = if (totalMs > SLOW_MS) phases?.invoke() else null
+        }
     }
 
     /**
@@ -33,7 +41,7 @@ class FrameTally {
         for ((screen, b) in buckets) {
             if (b.frames < minFrames) continue
             val percent = b.over16 * 1000 / b.frames / 10.0
-            lines += "$screen: ${b.frames} frames, ${b.over16} over 16 ms ($percent%), ${b.over33} over 33 ms, worst ${b.worstMs.toInt()} ms"
+            lines += "$screen: ${b.frames} frames, ${b.over16} over 16 ms ($percent%), ${b.over33} over 33 ms, worst ${b.worstMs.toInt()} ms" + (b.worstPhases?.let { " ($it)" } ?: "")
             done += screen
         }
         done.forEach(buckets::remove)

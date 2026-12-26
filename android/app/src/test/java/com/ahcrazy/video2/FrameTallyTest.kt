@@ -35,4 +35,21 @@ class FrameTallyTest {
         assertEquals(listOf("browser: 3 frames, 3 over 16 ms (100.0%), 3 over 33 ms, worst 40 ms"), tally.flush())
         assertTrue(tally.flush().isEmpty())
     }
+
+    @Test fun theWorstFrameNamesWhereItsTimeWent() {
+        val tally = FrameTally()
+        var asked = 0
+        repeat(150) { tally.add("library", 8.0) { asked++; "never" } } // fast frames never ask
+        tally.add("library", 40.0) { asked++; "layout 3, draw 30" }
+        tally.add("library", 25.0) { asked++; "layout 20, draw 2" } // slow, but not the worst: not asked
+        assertEquals(1, asked)
+        assertEquals(listOf("library: 152 frames, 2 over 16 ms (1.3%), 1 over 33 ms, worst 40 ms (layout 3, draw 30)"), tally.report())
+    }
+
+    @Test fun aSlowerFrameReplacesThePhasesOfTheOldWorst() {
+        val tally = FrameTally()
+        tally.add("player", 30.0) { "draw 25" }
+        tally.add("player", 90.0) { "layout 80" }
+        assertEquals(listOf("player: 2 frames, 2 over 16 ms (100.0%), 1 over 33 ms, worst 90 ms (layout 80)"), tally.flush())
+    }
 }

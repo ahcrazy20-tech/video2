@@ -132,9 +132,11 @@ internal data class GeminiStage(val step: GeminiStep, val part: Int = 0, val tot
 private class GeminiTakeCache {
     private val takes = LinkedHashMap<GeminiTake, ByteArray>(16, 0.75f, true)
     private var bytes = 0
-    operator fun get(take: GeminiTake) = takes[take]
-    fun remove(take: GeminiTake) { takes.remove(take)?.let { bytes -= it.size } }
-    fun put(take: GeminiTake, wav: ByteArray) {
+    // An access-ordered map changes on every read, and lanes now save finished lines from background threads while the panel and
+    // the partial-dub builder read it: every method takes the same lock.
+    @Synchronized operator fun get(take: GeminiTake) = takes[take]
+    @Synchronized fun remove(take: GeminiTake) { takes.remove(take)?.let { bytes -= it.size } }
+    @Synchronized fun put(take: GeminiTake, wav: ByteArray) {
         val max = 8 * 1024 * 1024
         if (wav.size > max) return
         bytes -= takes.put(take, wav)?.size ?: 0
@@ -421,7 +423,8 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         val jobs = plan(options, preview = false).lines.mapNotNull { line ->
             if (speakerOf(line) in moved) return@mapNotNull null
             val take = directedTake(line, options) ?: return@mapNotNull null
-            if (!seen.add(take) || cache[take] != null || store.takeOrNull(take) != null) null else TtsJob(line.number, take)
+            // `has` only looks at the file: reading the whole recording of every saved line just to learn that it exists cost tens of MB of reads.
+            if (!seen.add(take) || cache[take] != null || store.has(take)) null else TtsJob(line.number, take)
         }
         if (jobs.isEmpty()) return null
         val batched = batchJobs(jobs, plan(options, preview = false).lines.map { it.number })

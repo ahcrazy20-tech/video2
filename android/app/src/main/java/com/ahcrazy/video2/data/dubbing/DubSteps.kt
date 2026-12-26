@@ -6,8 +6,10 @@ import com.ahcrazy.video2.core.dubbing.withSpelledNumbers
 import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.data.DiagLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
@@ -57,6 +59,13 @@ internal object DubSteps {
      */
     suspend fun prefetch(selection: DubSelection.Gemini, pool: GeminiKeyPool, settings: TtsSettings, projects: List<String?>,
                          onProgress: suspend (TtsProgress) -> Unit) {
+        // The dub sheet runs on the main thread: listing the missing lines, cutting each batch into lines and writing every saved
+        // recording happened there, between frames. Off it, the screen keeps moving while the voices arrive.
+        withContext(Dispatchers.IO) { prefetchLanes(selection, pool, settings, projects, onProgress) }
+    }
+
+    private suspend fun prefetchLanes(selection: DubSelection.Gemini, pool: GeminiKeyPool, settings: TtsSettings, projects: List<String?>,
+                                      onProgress: suspend (TtsProgress) -> Unit) {
         val lanes = buildTtsLanes(selection.api.keyCount, settings) { projects.getOrNull(it) }
         if (lanes.size < 2) return
         val scheduler = TtsScheduler(lanes, settings, paceMs = LANE_PACE_MS,
