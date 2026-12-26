@@ -1,6 +1,7 @@
 package com.ahcrazy.video2.data
 
 import android.content.Context
+import com.ahcrazy.video2.core.media.AudioChoice
 import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.core.model.OfflinePreset
 import com.ahcrazy.video2.core.model.RefinerProvider
@@ -419,10 +420,14 @@ class TranslationManager internal constructor(
                     cues = CueJson.read(transcriptFile)
                     patch(job.id) { it.copy(phase = TranslationPhase.REFINING, progress = 0.45, cueCount = cues.size) }
                 } else {
-                    cues = if (STTProvider.of(job.sttProvider) == STTProvider.LOCAL) transcribeLocal(job, File(video.localPath), dir)
+                    // Subtitles stored inside the film (a full dialogue track in the video's language) are a better transcript than
+                    // any speech model; only the automatic engine uses them, a provider the user picked is always asked.
+                    val embedded = embeddedTranscript(job, video)
+                    cues = embedded?.cues ?: if (STTProvider.of(job.sttProvider) == STTProvider.LOCAL) transcribeLocal(job, File(video.localPath), dir)
                     else transcribeCloud(job, File(video.localPath), dir)
                     ensureActive()
                     CueJson.write(transcriptFile, cues)
+                    if (embedded != null) File(dir, "embedded-source.txt").writeText(embedded.language)
                     File(dir, "audio").deleteRecursively()
                 }
                 // Optional: emotion per line from the sound (SenseVoice), only with a SiliconFlow key. Never fails the job.
@@ -442,7 +447,7 @@ class TranslationManager internal constructor(
                 }
                 // 2) AI refinement (proofreading) — skippable
                 val refinedFile = File(dir, "cues-refined.json")
-                if (RefinerProvider.of(job.refinerProvider) != RefinerProvider.OFF) {
+                if (RefinerProvider.of(job.refinerProvider) != RefinerProvider.OFF && !File(dir, "embedded-source.txt").exists()) {
                     // A resumed job must continue from the proofread text, not the raw transcript.
                     cues = if (refinedFile.exists()) CueJson.read(refinedFile) else {
                         patch(job.id) { it.copy(phase = TranslationPhase.REFINING, progress = 0.55, cueCount = cues.size) }
@@ -719,6 +724,23 @@ class TranslationManager internal constructor(
         return CueJson.read(File(dir, "cues-original.json"))
     }
 
+    /** The audio language to transcribe from a file with several audio tracks: the language the user named, never the language of the translation. */
+    private fun audioChoiceFor(job: TranslationJob) =
+        AudioChoice(prefer = job.sourceLang.takeIf { it != SubLang.AUTO.code }, avoid = job.targetLang)
+
+    /** The transcript stored inside the video file when there is a usable one (see [EmbeddedSubtitles]); null means transcribe. */
+    private suspend fun CoroutineScope.embeddedTranscript(job: TranslationJob, video: SavedVideo): EmbeddedTranscript? {
+        if (STTProvider.of(job.sttProvider) != STTProvider.AUTO) return null
+        val saved = File(video.localPath)
+        if (!saved.isFile || HlsAudioJoin.isPlaylist(saved)) return null
+        patch(job.id, progressOnly = true) { it.copy(phase = TranslationPhase.EXTRACTING, message = "بدوّر على ترجمة جوه الفيديو…") }
+        val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            EmbeddedSubtitles.transcript(appContext, saved, job.sourceLang, job.targetLang, video.durationSec) { ensureActive() }
+        }
+        patch(job.id, progressOnly = true) { it.copy(message = found?.let { f -> "استخدمت الترجمة اللي جوه الفيديو (${f.language}، ${f.cues.size} سطر) بدل التفريغ" }) }
+        return found
+    }
+
     private suspend fun CoroutineScope.transcribeCloud(job: TranslationJob, saved: File, dir: File): List<SubCue> {
         patch(job.id) { it.copy(phase = TranslationPhase.EXTRACTING, progress = 0.05) }
         // A downloaded HLS folder is first joined into one audio file; the platform readers cannot open playlists.
@@ -731,7 +753,7 @@ class TranslationManager internal constructor(
         // Some containers (Matroska, WebM, TS...) are not opened by the platform extractor: convert the audio with Media3 and go on.
         var audioFile = video
         val parts = try {
-            AudioExtractor.extractLarge(video, File(dir, "audio")) { ensureActive() }
+            AudioExtractor.extractLarge(video, File(dir, "audio"), audioChoiceFor(job)) { ensureActive() }
         } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
         catch (first: Exception) {
             patch(job.id, progressOnly = true) { it.copy(message = "صيغة الفيديو مش مدعومة مباشرة، بحوّل الصوت الأول…") }
@@ -876,7 +898,7 @@ class TranslationManager internal constructor(
                 val to = (cut + ChunkSeams.WINDOW_SEC).coerceAtMost(total)
                 val saved = File(dir, "seam-${from.toInt()}-${to.toInt()}.json")
                 val found = if (saved.exists()) CueJson.read(saved) else {
-                    val window = AudioExtractor.extractWindow(video, File(dir, "seam-audio-$n"), from, to) { ensureActive() }
+                    val window = AudioExtractor.extractWindow(video, File(dir, "seam-audio-$n"), from, to, audioChoiceFor(job)) { ensureActive() }
                         ?: return@runCatching
                     val got = GeminiTranscriber.transcribe(router, window.file, source, partDurationSec(window.file), transcriptionHint(job))
                         .filter { it.original.isNotBlank() }
@@ -895,7 +917,7 @@ class TranslationManager internal constructor(
                 val to = gap.endSec + TranscriptGaps.PAD_SEC
                 val saved = File(dir, "gap-${from.toInt()}-${to.toInt()}.json")
                 val found = if (saved.exists()) CueJson.read(saved) else {
-                    val window = AudioExtractor.extractWindow(video, File(dir, "gap-audio-$n"), from, to) { ensureActive() }
+                    val window = AudioExtractor.extractWindow(video, File(dir, "gap-audio-$n"), from, to, audioChoiceFor(job)) { ensureActive() }
                         ?: return@runCatching
                     val got = GeminiTranscriber.transcribe(router, window.file, source, partDurationSec(window.file), transcriptionHint(job))
                         .filter { it.original.isNotBlank() }
