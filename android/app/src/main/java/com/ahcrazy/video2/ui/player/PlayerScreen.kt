@@ -92,7 +92,7 @@ import java.io.File
 import kotlin.math.abs
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-private enum class Panel { TOOLS, SPEED, CAPTIONS, SEARCH, ASSISTANT, SLEEP, MIXER }
+private enum class Panel { TOOLS, SPEED, CAPTIONS, SEARCH, ASSISTANT, SLEEP, MIXER, AUDIO_TRACKS, TEXT_TRACKS }
 
 private data class Playback(
     val playing: Boolean, val active: Boolean, val buffering: Boolean, val ended: Boolean, val seekable: Boolean,
@@ -165,6 +165,15 @@ fun PlayerScreen(
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
     }
+    // The audio and subtitle tracks stored inside the file (a film with several languages lists each one in the tools).
+    var fileTracks by remember(player) { mutableStateOf(player.currentTracks) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener { override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { fileTracks = tracks } }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+    var gestureHud by remember(player) { mutableStateOf<GestureHud?>(null) }
+    var heldFrom by remember(player) { mutableStateOf<Float?>(null) }
     var notice by remember(player) { mutableStateOf<String?>(null) }
     var pip by remember(activity) { mutableStateOf(activity.isInPictureInPictureMode) }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -653,6 +662,55 @@ fun PlayerScreen(
         }
     })
     LaunchedEffect(ripple) { if (ripple != null) { delay(650); ripple = null } }
+    LaunchedEffect(gestureHud) { if (gestureHud != null && gestureHud != GestureHud.Fast) { delay(900); gestureHud = null } }
+    // Swipes on the picture: brightness (left half), volume (right half) and seeking; holding a finger plays at double speed.
+    val audioManager = remember(ctx) { ctx.getSystemService(android.media.AudioManager::class.java) }
+    fun readBrightness(): Float {
+        val set = activity.window.attributes.screenBrightness
+        if (set >= 0f) return set
+        return runCatching {
+            android.provider.Settings.System.getInt(ctx.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f
+        }.getOrDefault(0.5f)
+    }
+    fun writeBrightness(level: Float) {
+        activity.window.attributes = activity.window.attributes.also { it.screenBrightness = level.coerceIn(0.02f, 1f) }
+    }
+    fun readVolume(): Float {
+        val am = audioManager ?: return 0.5f
+        return am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toFloat() / am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    }
+    fun writeVolume(level: Float) {
+        val am = audioManager ?: return
+        val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        runCatching { am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, Math.round(level * max).coerceIn(0, max), 0) }
+    }
+    DisposableEffect(activity) {
+        onDispose {
+            // The brightness set by swiping belongs to this screen only.
+            runCatching {
+                activity.window.attributes = activity.window.attributes.also { it.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+            }
+        }
+    }
+    fun startHold() {
+        if (heldFrom != null || locked || pip || !playback.seekable || !playback.active || playback.error != null) return
+        heldFrom = rate
+        player.setPlaybackSpeed(2f); rate = 2f
+        gestureHud = GestureHud.Fast
+    }
+    fun endHold() {
+        val back = heldFrom ?: return
+        heldFrom = null
+        player.setPlaybackSpeed(back); rate = back
+        if (gestureHud == GestureHud.Fast) gestureHud = null
+    }
+    val picture = PictureGestures(
+        enabled = !pip && !locked, canSeek = playback.seekable && playback.error == null,
+        positionMs = { player.currentPosition }, durationMs = { playback.duration },
+        brightness = { readBrightness() }, setBrightness = { writeBrightness(it) },
+        volume = { readVolume() }, setVolume = { writeVolume(it) },
+        commitSeek = { seek(it) }, hud = { gestureHud = it },
+    )
     val clock = scrub?.let { (it * playback.duration).toLong() } ?: position
     val at = SubtitleOffset.cueSeconds(position, offsetMs)
     val mode = video?.let { if (ar) "ملف محفوظ" else "Saved file" }
@@ -667,8 +725,14 @@ fun PlayerScreen(
                 view.resizeMode = if (zoomed) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                 view.keepScreenOn = playback.playing && !pip
             })
-        if (!pip && !locked) Box(Modifier.matchParentSize().pointerInput(playback.seekable, playback.error) {
-            if (playback.seekable && playback.error == null) detectTapGestures(onTap = { toggleChrome() }, onDoubleTap = { offset ->
+        if (!pip && !locked) Box(Modifier.matchParentSize().pictureGestures(picture).pointerInput(playback.seekable, playback.error) {
+            val holdFast: suspend androidx.compose.foundation.gestures.PressGestureScope.(androidx.compose.ui.geometry.Offset) -> Unit = {
+                val watcher = scope.launch { delay(450); startHold() }
+                tryAwaitRelease()
+                watcher.cancel()
+                endHold()
+            }
+            if (playback.seekable && playback.error == null) detectTapGestures(onPress = holdFast, onTap = { toggleChrome() }, onDoubleTap = { offset ->
                 gestureJump(if (offset.x < size.width / 2f) -10_000L else 10_000L)
             }) else detectTapGestures(onTap = { toggleChrome() })
         }.semantics {
@@ -706,6 +770,7 @@ fun PlayerScreen(
                 label = { Text("A $from – B $to  ✕", color = Color.White, style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)) },
                 colors = AssistChipDefaults.assistChipColors(containerColor = V2.Card))
         }
+        if (!pip) gestureHud?.let { GestureIndicator(it) }
         if (!pip) notice?.let { message ->
             Surface(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 color = V2.Card, shape = RoundedCornerShape(14.dp)) {
@@ -737,6 +802,8 @@ fun PlayerScreen(
         }
     })
 
+    val audioTracks = remember(fileTracks, ar) { audioTrackOptions(fileTracks, ar) }
+    val textTracks = remember(fileTracks, ar) { textTrackOptions(fileTracks, ar) }
     val dismiss: () -> Unit = { panel = null; activityTick++ }
     val localFile = remember(video?.localPath) { video?.let { File(it.localPath).isFile && it.kind != MediaKind.HLS } == true }
     val canSnapshot = localFile && (kind?.isCompleteVideo == true || kind == MediaKind.TS)
@@ -747,6 +814,10 @@ fun PlayerScreen(
             PlayerTools(ar, listOfNotNull(
                 PlayerTool(Icons.Filled.Speed, if (ar) "سرعة التشغيل" else "Playback speed", rateLabel(rate)) { panel = Panel.SPEED },
                 PlayerTool(if (muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, if (ar) "كتم الصوت" else "Mute", if (muted) on else off) { onMute(); dismiss() },
+                PlayerTool(Icons.Filled.Headphones, if (ar) "مسار الصوت (لغة الفيلم)" else "Audio track (language)",
+                    audioTracks.firstOrNull { it.selected }?.label) { panel = Panel.AUDIO_TRACKS }.takeIf { audioTracks.size >= 2 },
+                PlayerTool(Icons.Filled.ClosedCaption, if (ar) "ترجمة جوه الفيديو" else "Subtitles inside the video",
+                    textTracks.firstOrNull { it.selected }?.label ?: off) { panel = Panel.TEXT_TRACKS }.takeIf { textTracks.isNotEmpty() },
                 PlayerTool(Icons.Filled.ClosedCaption, if (ar) "الترجمة" else "Captions",
                     if (cues.isNotEmpty()) (if (ar) subMode.ar else subMode.en) else (if (ar) "مفيش ترجمة محفوظة للملف ده" else "No saved captions for this file"),
                     cues.isNotEmpty()) { panel = Panel.CAPTIONS },
@@ -870,6 +941,13 @@ fun PlayerScreen(
         Panel.SPEED -> PlayerChoices(ar, if (ar) "سرعة التشغيل" else "Playback speed", listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f), rate,
             { if (it == 1f) { if (ar) "عادي · 1×" else "Normal · 1×" } else rateLabel(it) }, dismiss) { newRate ->
             player.setPlaybackSpeed(newRate); rate = newRate; dismiss()
+        }
+        Panel.AUDIO_TRACKS -> PlayerChoices(ar, if (ar) "مسار الصوت" else "Audio track", audioTracks, audioTracks.firstOrNull { it.selected },
+            { it.label }, dismiss) { option -> player.chooseTrack(option); dismiss() }
+        Panel.TEXT_TRACKS -> PlayerChoices<TrackOption?>(ar, if (ar) "ترجمة جوه الفيديو" else "Subtitles inside the video", listOf(null) + textTracks,
+            textTracks.firstOrNull { it.selected }, { it?.label ?: (if (ar) "إيقاف" else "Off") }, dismiss) { option ->
+            if (option == null) player.hideTextTracks() else player.chooseTrack(option)
+            dismiss()
         }
         Panel.MIXER -> PlayerMixer(ar, dubGain, { dubGain = it; captionPrefs.edit().putFloat("dubGain", it).apply() },
             underDub, { scope.launch { app.settings.setOriginalUnderDub(it) } },
