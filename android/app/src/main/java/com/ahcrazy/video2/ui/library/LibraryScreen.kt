@@ -279,7 +279,7 @@ fun LibraryScreen(
                         if (ar) "جرّب كلمة تانية أو اختار «الكل»." else "Try another search or select All.")
                 }
                 items(filtered, key = { "video:${it.id}" }) { video ->
-                    Box(Modifier.animateItem().appear()) {
+                    Box(Modifier.animateItem().appear(key = "video:${video.id}")) {
                     LibraryVideoRow(video, ar, folders, digest = digests[video.id], digestBusy = video.id in digestBusy,
                         onAudio = { saveAudioOnly(video) }, onDigest = { app.videoNotes.request(video.id) },
                         onPlay = { focus.clearFocus(); onPlay(video) },

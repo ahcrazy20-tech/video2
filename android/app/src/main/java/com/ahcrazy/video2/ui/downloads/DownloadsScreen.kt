@@ -118,7 +118,7 @@ fun DownloadsScreen(ar: Boolean, onOpenSource: (DownloadJob) -> Unit, onOpenLibr
         items(jobs, key = { it.id }) { job ->
             val page = httpMediaUrl(job.media.pageUrl ?: job.media.publicPageUrl ?: job.media.requestReferer)?.toString()
             val plan = app.downloads.rules.planOf(job.id)
-            Box(Modifier.animateItem().appear()) {
+            Box(Modifier.animateItem().appear(key = "download:${job.id}")) {
             JobRow(job, ar, cooldown = app.downloads.retryCooldown(job), waitReason = waiting[job.id], plan = plan,
                 onFront = { app.downloads.rules.moveToFront(job.id, jobs) }, onBack = { app.downloads.rules.moveToBack(job.id, jobs) },
                 onStartNow = { app.downloads.rules.clearPlan(job.id) },

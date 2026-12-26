@@ -301,7 +301,7 @@ fun PlayerScreen(
             if (event == Lifecycle.Event.ON_STOP && !activity.isInPictureInPictureMode) {
                 // Sound continues only when the user asked for it and its notification is really up.
                 if (!(screenOffAudio && PlaybackService.running)) player.pause()
-                else if (video != null) app.library.updatePosition(video, player.currentPosition / 1_000.0,
+                else if (video != null) app.library.savePositionSoon(video, player.currentPosition / 1_000.0,
                     player.duration.takeIf { it > 0 }?.div(1_000.0))
             }
         }
@@ -312,7 +312,7 @@ fun PlayerScreen(
             player.removeListener(listener)
             if (video != null) {
                 val last = if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition
-                app.library.updatePosition(video, last / 1_000.0, player.duration.takeIf { it > 0 }?.div(1_000.0))
+                app.library.savePositionSoon(video, last / 1_000.0, player.duration.takeIf { it > 0 }?.div(1_000.0))
             }
             player.release()
         }

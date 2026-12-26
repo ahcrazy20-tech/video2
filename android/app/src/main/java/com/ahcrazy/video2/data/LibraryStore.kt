@@ -133,6 +133,36 @@ class LibraryStore(ctx: Context) {
                 lastPlayedAt = System.currentTimeMillis()))
         }
     }
+    /**
+     * Remembers where a video stopped without writing the library file on the calling thread (the player calls this on the main thread
+     * while it closes, and the whole index is rewritten for it). The new position is visible at once; the file is written a moment later
+     * on a thread of its own, or by the next ordinary change, which writes everything.
+     */
+    @Synchronized fun savePositionSoon(video: SavedVideo, posSec: Double, durationSec: Double?) {
+        val now = System.currentTimeMillis()
+        if (_videos.value.none { it.id == video.id }) return
+        _videos.value = _videos.value.map {
+            if (it.id != video.id) it else it.copy(lastPositionSec = posSec, durationSec = durationSec ?: it.durationSec, lastPlayedAt = now)
+        }
+        dirty = true
+        pendingWrite?.cancel(false)
+        pendingWrite = writer.schedule({ flush() }, 400, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
+    /** Writes the index now if [savePositionSoon] left something unwritten (the app is going to the background). */
+    @Synchronized fun flush() {
+        if (!dirty) return
+        dirty = false
+        pendingWrite = null
+        runCatching { commit(_videos.value) }.onFailure { dirty = true }
+    }
+
+    private var dirty = false
+    private var pendingWrite: java.util.concurrent.ScheduledFuture<*>? = null
+    private val writer by lazy {
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor { task -> Thread(task, "library-writer").apply { isDaemon = true } }
+    }
+
     /** Replaces a video's saved page tracks and which of them dubbing uses ("orig" / "target"). */
     @Synchronized internal fun setSubtitleTracks(id: String, tracks: Map<String, String>, files: Map<String, String>, target: String?): Boolean {
         val video = byId(id) ?: return false
