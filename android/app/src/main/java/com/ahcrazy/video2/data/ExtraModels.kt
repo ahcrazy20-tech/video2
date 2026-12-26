@@ -7,8 +7,13 @@ import com.ahcrazy.video2.core.net.ModelBench
 import com.ahcrazy.video2.core.net.ModelChain
 import com.ahcrazy.video2.core.net.ModelProbe
 import com.ahcrazy.video2.data.dubbing.GeminiDubApi
+import com.ahcrazy.video2.data.dubbing.GeminiDubConfig
 import com.ahcrazy.video2.data.dubbing.GeminiDubModel
+import com.ahcrazy.video2.data.dubbing.GeminiLiveEngine
+import com.ahcrazy.video2.data.dubbing.LiveFailure
+import com.ahcrazy.video2.data.dubbing.LiveProblem
 import com.ahcrazy.video2.core.dubbing.GeminiTake
+import com.ahcrazy.video2.core.dubbing.LiveReading
 import com.ahcrazy.video2.data.dubbing.loadGeminiDubConfig
 import kotlinx.coroutines.runBlocking
 
@@ -24,8 +29,33 @@ import kotlinx.coroutines.runBlocking
 internal object ExtraModels {
     /** Newest Google text models (Helium also takes audio). Tried FIRST once proven; the old chain stays as fallback. */
     val FRONT = listOf("gemini-helium", "gemini-4-hydrogen")
-    /** Gemma 4 has a far larger free daily limit (third-party tables); the 2.5 models 404 for new accounts but may work here. Tried LAST. */
-    val TAIL = listOf("gemini-3.8-flash-lite", "gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemini-2.5-flash-lite", "gemini-2.5-flash")
+    /**
+     * Tried LAST, each with a free quota of its own. Gemma 4 has a far larger daily limit (14,400 requests in third-party tables);
+     * 2.5-flash-lite 404s for new accounts but may work here; the robotics model is a general Gemini 3 model that answers text.
+     * Left out on purpose: gemini-2.5-flash (Google answers it with 3.5-flash-lite since 1 Dec 2026, so it adds nothing) and
+     * gemini-3.8-flash-lite (only its speech version exists on Google's model and price pages).
+     */
+    val TAIL = listOf("gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemini-2.5-flash-lite", "gemini-robotics-er-2-preview")
+
+    /** Not worth a request: no free tier (carbon, neon, pro), or an old name Google answers with a model that is already in the chain. */
+    private val SKIP = listOf("carbon", "neon", "argon", "pro", "gemini-3.7-flash", "gemini-3.5-flash", "gemini-2.5-flash")
+    /** Names of models that do not take text and give text (sound, pictures, vectors, agents), and aliases of a model already known. */
+    private val NOT_TEXT = listOf("image", "banana", "tts", "live", "audio", "transcribe", "translate", "embedding", "robotics", "computer", "omni",
+        "decision", "research", "veo", "lyria", "genie", "imagen", "customtools", "latest", "exp")
+    private const val MAX_NEW_PER_CHECK = 3
+
+    /**
+     * Text models on the user's own Google list ([listed], read daily by [ModelDiscovery]) that this version of the app has never heard
+     * of: Google adds one every few weeks. They get the same real Arabic check and, when they pass, join as extra capacity.
+     */
+    internal fun unknownTextModels(listed: Collection<String>): List<String> {
+        val known = (FRONT + ModelChain.preferred("gemini") + TAIL).toSet()
+        return listed.asSequence().filter { it.startsWith("gemini-") || it.startsWith("gemma-") }
+            .filter { it !in known && known.none { k -> Regex(Regex.escape(k) + "-\\d{3}").matches(it) } }
+            .filterNot { id -> SKIP.any { s -> if (s.startsWith("gemini-")) id == s else s in id.split('-') } || NOT_TEXT.any { it in id } }
+            .filterNot { id -> listOf("gemini-1", "gemini-2", "gemma-2", "gemma-3").any { id.startsWith("$it.") || id.startsWith("$it-") } }
+            .distinct().sortedDescending().toList()
+    }
     /** Speech-to-text, proven by Google's own model-metadata call (no quota spent). */
     val TRANSCRIBE = GeminiTranscriber.TRANSCRIBE_MODEL_1
     /** Older speech models: a separate voice quota, proven with one real speech request on the first key (weekly). */
@@ -34,7 +64,9 @@ internal object ExtraModels {
     private const val PREFS = "gemini-extra-models"
     private const val DAY_MS = 24 * 3_600_000L
     /** Raised when the way a model is judged changes: the first start after it checks everything again and trusts no old verdict. */
-    private const val PROBE_VERSION = 2
+    private const val PROBE_VERSION = 3
+    /** Verdicts of the text models from this check on are real translations (the ones before were the "Say OK." request). */
+    private const val REAL_CHECK_VERSION = 2
     private const val PROBE_TIMEOUT_MS = 45_000L
     /** A three-line answer that takes longer than this cannot carry a 50-line batch. */
     internal const val SLOW_MS = 30_000L
@@ -59,14 +91,40 @@ internal object ExtraModels {
 
     fun isVerified(id: String) = id in verified
 
+    /** One real line read aloud by a live model: [ok] only when the server's transcript of the voice is the line itself. */
+    data class LiveCheck(val ok: Boolean, val note: String, val offline: Boolean = false)
+
+    private fun checkLive(model: String, keys: List<String>): LiveCheck {
+        val configs = keys.mapNotNull { GeminiDubConfig.from(it) }
+        if (configs.isEmpty()) return LiveCheck(false, "المفتاح شكله مش مظبوط")
+        val t0 = System.nanoTime()
+        return try {
+            runBlocking { GeminiLiveEngine(configs, listOf(model)).speak("Kore", LIVE_LINE, "") }
+            LiveCheck(true, String.format(java.util.Locale.ROOT, "%.1f ثانية", (System.nanoTime() - t0) / 1e9))
+        } catch (e: LiveFailure) {
+            LiveCheck(false, when (e.problem) {
+                LiveProblem.KEY -> "المفتاح اترفض (${e.message})"
+                LiveProblem.QUOTA -> "الكوتة واقفة"
+                LiveProblem.MODEL -> "جوجل رفضت الموديل (${e.message})"
+                LiveProblem.NETWORK -> "الاتصال اتقطع (${e.message})"
+                LiveProblem.TIMEOUT -> "ما ردّش في الوقت"
+                LiveProblem.NOT_READ -> "ما قراش الجملة بالنص"
+            }, offline = e.problem == LiveProblem.NETWORK)
+        }
+    }
+
+    /** A question on purpose: a model that answers instead of reading fails here, not in a dub. */
+    private const val LIVE_LINE = "إنت رايح فين دلوقتي؟ استناني خمس دقايق وهاجي معاك."
+
     fun load(context: Context, now: Long = System.currentTimeMillis()) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val all = FRONT + TAIL + TRANSCRIBE + TTS.map { it.id }
+        val found = prefs.getStringSet("found", null).orEmpty().sortedDescending()
+        val all = FRONT + TAIL + found + TRANSCRIBE + TTS.map { it.id } + LiveReading.MODELS
         verified = all.filter { prefs.getBoolean(it, false) }.toSet()
         // A verdict from the old "Say OK." check is not trusted for the text models until the real check ran once.
-        val textTrusted = prefs.getInt("probeVersion", 0) >= PROBE_VERSION
+        val textTrusted = prefs.getInt("probeVersion", 0) >= REAL_CHECK_VERSION
         ModelChain.verifiedFront = if (textTrusted) FRONT.filter { it in verified } else emptyList()
-        ModelChain.verifiedExtras = if (textTrusted) TAIL.filter { it in verified } else emptyList()
+        ModelChain.verifiedExtras = if (textTrusted) (found + TAIL).filter { it in verified } else emptyList()
         // Models the daily check found unusable keep waiting at the end of the line until their rest is over.
         ModelChain.preferred("gemini").forEach { m ->
             val until = prefs.getLong("benchUntil:$m", 0L)
@@ -88,12 +146,22 @@ internal object ExtraModels {
      * One real three-line Arabic translation per Gemini text model (the front ones, the whole chain, the last-resort ones), on up to two
      * keys, each model starting on a different key so no project pays for all of them. Saves what it found and applies it. Report lines are Arabic.
      */
-    fun probe(context: Context, keys: List<String>, settings: AppSettings? = null, speech: Boolean = true, chat: ChatClient = ChatClient()): List<String> {
+    fun probe(context: Context, keys: List<String>, settings: AppSettings? = null, speech: Boolean = true, chat: ChatClient = ChatClient(),
+              live: (model: String, keys: List<String>) -> LiveCheck = ::checkLive,
+              transcribes: (key: String) -> Boolean = { GeminiProbe.check(it, TRANSCRIBE).first == GeminiProbe.Result.OK }): List<String> {
         if (keys.isEmpty()) return emptyList()
         val lines = ArrayList<String>()
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = stored.edit()
         val now = System.currentTimeMillis()
-        val models = (FRONT + ModelChain.preferred("gemini") + TAIL).distinct()
+        // A model that was found on Google's list before stays checked daily; new names join a few at a time.
+        val listed = ModelChain.live["gemini"].orEmpty()
+        val before = stored.getStringSet("found", null).orEmpty().filter { listed.isEmpty() || it in listed }
+        val fresh = unknownTextModels(listed).filter { it !in before && now - stored.getLong("newBad:$it", 0L) >= 7 * DAY_MS }
+        if (fresh.isNotEmpty()) DiagLog.log("models", "gemini: ${fresh.size} text model(s) on the list are new to the app: ${fresh.joinToString(", ")}")
+        val found = before + fresh.take(MAX_NEW_PER_CHECK)
+        val keep = LinkedHashSet<String>()
+        val models = (FRONT + ModelChain.preferred("gemini") + found + TAIL).distinct()
         for ((i, model) in models.withIndex()) {
             var health = Health(false, "")
             for (attempt in 0 until minOf(2, keys.size)) {
@@ -105,7 +173,12 @@ internal object ExtraModels {
                 if (health.ok || health.limited) break
             }
             val inChain = model in ModelChain.preferred("gemini")
-            if (model in FRONT || model in TAIL) prefs.putBoolean(model, health.ok)
+            // A spent quota keeps the verdict the model had, unless that one is from the old "Say OK." check.
+            if (!inChain && (!health.limited || stored.getInt("probeVersion", 0) < REAL_CHECK_VERSION)) prefs.putBoolean(model, health.ok)
+            // A new name that failed is left alone for a week. "Limited" counts as failed for it: a quota nobody used yet is not spent, it is zero.
+            if (model in found) {
+                if (health.ok || (health.limited && model in before)) keep += model else prefs.putLong("newBad:$model", now)
+            }
             // A busy quota says nothing about the model; anything else that failed puts a chain model at the end of the line for a while.
             if (inChain) {
                 if (!health.ok && !health.limited) prefs.putLong("benchUntil:$model", now + BENCH_AFTER_CHECK_MS)
@@ -115,6 +188,7 @@ internal object ExtraModels {
             val role = when {
                 model in FRONT -> "هيتجرّب الأول قبل الباقي"
                 model in TAIL -> "احتياطي في الآخر"
+                model in found -> "موديل جديد من جوجل، احتياطي بعد الأساسيين"
                 else -> "من الموديلات الأساسية"
             }
             lines += when {
@@ -125,7 +199,16 @@ internal object ExtraModels {
             }
         }
         prefs.putInt("probeVersion", PROBE_VERSION)
-        val transcribeOk = keys.any { GeminiProbe.check(it, TRANSCRIBE).first == GeminiProbe.Result.OK }
+        prefs.putStringSet("found", keep)
+        for (m in LiveReading.MODELS) {
+            val check = live(m, keys)
+            // No connection says nothing about the model: what was known before stays.
+            if (check.ok || !check.offline) prefs.putBoolean(m, check.ok)
+            DiagLog.log("models", "gemini/$m: reading an Arabic line " + (if (check.ok) "passed, ${check.note}" else "failed, ${check.note}"))
+            lines += if (check.ok) "✓ $m: قرا الجملة العربي بالنص (${check.note}) — صوت دبلجة احتياطي بعد ما كوتة الأصوات تخلص"
+                else "✗ $m: ${check.note}، مش هيتستخدم في الدبلجة"
+        }
+        val transcribeOk = keys.any(transcribes)
         prefs.putBoolean(TRANSCRIBE, transcribeOk)
         lines += if (transcribeOk) "✓ $TRANSCRIBE: موجود على مفتاحك، هيتستخدم للتفريغ قبل 3.5-transcribe (التفريغ الفعلي ما اتجرّبش من هنا)"
             else "✗ $TRANSCRIBE: جوجل مش لاقيه على مفاتيحك، التفريغ زي ما هو"

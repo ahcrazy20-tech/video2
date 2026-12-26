@@ -19,7 +19,9 @@ object ModelChain {
         // Workers AI: 10,000 free "neurons" a day per account (a wording batch costs about 100 on Gemma 4 26B), an independent bucket.
         // The ids follow the model pages; one that does not exist answers 404 and is left out by the Arabic probe.
         "cloudflare" to listOf("@cf/google/gemma-4-26b-a4b-it", "@cf/qwen/qwen3.8-27b", "@cf/openai/gpt-oss-120b"),
-        "gemini" to listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.1-flash-lite", "gemini-3-flash-preview")
+        // Free requests a day per project (third-party readings of Oct 2026): the flash models 20 each, the lite ones 500. So both strong
+        // flash models are spent first and the lites, with 25 times the room, carry the rest.
+        "gemini" to listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview")
     )
 
     /** A provider's own model list shorter than this is not trusted to be complete (so it never empties a chain). */

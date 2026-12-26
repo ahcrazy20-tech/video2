@@ -38,6 +38,7 @@ class AppSettings(private val ctx: Context) {
         val CINEMATIC = booleanPreferencesKey("dub.cinematicEffects")
         val DUB_SCRIPT = booleanPreferencesKey("dub.scriptAdapt")
         val DUB_DIRECTOR = booleanPreferencesKey("dub.directorNotes")
+        val GEMINI_LIVE_VOICE = booleanPreferencesKey("dub.geminiLiveVoice")
         val DUB_MEANING = booleanPreferencesKey("dub.meaningCheck")
         val CRASH_REPORTS = booleanPreferencesKey("diag.crashReports")
         fun resolver(type: ResolverType) = stringPreferencesKey("dl.external.${type.name.lowercase()}")
@@ -89,6 +90,9 @@ class AppSettings(private val ctx: Context) {
     /** One acting direction per run of lines (scene-aware delivery) sent to the Gemini voices as their style. Off keeps the twelve stock tones. */
     val dubDirector: Flow<Boolean> = ctx.dataStore.data.map { it[K.DUB_DIRECTOR] ?: true }
     suspend fun setDubDirector(v: Boolean) = ctx.dataStore.edit { it[K.DUB_DIRECTOR] = v }
+    /** Gemini's live voices speak a dub's lines once the speech quota is spent (before Azure, Groq and Edge). Used only after they passed a real check. */
+    val geminiLiveVoice: Flow<Boolean> = ctx.dataStore.data.map { it[K.GEMINI_LIVE_VOICE] ?: true }
+    suspend fun setGeminiLiveVoice(v: Boolean) = ctx.dataStore.edit { it[K.GEMINI_LIVE_VOICE] = v }
     /** Compare each spoken line with the source line and repair lines whose meaning drifted. */
     val dubMeaningCheck: Flow<Boolean> = ctx.dataStore.data.map { it[K.DUB_MEANING] ?: true }
     suspend fun setDubMeaningCheck(v: Boolean) = ctx.dataStore.edit { it[K.DUB_MEANING] = v }

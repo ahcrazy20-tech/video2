@@ -49,6 +49,7 @@ import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToLong
 
 private const val GOOGLE_MODELS = "https://generativelanguage.googleapis.com/v1beta/models/"
+private const val GOOGLE_LIVE = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 private val JSON = "application/json; charset=utf-8".toMediaType()
 private const val MAX_REQUEST_BYTES = 19_000_000L
 private const val MAX_WORDS_BYTES = 5L * 1024 * 1024
@@ -74,6 +75,9 @@ internal class GeminiDubConfig private constructor(private val key: String) {
             if (body == null) url("$GOOGLE_MODELS${model.id}").get()
             else url("$GOOGLE_MODELS${model.id}:generateContent").post(body)
         }.build()
+
+    /** Opens the Live API's WebSocket (OkHttp turns the https address into a wss one). The key travels in the header, as everywhere here. */
+    fun liveRequest(): Request = Request.Builder().url(GOOGLE_LIVE).header("x-goog-api-key", key).build()
 
     companion object {
         // This checks safe header syntax, not Google's key format or validity. Auth keys include a dot.

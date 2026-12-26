@@ -136,7 +136,8 @@ internal object HeadlessDub {
         var offlineEngine: SupertonicVoice? = null
         val offline = if (!SupertonicModel.isReady(ctx)) null else SupertonicSpeechFallback(SupertonicRemote(ctx).also { offlineEngine = it }) { }
         val fallback = ChainedSpeechFallback(firstFallback, EdgeSpeechFallback(EdgeTtsEngine(ctx.cacheDir)) { }, offline = offline,
-            offlineFirst = ctx.getSharedPreferences("offline-voices", Context.MODE_PRIVATE).getBoolean("first", false))
+            offlineFirst = ctx.getSharedPreferences("offline-voices", Context.MODE_PRIVATE).getBoolean("first", false),
+            live = loadLiveSpeechFallback(app.settings))
         val quotaWait = if (options.quotaMode != QuotaMode.WAIT) null else GeminiQuotaWait { minutes ->
             val soonest = pool.soonestRetryMs(GeminiTask.SPEECH)
             val limit = minutes * 60_000L
