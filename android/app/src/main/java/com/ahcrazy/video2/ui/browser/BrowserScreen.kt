@@ -117,7 +117,13 @@ internal fun BrowserScreen(
     }
 
     LaunchedEffect(tab.url, tab.title, tab.loading) { if (!tab.loading && tab.url.isNotBlank() && tab.failure == null) library.visit(tab.url, tab.title) }
-    BackHandler(enabled = fullscreen != null || tab.canGoBack) { if (fullscreen != null) tab.exitFullscreen() else tab.goBack() }
+    BackHandler(enabled = fullscreen != null || tab.findOpen || tab.canGoBack) {
+        when {
+            fullscreen != null -> tab.exitFullscreen()
+            tab.findOpen -> tab.closeFind()
+            else -> tab.goBack()
+        }
+    }
     LaunchedEffect(openUrl) {
         if (!openUrl.isNullOrBlank()) { session.current.open(openUrl); onConsumeOpenUrl() }
     }
@@ -194,6 +200,21 @@ internal fun BrowserScreen(
         if (!current.canPlay) return
         shown = ""
         onPlayStream(BrowserStream(current, tab.auth(current)))
+    }
+
+    fun shareLink() {
+        val link = httpMediaUrl(tab.url)?.toString() ?: return
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(android.content.Intent.EXTRA_TEXT, link).putExtra(android.content.Intent.EXTRA_SUBJECT, tab.title)
+        runCatching { ctx.startActivity(android.content.Intent.createChooser(send, null)) }
+    }
+
+    fun openInOtherBrowser() {
+        val link = httpMediaUrl(tab.url)?.toString() ?: return
+        val opened = runCatching {
+            ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(link)))
+        }.isSuccess
+        if (!opened) scope.launch { snackbars.showSnackbar(if (ar) "مفيش تطبيق يفتح الرابط" else "No app can open this link") }
     }
 
     fun submitAddress() {
@@ -276,6 +297,21 @@ internal fun BrowserScreen(
                                         .setPrimaryClip(android.content.ClipData.newPlainText("url", tab.url))
                                     scope.launch { snackbars.showSnackbar(if (ar) "اتنسخ الرابط" else "Link copied") }
                                 })
+                                if (tab.url.isNotBlank() && tab.failure == null) DropdownMenuItem(
+                                    text = { Text(if (ar) "بحث في الصفحة" else "Find in page") },
+                                    leadingIcon = { Icon(Icons.Filled.FindInPage, null) },
+                                    onClick = { menuOpen = false; tab.openFind() }, modifier = Modifier.testTag("browser.menu.find"))
+                                if (tab.url.isNotBlank()) DropdownMenuItem(
+                                    text = { Text(if (ar) "موقع سطح المكتب" else "Desktop site") },
+                                    leadingIcon = { Icon(Icons.Filled.DesktopWindows, null) },
+                                    trailingIcon = { if (tab.desktopSite) Icon(Icons.Filled.Check, null, tint = V2.Mint) },
+                                    onClick = { menuOpen = false; tab.toggleDesktopSite() }, modifier = Modifier.testTag("browser.menu.desktop"))
+                                if (httpMediaUrl(tab.url) != null) {
+                                    DropdownMenuItem(text = { Text(if (ar) "مشاركة الرابط" else "Share link") },
+                                        leadingIcon = { Icon(Icons.Filled.Share, null) }, onClick = { menuOpen = false; shareLink() })
+                                    DropdownMenuItem(text = { Text(if (ar) "فتح في متصفح تاني" else "Open in another browser") },
+                                        leadingIcon = { Icon(Icons.Filled.OpenInBrowser, null) }, onClick = { menuOpen = false; openInOtherBrowser() })
+                                }
                             }
                         }
                         if (tab.url.isNotBlank()) {
@@ -285,6 +321,7 @@ internal fun BrowserScreen(
                             }
                         }
                     }
+                    if (tab.findOpen) BrowserFindBar(ar, tab)
                     if (tab.loading) LinearProgressIndicator(progress = { tab.progress.coerceIn(0f, 1f) }, Modifier.fillMaxWidth(), color = V2.Mint)
                     else HorizontalDivider(color = V2.Outline)
                 }

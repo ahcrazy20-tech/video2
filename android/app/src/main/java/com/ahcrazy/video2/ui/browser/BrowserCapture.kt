@@ -26,6 +26,8 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.ahcrazy.video2.core.media.BrowserAdMode
 import com.ahcrazy.video2.core.media.BrowserAdRules
+import com.ahcrazy.video2.core.media.DesktopSite
+import com.ahcrazy.video2.core.media.FindInPage
 import com.ahcrazy.video2.core.media.httpMediaUrl
 import com.ahcrazy.video2.core.media.MediaRequestContexts
 import com.ahcrazy.video2.core.media.ObservedMediaRequest
@@ -116,6 +118,21 @@ internal class BrowserTab(val id: String = UUID.randomUUID().toString(), restore
     var canGoForward by mutableStateOf(false)
         private set
     var adBlockPaused by mutableStateOf(false)
+    /** "Desktop site" for this tab only: desktop user agent, wide layout and a reload (downloads use the same agent). */
+    var desktopSite by mutableStateOf(false)
+        private set
+    var findOpen by mutableStateOf(false)
+        private set
+    var findQuery by mutableStateOf("")
+        private set
+    var findActive by mutableStateOf(0)
+        private set
+    var findTotal by mutableStateOf(0)
+        private set
+    private var phoneAgent: String? = null
+    private var phoneWideViewport = false
+    private var phoneOverview = false
+    private var desktopHandle: ScriptHandler? = null
     var savedAdMode = BrowserAdMode.BALANCED
         private set
     @Volatile private var activeAdMode = BrowserAdMode.BALANCED
@@ -151,6 +168,50 @@ internal class BrowserTab(val id: String = UUID.randomUUID().toString(), restore
         loading = false
         title = "تبويب جديد"
         disposeWebView()
+    }
+
+    fun toggleDesktopSite() {
+        desktopSite = !desktopSite
+        val view = webView ?: return // a tab that is not mounted yet picks the choice up when its view is made
+        applyViewMode(view)
+        reload()
+    }
+
+    private fun applyViewMode(view: WebView) {
+        val settings = view.settings
+        settings.userAgentString = if (desktopSite) DesktopSite.userAgent(phoneAgent) else phoneAgent
+        settings.useWideViewPort = desktopSite || phoneWideViewport
+        settings.loadWithOverviewMode = desktopSite || phoneOverview
+        // Pinch zoom matters on a 1024 px wide page; the phone layout keeps WebView's own defaults.
+        settings.builtInZoomControls = desktopSite
+        settings.displayZoomControls = false
+        desktopHandle?.let { runCatching { it.remove() } }
+        desktopHandle = null
+        if (desktopSite && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            desktopHandle = runCatching { WebViewCompat.addDocumentStartJavaScript(view, DesktopSite.VIEWPORT_SCRIPT, setOf("*")) }.getOrNull()
+        }
+    }
+
+    fun openFind() { findOpen = true }
+
+    fun find(query: String) {
+        findQuery = FindInPage.clean(query)
+        val view = webView ?: return
+        if (FindInPage.shouldSearch(findQuery)) view.findAllAsync(findQuery) else {
+            view.clearMatches()
+            findActive = 0
+            findTotal = 0
+        }
+    }
+
+    fun findStep(forward: Boolean) { if (findTotal > 0) webView?.findNext(forward) }
+
+    fun closeFind() {
+        findOpen = false
+        findQuery = ""
+        findActive = 0
+        findTotal = 0
+        webView?.clearMatches()
     }
 
     fun auth(media: DetectedMedia? = null, targetUrl: String? = media?.url): DownloadAuth {
@@ -240,6 +301,10 @@ internal class BrowserTab(val id: String = UUID.randomUUID().toString(), restore
     private fun startPage(target: String) {
         exitFullscreen()
         resetCapture()
+        findOpen = false
+        findQuery = ""
+        findActive = 0
+        findTotal = 0
         url = target
         address = target
         if (target.isEmpty()) restorablePage = "" else rememberPage(target)
@@ -312,6 +377,9 @@ internal class BrowserTab(val id: String = UUID.randomUUID().toString(), restore
         val view = WebView(context)
         webView = view
         view.setBackgroundColor(Color.WHITE)
+        phoneAgent = view.settings.userAgentString
+        phoneWideViewport = view.settings.useWideViewPort
+        phoneOverview = view.settings.loadWithOverviewMode
         view.settings.apply {
             javaScriptEnabled = true
             javaScriptCanOpenWindowsAutomatically = false
@@ -319,6 +387,13 @@ internal class BrowserTab(val id: String = UUID.randomUUID().toString(), restore
             mediaPlaybackRequiresUserGesture = true
             allowFileAccess = false
             allowContentAccess = false
+        }
+        if (desktopSite) applyViewMode(view)
+        view.setFindListener { active, total, _ ->
+            if (view === webView) {
+                findActive = active
+                findTotal = total
+            }
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
         val bridge = runCatching {
@@ -372,6 +447,7 @@ internal class BrowserTab(val id: String = UUID.randomUUID().toString(), restore
                 updateHistory(view)
                 if (failure == null && httpMediaUrl(target) != null) {
                     if (activeAdMode == BrowserAdMode.STRICT && cosmeticHandle == null) view.evaluateJavascript(cosmetics, null)
+                    if (desktopSite && desktopHandle == null) view.evaluateJavascript(DesktopSite.VIEWPORT_SCRIPT, null)
                     if (!early) view.evaluateJavascript(script, null)
                     else rescan()
                 }
@@ -560,6 +636,7 @@ internal class BrowserTab(val id: String = UUID.randomUUID().toString(), restore
         val view = webView
         webView = null
         cosmeticHandle = null
+        desktopHandle = null
         exitFullscreen()
         main.removeCallbacksAndMessages(null)
         canGoBack = false
