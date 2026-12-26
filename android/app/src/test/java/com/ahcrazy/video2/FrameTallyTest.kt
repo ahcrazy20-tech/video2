@@ -52,4 +52,12 @@ class FrameTallyTest {
         tally.add("player", 90.0) { "layout 80" }
         assertEquals(listOf("player: 2 frames, 2 over 16 ms (100.0%), 1 over 33 ms, worst 90 ms (layout 80)"), tally.flush())
     }
+
+    @Test fun framesThatMissedTheirMomentAreCountedApartFromLongOnes() {
+        val tally = FrameTally()
+        // A still screen: the display runs slower, a frame of 18 ms is on time.
+        repeat(120) { tally.add("translate", 18.0, late = false) }
+        repeat(3) { tally.add("translate", 30.0, late = true) }
+        assertEquals(listOf("translate: 123 frames, 3 late, 123 over 16 ms (100.0%), 0 over 33 ms, worst 30 ms"), tally.report())
+    }
 }

@@ -1,5 +1,6 @@
 package com.ahcrazy.video2.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -151,8 +152,9 @@ fun Video2Root() {
 
     Video2Theme(rtl = ar, appearance = Video2Appearance.fromStored(appearance)) {
         Box(Modifier.fillMaxSize()) {
-            // The sky stands still while a video plays: the player covers it and nothing should be redrawn behind it.
-            GalaxySky(Modifier.fillMaxSize(), animate = playingVideo == null && playingStream == null)
+            // The sky moves only where it can be seen: the player, the browser, the lock, the splash and the screens opened over the tabs
+            // cover it, and a movement behind them would still make the display draw 15 frames a second.
+            GalaxySky(Modifier.fillMaxSize(), animate = screenName == tab.name.lowercase() && tab != AppTab.BROWSER)
             if (unlocked) UpdatePrompt(ar)
             when {
                 !lockKnown -> Unit
@@ -163,9 +165,9 @@ fun Video2Root() {
                     startAtSec = startAtSec, onBack = { playingVideo = null; playingStream = null; startAtSec = null },
                     onEnded = playingVideo?.let { v -> com.ahcrazy.video2.core.util.NextEpisode.after(v, app.library.videos.value) }
                         ?.let { next -> { startAtSec = null; playingVideo = next } }) } }
-                reviewJob != null -> Box(Modifier.fillMaxSize().screenEnter()) { SubtitleReviewScreen(reviewJob!!, ar) { reviewJob = null } }
-                showConvert -> Box(Modifier.fillMaxSize().screenEnter()) { ConversionScreen(ar) { showConvert = false } }
-                showDubControl -> Box(Modifier.fillMaxSize().screenEnter()) { DubbingControlScreen(ar, sheetOpen = dubTarget != null, onBack = { showDubControl = false },
+                reviewJob != null -> Box(Modifier.fillMaxSize().screenEnter()) { BackHandler { reviewJob = null }; SubtitleReviewScreen(reviewJob!!, ar) { reviewJob = null } }
+                showConvert -> Box(Modifier.fillMaxSize().screenEnter()) { BackHandler { showConvert = false }; ConversionScreen(ar) { showConvert = false } }
+                showDubControl -> Box(Modifier.fillMaxSize().screenEnter()) { BackHandler { showDubControl = false }; DubbingControlScreen(ar, sheetOpen = dubTarget != null, onBack = { showDubControl = false },
                     onContinue = { video, gemini ->
                         dubPreferGemini = gemini
                         // A dub the user already agreed to (consent saved on the last Gemini dub) carries on by itself.

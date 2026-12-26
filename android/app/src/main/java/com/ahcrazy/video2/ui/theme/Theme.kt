@@ -1,10 +1,5 @@
 package com.ahcrazy.video2.ui.theme
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -15,11 +10,14 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -34,7 +32,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.roundToInt
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.ahcrazy.video2.core.util.SkyDrift
+import kotlinx.coroutines.delay
 
 enum class Video2Appearance(val id: String, val ar: String, val en: String, val swatch: Color, val ink: Color) {
     GALAXY("galaxy", "جلاكسي", "Galaxy", Color(0xFF4B77F3), Color(0xFF0D1731)),
@@ -109,24 +111,27 @@ private val stars = java.util.Random(7).let { random ->
  *
  * It is drawn in a layer of its own. A drift that redrew inside the same layer as the screens would re-record every screen's drawing
  * on every frame, all the time, for a movement nobody can see happening; in its own layer only this one picture is redrawn. The drift
- * is also quantised to about 15 steps a second (a 16 s sweep does not need 120 redraws a second) and stands still when [animate] is
- * false, e.g. while a video plays and covers the sky.
+ * moves about 15 steps a second (a 16 s sweep does not need 120 redraws a second) and stands still when [animate] is false: whenever
+ * something covers the sky (the player, the browser), and while the app is in the background.
  */
 @Composable
 fun GalaxySky(modifier: Modifier = Modifier, animate: Boolean = true) {
     val p = LocalPalette.current
     if (!p.glass) { Box(modifier.background(p.bg)); return }
     val brush = remember(p) { Brush.verticalGradient(0f to p.top, 0.56f to p.bg, 1f to p.bg) }
-    val sweep = remember { Animatable(0f) }
-    LaunchedEffect(animate) {
-        if (animate) {
-            // Start each sweep from the beginning: a sweep that restarts from where it stopped would shrink its own range.
-            sweep.snapTo(0f)
-            sweep.animateTo(1f, infiniteRepeatable(tween(16_000, easing = FastOutSlowInEasing), RepeatMode.Reverse))
+    // A plain counter: an endless animation asks for a callback on every refresh of the display (120 a second), also between two steps.
+    var step by remember { mutableIntStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(animate, lifecycle) {
+        // Animations switched off in the phone's settings: the sky stands still too.
+        if (!animate || coroutineContext[MotionDurationScale]?.scaleFactor == 0f) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(SkyDrift.STEP_MS)
+                step = (step + 1) % SkyDrift.STEPS
+            }
         }
     }
-    // Readers of this derived value are redrawn only when the step changes, not on every animation frame.
-    val step = remember { derivedStateOf { (sweep.value * DRIFT_STEPS).roundToInt() / DRIFT_STEPS } }
     Box(modifier.graphicsLayer { }.background(brush).drawWithCache {
         fun glow(color: Color, x: Float, y: Float, radius: Float) = Triple(
             Brush.radialGradient(listOf(color, Color.Transparent), Offset(size.width * x, size.height * y), radius),
@@ -136,7 +141,7 @@ fun GalaxySky(modifier: Modifier = Modifier, animate: Boolean = true) {
             glow(p.button.copy(alpha = .22f), .05f, .62f, reach * .48f),
             glow(p.top.copy(alpha = .55f), .55f, .95f, reach * .42f))
         onDrawBehind {
-            val d = step.value
+            val d = SkyDrift.at(step)
             glows.forEachIndexed { i, (shade, centre, radius) ->
                 val sign = if (i == 1) 1f else -1f
                 val phase = if (i == 2) 1f - d else d
@@ -152,8 +157,6 @@ fun GalaxySky(modifier: Modifier = Modifier, animate: Boolean = true) {
         }
     })
 }
-
-private const val DRIFT_STEPS = 240f
 
 @Composable
 fun Modifier.glassSurface(shape: Shape, emphasized: Boolean = false): Modifier {

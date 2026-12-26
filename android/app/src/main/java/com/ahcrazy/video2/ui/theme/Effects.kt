@@ -149,18 +149,16 @@ fun KadrSplash(onDone: () -> Unit) {
     val pop = remember { Animatable(0f) }
     val fade = remember { Animatable(1f) }
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.coroutineScope {
-            launch { spin.animateTo(1f, tween(650, easing = FastOutSlowInEasing)) }
-            launch { pop.animateTo(1f, spring(dampingRatio = .55f, stiffness = Spring.StiffnessMediumLow)) }
-        }
-        fade.animateTo(0f, tween(200))
+        launch { pop.animateTo(1f, spring(dampingRatio = .6f, stiffness = Spring.StiffnessMedium)) }
+        spin.animateTo(1f, tween(320, easing = FastOutSlowInEasing))
+        fade.animateTo(0f, tween(130))
         onDone()
     }
     val accent = V2.Accent
     val mint = V2.Mint
     val bg = V2.Bg
     androidx.compose.foundation.layout.Box(
-        // A tap skips it. It is about 0.9 s long (it was 1.6 s: every start waited for it).
+        // A tap skips it. It is about 0.45 s long: on the phone the first screen is ready after 0.1 s, the rest of the start is this.
         Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }.background(bg).pointerInput(Unit) { detectTapGestures { onDone() } },
         contentAlignment = androidx.compose.ui.Alignment.Center) {
         Canvas(Modifier.size(170.dp).graphicsLayer { rotationZ = spin.value * 360f; scaleX = pop.value; scaleY = pop.value }) {

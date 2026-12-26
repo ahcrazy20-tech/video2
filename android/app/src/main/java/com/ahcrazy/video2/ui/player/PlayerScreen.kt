@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.util.Rational
+import android.view.LayoutInflater
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -67,6 +68,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.ahcrazy.video2.R
 import com.ahcrazy.video2.app
 import com.ahcrazy.video2.core.model.DownloadAuth
 import com.ahcrazy.video2.core.model.MediaKind
@@ -89,6 +91,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
@@ -104,6 +107,9 @@ private fun Player.playback() = Playback(isPlaying, playWhenReady && playbackSta
     isCurrentMediaItemLive, duration.coerceAtLeast(0L), playerError?.errorCode, videoSize.height)
 
 private const val PIP_TOGGLE = "com.ahcrazy.video2.pip.TOGGLE"
+
+/** About as long as the slide of [com.ahcrazy.video2.ui.theme.screenEnter]. */
+private const val CONTROLS_AFTER_MS = 320L
 
 /** Phases in which a translation job has partial lines that can already be shown. */
 private val liveTranslationPhases = setOf(TranslationPhase.REFINING, TranslationPhase.TRANSLATING, TranslationPhase.SAVING)
@@ -133,6 +139,7 @@ fun PlayerScreen(
     val kind = video?.kind ?: streamKind
     val title = video?.title ?: streamTitle ?: if (ar) "فيديو" else "Video"
     val player = remember(uri, streamAuth, kind) {
+        PlayerClose.now()
         ExoPlayer.Builder(ctx).apply {
             if (video == null && streamAuth != null) {
                 val network = OkHttpDataSource.Factory(app.downloads.http.playerClient(streamAuth))
@@ -155,6 +162,15 @@ fun PlayerScreen(
             }
         }
     }
+    // True once the viewer asked to leave. The players are then closed after the way back has been drawn; in every other case (the next
+    // episode, the activity going away) at once.
+    val leaving = remember(player) { AtomicBoolean(false) }
+    fun close(old: Player) { if (leaving.get()) PlayerClose.later(old) else old.release() }
+    fun goBack() { leaving.set(true); onBack() }
+    // The buttons, the timeline and the title are built after the screen has slid in: with everything in one frame, opening a video
+    // held the display for 42 to 83 ms on the phone, in the middle of the movement.
+    var settled by remember(player) { mutableStateOf(false) }
+    LaunchedEffect(player) { delay(CONTROLS_AFTER_MS); settled = true }
     var playback by remember(player) { mutableStateOf(player.playback()) }
     var position by remember(player) { mutableLongStateOf(player.currentPosition) }
     var buffered by remember(player) { mutableLongStateOf(player.bufferedPosition) }
@@ -280,7 +296,7 @@ fun PlayerScreen(
             override fun onEvents(p: Player, events: Player.Events) { musicPlayback = p.playback() }
         }
         music?.addListener(listener)
-        onDispose { music?.removeListener(listener); music?.release() }
+        onDispose { music?.removeListener(listener); music?.let(::close) }
     }
 
     DisposableEffect(activity) {
@@ -332,7 +348,7 @@ fun PlayerScreen(
                 val last = if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition
                 app.library.savePositionSoon(video, last / 1_000.0, player.duration.takeIf { it > 0 }?.div(1_000.0))
             }
-            player.release()
+            close(player)
         }
     }
     DisposableEffect(player, dub) {
@@ -362,7 +378,7 @@ fun PlayerScreen(
             if (dub != null) {
                 player.removeListener(syncPosition)
                 dub.removeListener(listener)
-                dub.release()
+                close(dub)
             }
         }
     }
@@ -659,9 +675,11 @@ fun PlayerScreen(
         result?.let { snapshot(snapshotAt, it) }
     }
 
-    BackHandler(!pip && locked) { locked = false; visible = true }
-    val chrome = !pip && !locked && visible
-    val toggleChrome by rememberUpdatedState<() -> Unit>({ if (!locked && !pip) { visible = !visible; activityTick++ } })
+    // The system's back gesture does what the arrow does; without this it closed the whole app in the middle of a video.
+    BackHandler(!pip) { if (locked) { locked = false; visible = true } else goBack() }
+    val chrome = !pip && !locked && visible && settled
+    // A tap before the controls are in place only brings them sooner.
+    val toggleChrome by rememberUpdatedState<() -> Unit>({ if (!locked && !pip) { if (settled) visible = !visible else settled = true; activityTick++ } })
     // The counter restarts the ripple when the same side is tapped again.
     var ripple by remember(player) { mutableStateOf<Pair<Boolean, Int>?>(null) }
     val gestureJump by rememberUpdatedState<(Long) -> Unit>({ offset ->
@@ -728,7 +746,7 @@ fun PlayerScreen(
         .joinToString(" · ").ifBlank { null }
 
     PlayerFrame(chromeVisible = chrome, captionPosition = captionStyle.position, video = {
-        AndroidView(factory = { PlayerView(it).apply { useController = false; isClickable = false; setShutterBackgroundColor(android.graphics.Color.BLACK) } },
+        AndroidView(factory = { (LayoutInflater.from(it).inflate(R.layout.player_view, null) as PlayerView).apply { isClickable = false } },
             modifier = Modifier.fillMaxSize(), onReset = null, onRelease = { it.player = null }, update = { view ->
                 if (view.player != player) view.player = player
                 view.resizeMode = if (zoomed) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -751,7 +769,7 @@ fun PlayerScreen(
         })
         if (!pip) ripple?.let { (forward, count) -> key(count) { SeekRipple(forward) } }
     }, header = {
-        PlayerHeader(ar, title, format, mode, onBack, onTools = { panel = Panel.TOOLS })
+        PlayerHeader(ar, title, format, mode, ::goBack, onTools = { panel = Panel.TOOLS })
     }, center = {
         when {
             pip -> Unit
@@ -764,7 +782,7 @@ fun PlayerScreen(
                     TextButton(onClick = { player.prepare(); player.play() }) { Text(if (ar) "حاول تاني" else "Retry", color = V2.Mint) }
                 }
             }
-            playback.buffering && !chrome -> CircularProgressIndicator(Modifier.size(36.dp), color = V2.Accent, strokeWidth = 2.dp)
+            playback.buffering && !chrome && settled -> CircularProgressIndicator(Modifier.size(36.dp), color = V2.Accent, strokeWidth = 2.dp)
         }
         com.ahcrazy.video2.core.util.SkipRanges.activeAt(skipRanges, position)?.takeIf { !pip && !locked }?.let { part ->
             AssistChip(onClick = { seek(part.last) }, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 110.dp),

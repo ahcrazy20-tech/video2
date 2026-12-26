@@ -1,6 +1,7 @@
 package com.ahcrazy.video2.data
 
 import android.app.Activity
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
@@ -9,6 +10,7 @@ import android.view.FrameMetrics
 import android.view.ViewTreeObserver
 import android.view.Window
 import com.ahcrazy.video2.core.util.FrameTally
+import com.ahcrazy.video2.core.util.StartReport
 
 /**
  * Measures what the app feels like and writes it to the diagnostics log as `perf:` lines: how long a cold start takes until the
@@ -18,6 +20,7 @@ import com.ahcrazy.video2.core.util.FrameTally
 object PerfTrace {
     private val tally = FrameTally()
     @Volatile private var screen = "start"
+    internal val currentScreen: String get() = screen
     @Volatile private var lastReport = 0L
 
     // ---- cold start ----
@@ -37,9 +40,9 @@ object PerfTrace {
         val line = synchronized(marks) {
             if (startLogged) return
             startLogged = true
-            marks.joinToString(", ") { (name, at) -> "$name +$at ms" }
+            StartReport.line(build, marks)
         }
-        DiagLog.log("perf", "cold start (build $build): $line")
+        DiagLog.log("perf", line)
     }
 
     /** The first frame of the main window (called once from the activity). */
@@ -66,7 +69,9 @@ object PerfTrace {
         runCatching {
             window.addOnFrameMetricsAvailableListener({ _, metrics, _ ->
                 // The metrics object is reused by the system: read it here and keep only the number.
-                tally.add(screen, metrics.getMetric(FrameMetrics.TOTAL_DURATION) / 1_000_000.0) { phaseText(metrics) }
+                val total = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
+                val late = if (Build.VERSION.SDK_INT >= 31) total > metrics.getMetric(FrameMetrics.DEADLINE) else null
+                tally.add(screen, total / 1_000_000.0, late) { phaseText(metrics) }
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastReport > REPORT_EVERY_MS) { lastReport = now; write(tally.report()) }
             }, Handler(thread.looper))
@@ -74,15 +79,17 @@ object PerfTrace {
     }
 
     /**
-     * Where the time of one frame went, in ms: input, animation, layout (measure), draw (recording the drawing), sync (handing it to the
-     * render thread) and the commands plus buffer swap (the render thread's own part). The tell-tale of a slow frame: layout or draw big
-     * means the app's own screen code, commands or swap big means too much to paint.
+     * Where the time of one frame went, in ms: delay (the main thread was busy with something else when the frame was due), input,
+     * animation (Compose builds new screens here), layout (measure), draw (recording the drawing), sync (handing it to the render thread),
+     * the commands plus buffer swap (the render thread's own part) and the GPU. Delay big: see the `main thread busy` lines of [MainWatch].
+     * Animation, layout or draw big: the app's own screen code. Commands, swap or GPU big: too much to paint.
      */
     private fun phaseText(m: FrameMetrics): String {
         fun ms(metric: Int) = (m.getMetric(metric) / 1_000_000L).toString()
-        return "input ${ms(FrameMetrics.INPUT_HANDLING_DURATION)}, animation ${ms(FrameMetrics.ANIMATION_DURATION)}, " +
+        val gpu = if (Build.VERSION.SDK_INT >= 31) ", gpu ${ms(FrameMetrics.GPU_DURATION)}" else ""
+        return "delay ${ms(FrameMetrics.UNKNOWN_DELAY_DURATION)}, input ${ms(FrameMetrics.INPUT_HANDLING_DURATION)}, animation ${ms(FrameMetrics.ANIMATION_DURATION)}, " +
             "layout ${ms(FrameMetrics.LAYOUT_MEASURE_DURATION)}, draw ${ms(FrameMetrics.DRAW_DURATION)}, sync ${ms(FrameMetrics.SYNC_DURATION)}, " +
-            "commands ${ms(FrameMetrics.COMMAND_ISSUE_DURATION)}, swap ${ms(FrameMetrics.SWAP_BUFFERS_DURATION)}"
+            "commands ${ms(FrameMetrics.COMMAND_ISSUE_DURATION)}, swap ${ms(FrameMetrics.SWAP_BUFFERS_DURATION)}$gpu"
     }
 
     /** The screen the next frames belong to ("library", "player", ...). The old screen's numbers are written when it has enough frames. */

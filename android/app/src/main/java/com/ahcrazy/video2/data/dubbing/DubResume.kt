@@ -193,10 +193,26 @@ internal class DubResume(private val dir: File, private val now: () -> Long = Sy
                 target.parentFile?.mkdirs()
                 if (!legacy.renameTo(target)) { legacy.copyRecursively(target, overwrite = true); legacy.deleteRecursively() }
             }
-            pruneStore(File(app.filesDir, "kadr-dub-resume"))
             val shared = File(app.filesDir, "kadr-dub-shared")
-            pruneShared(shared)
+            tidyInBackground(File(app.filesDir, "kadr-dub-resume"), shared, target)
             return DubResume(target, keepMs = KEEP_PERSISTENT_MS, shared = shared)
+        }
+
+        /**
+         * Keeps both stores under their limits. This looks at every saved voice line of every video (thousands of files), and the dub
+         * sheet opens a checkpoint on the main thread, so it runs on a thread of its own, at most once in ten minutes. [current], the
+         * video that is being opened, is never the one dropped.
+         */
+        private fun tidyInBackground(store: File, shared: File, current: File) {
+            val nowMs = System.currentTimeMillis()
+            synchronized(stateLock) {
+                if (nowMs - lastStorePrune < STORE_PRUNE_EVERY_MS) return
+                lastStorePrune = nowMs
+            }
+            Thread({
+                pruneStore(store, force = true, keep = current)
+                pruneShared(shared)
+            }, "dub-store-tidy").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
         }
 
         /** Shared short takes: dropped after 60 days unused, and the oldest go first above 300 MB. */
@@ -210,7 +226,8 @@ internal class DubResume(private val dir: File, private val now: () -> Long = Sy
         }
 
         /** Keeps the whole checkpoint store under a size limit by dropping the longest-untouched videos first. */
-        internal fun pruneStore(root: File, maxBytes: Long = STORE_MAX_BYTES, nowMs: Long = System.currentTimeMillis(), force: Boolean = false) {
+        internal fun pruneStore(root: File, maxBytes: Long = STORE_MAX_BYTES, nowMs: Long = System.currentTimeMillis(), force: Boolean = false,
+                                keep: File? = null) {
             if (!force && nowMs - lastStorePrune < STORE_PRUNE_EVERY_MS) return
             lastStorePrune = nowMs
             runCatching {
@@ -221,6 +238,7 @@ internal class DubResume(private val dir: File, private val now: () -> Long = Sy
                 var total = dirs.sumOf { it.second }
                 for ((dir, size, _) in dirs) {
                     if (total <= maxBytes) break
+                    if (dir == keep) continue
                     dir.deleteRecursively()
                     total -= size
                 }
