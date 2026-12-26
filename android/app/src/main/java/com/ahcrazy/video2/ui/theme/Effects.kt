@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,11 +61,26 @@ fun Modifier.pressScale(pressedScale: Float = .97f): Modifier = composed {
     }.graphicsLayer { scaleX = scale; scaleY = scale }
 }
 
-/** Fades and lifts content into place once, when it first appears. */
-fun Modifier.appear(delayMillis: Int = 0): Modifier = composed {
-    val progress = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { progress.animateTo(1f, tween(320, delayMillis = delayMillis, easing = FastOutSlowInEasing)) }
-    graphicsLayer { alpha = progress.value; translationY = (1f - progress.value) * 18.dp.toPx() }
+/** Keys of list rows that already faded in during this run, so a row that scrolls out and back in does not fade in a second time. */
+private val appeared = object : LinkedHashMap<Any, Unit>(64, .75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, Unit>?): Boolean = size > 400
+}
+
+/**
+ * Fades and lifts content into place once, when it first appears. In a list pass the row's [key]: a row that scrolls out of view and
+ * comes back is shown at once (before, every row faded in again each time it re-entered, which looked like flicker while scrolling),
+ * and a finished row keeps no layer.
+ */
+fun Modifier.appear(delayMillis: Int = 0, key: Any? = null): Modifier = composed {
+    val seen = remember(key) { key != null && appeared.containsKey(key) }
+    val progress = remember(key) { Animatable(if (seen) 1f else 0f) }
+    val finished by remember(progress) { derivedStateOf { progress.value >= 1f } }
+    LaunchedEffect(key) {
+        if (key != null) appeared[key] = Unit
+        if (!seen) progress.animateTo(1f, tween(320, delayMillis = delayMillis, easing = FastOutSlowInEasing))
+    }
+    if (finished) Modifier
+    else Modifier.graphicsLayer { alpha = progress.value; translationY = (1f - progress.value) * 18.dp.toPx() }
 }
 
 /** Slides a whole screen up into place with a soft spring (like a full player sheet opening). Runs once per appearance. */

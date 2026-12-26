@@ -37,6 +37,31 @@ class LibraryStoreTest {
         }
     }
 
+    @Test fun aPositionSavedSoonIsVisibleAtOnceAndWrittenOnFlush() {
+        withFiles { ctx ->
+            val library = LibraryStore(ctx)
+            val video = SavedVideo(id = "v", title = "V", sourceUrl = "", localPath = "/v.mp4", durationSec = 100.0)
+            library.add(video)
+            library.savePositionSoon(video, 33.0, null)
+            // The player and the library screen see it at once, without a write on the calling thread.
+            assertEquals(33.0, requireNotNull(library.byId("v")).lastPositionSec, 0.0)
+            library.flush()
+            val restored = requireNotNull(LibraryStore(ctx).byId("v"))
+            assertEquals(33.0, restored.lastPositionSec, 0.0)
+            assertEquals(100.0, requireNotNull(restored.durationSec), 0.0)
+            assertTrue(restored.lastPlayedAt > 0L)
+        }
+    }
+
+    @Test fun aPositionForAnUnknownVideoIsIgnored() {
+        withFiles { ctx ->
+            val library = LibraryStore(ctx)
+            library.savePositionSoon(SavedVideo(id = "gone", title = "Gone", sourceUrl = "", localPath = "/gone.mp4"), 5.0, 10.0)
+            library.flush()
+            assertNull(LibraryStore(ctx).byId("gone"))
+        }
+    }
+
     @Test fun deletingAnImportedPlaylistCannotDeleteTheWholeVideoDirectory() {
         withFiles { ctx ->
             val store = LibraryStore(ctx)

@@ -33,7 +33,10 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         // Frame statistics of the screen that was on when the app went to the background.
-        Thread { PerfTrace.flush() }.start()
+        Thread {
+            PerfTrace.flush()
+            runCatching { (application as Video2Application).library.flush() } // a playback position still waiting to be written
+        }.start()
     }
 
     override fun onNewIntent(intent: Intent) {
