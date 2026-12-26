@@ -16,7 +16,11 @@ import org.json.JSONObject
 /** One try against Gemini: the reply text, or an HTTP failure ([status] 0 means a network error or timeout). */
 sealed interface GeminiAttempt {
     data class Text(val value: String) : GeminiAttempt
-    data class Error(val status: Int, val body: String = "", val retryAfterMs: Long? = null) : GeminiAttempt
+    data class Error(val status: Int, val body: String = "", val retryAfterMs: Long? = null) : GeminiAttempt {
+        /** Google answered 200 but refused to write the text (its safety filter): asking the same text again will not help. */
+        val blocked: Boolean get() = status == 0 && body.startsWith(GeminiAttempt.BLOCKED_PREFIX)
+    }
+    companion object { const val BLOCKED_PREFIX = "blocked:" }
 }
 
 data class GeminiReply(val text: String, val model: String)
@@ -35,13 +39,27 @@ sealed interface GeminiTranslateEvent {
 /** Every Gemini key and model is parked (daily quota or a rejected key). Only now is another provider acceptable. */
 class GeminiExhaustedException(val retryInMs: Long?, message: String = "حصة جمناي خلصت لكل المفاتيح") : IllegalStateException(message)
 
-/** Gemini kept failing (overloaded or unreachable) well past the waits; progress is saved and a retry resumes. */
-class GeminiUnavailableException : IllegalStateException("جمناي مش بيرد دلوقتي — الترجمة محفوظة وتكمل من نفس المكان")
+/**
+ * Gemini kept failing (overloaded, unreachable or refusing the text) well past the waits; progress is saved and a retry resumes.
+ * [detail] is the last failure in plain words (status and a few words of Google's message, never a key), shown on the job card.
+ */
+class GeminiUnavailableException(val detail: String? = null) :
+    IllegalStateException("جمناي مش بيرد دلوقتي" + (detail?.takeIf { it.isNotBlank() }?.let { " (آخر رد: $it)" } ?: "") + " — الترجمة محفوظة وتكمل من نفس المكان")
 
 private const val MARGIN_MS = 500L
 internal const val GEMINI_TRANSLATE_PACE_MS = 6_500L
 private const val MAX_TRANSIENT = 14
+// A text Google's safety filter refused is refused by every model: a few of them is enough to know, no use asking 15 times.
+private const val MAX_BLOCKED = 4
+// Patient mode (the main translation): after this many transient failures in a row for one request every further try waits first,
+// 5 s more each time up to 45 s, so a Google hiccup of a few minutes does not use up all the tries in the first minute.
+private const val PATIENT_AFTER = 3
+private const val PATIENT_STEP_MS = 5_000L
+private const val PATIENT_MAX_MS = 45_000L
+// Patient mode: once one request gave up on Gemini, the other requests of the same job do not spend their own minutes on it.
+private const val DOWN_REST_MS = 5 * 60_000L
 private const val OTHER_REFUSAL_REST_MS = 10 * 60_000L
+private const val BLOCKED_REST_MS = 30_000L
 // A bare "Resource exhausted" is usually a per-minute token/request limit hit by the parallel workers, not a spent day:
 // it needs a longer streak and only a short rest, and a run where every lane rests briefly waits instead of giving up.
 private const val BARE_STREAK = 6
@@ -74,6 +92,8 @@ class GeminiTranslateRouter internal constructor(
     private val send: (secret: String, model: String, system: String, user: String) -> GeminiAttempt,
     /** An optional step (proofreading) must not sit in long waits: a wait longer than this gives up with [GeminiUnavailableException]. */
     private val maxWaitMs: Long = Long.MAX_VALUE,
+    /** true: waits with a visible countdown between tries once a request failed transiently three times in a row (see [PATIENT_AFTER]). */
+    private val patient: Boolean = false,
 ) {
     private val lock = Any()
     private val cooling = HashMap<Pair<Int, String>, Long>()
@@ -82,6 +102,8 @@ class GeminiTranslateRouter internal constructor(
     private val busyLanes = HashSet<Pair<Int, String>>()
     private var preferred = 0
     private var lastUsed: Pair<Int, String>? = null
+    @Volatile private var downUntil = 0L
+    @Volatile private var downNote: String? = null
 
     val keyCount: Int get() = secrets.size
 
@@ -145,16 +167,20 @@ class GeminiTranslateRouter internal constructor(
     /** Same rotation, parking and waiting, for a request the caller builds itself (audio transcription). */
     fun runWith(maxFailuresPerModel: Int = Int.MAX_VALUE, call: (secret: String, model: String) -> GeminiAttempt): GeminiReply {
         var transient = 0
+        var blocked = 0
+        var lastNote: String? = null
         // A model that failed this request [maxFailuresPerModel] times (on any keys) is left for the next model, so a
         // model that cannot do this request does not keep every key busy.
         val failures = HashMap<String, Int>()
         while (true) {
             check()
+            if (patient && wallClock() < downUntil) throw GeminiUnavailableException(downNote)
             ledger()?.takeIf { it.stageAtLimit(stage) }?.let {
                 throw GeminiExhaustedException(null, "وصلت للحد اليومي اللي حددته لـ${stage.ar} (${it.stageLimit(stage)} طلب)")
             }
+            if (patient && transient >= PATIENT_AFTER) patientPause(transient, lastNote)
             val skip = failures.filterValues { it >= maxFailuresPerModel }.keys
-            val pick = pick(skip) ?: if (skip.isNotEmpty()) throw GeminiUnavailableException() else {
+            val pick = pick(skip) ?: if (skip.isNotEmpty()) throw GeminiUnavailableException(lastNote) else {
                 // Every lane rests, but the soonest one comes back within minutes: wait for it (visible countdown) instead of stopping.
                 val back = pool.soonestLaneRetryMs(models)
                 if (back == null || back > MAX_WAIT_ALL_PARKED_MS || back > maxWaitMs) exhausted()
@@ -188,8 +214,16 @@ class GeminiTranslateRouter internal constructor(
                 }
                 is GeminiAttempt.Error -> {
                     failures.merge(pick.model, 1, Int::plus)
-                    onEvent(GeminiTranslateEvent.Failed(pick.key + 1, pick.model, errorNote(r)))
-                    if (handle(pick, r) == Outcome.TRANSIENT && ++transient > MAX_TRANSIENT) throw GeminiUnavailableException()
+                    lastNote = errorNote(r)
+                    onEvent(GeminiTranslateEvent.Failed(pick.key + 1, pick.model, lastNote))
+                    when (handle(pick, r)) {
+                        Outcome.TRANSIENT -> if (++transient > MAX_TRANSIENT) {
+                            if (patient) { downNote = lastNote; downUntil = wallClock() + DOWN_REST_MS }
+                            throw GeminiUnavailableException(lastNote)
+                        }
+                        Outcome.BLOCKED -> if (++blocked >= MAX_BLOCKED) throw GeminiUnavailableException(lastNote)
+                        else -> {}
+                    }
                 }
             }
         }
@@ -205,7 +239,21 @@ class GeminiTranslateRouter internal constructor(
         return if (r.status == 0) clean.ifBlank { "no answer (network or empty reply)" } else "HTTP ${r.status} $clean"
     }
 
-    private enum class Outcome { PARKED, COOLED, TRANSIENT }
+    private enum class Outcome { PARKED, COOLED, TRANSIENT, BLOCKED }
+
+    /** The wait before the next try after [failed] transient failures in a row, with the usual countdown on the job card. */
+    private fun patientPause(failed: Int, note: String?) {
+        val pause = minOf(PATIENT_STEP_MS * (failed - PATIENT_AFTER + 1), PATIENT_MAX_MS)
+        if (pause > maxWaitMs) throw GeminiUnavailableException(note)
+        val until = wallClock() + pause
+        val shown = lastUsed
+        while (wallClock() < until) {
+            check()
+            onEvent(GeminiTranslateEvent.Waiting(((until - wallClock() + 999) / 1000).toInt().coerceAtLeast(1),
+                (shown?.first ?: 0) + 1, keyCount, shown?.second ?: models.first(), busy = true))
+            sleep(minOf(1_000L, until - wallClock()).coerceAtLeast(1L))
+        }
+    }
 
     private fun handle(pick: Pick, r: GeminiAttempt.Error): Outcome {
         val lane = pick.key to pick.model
@@ -216,6 +264,8 @@ class GeminiTranslateRouter internal constructor(
             fun parkKey(untilMs: Long) = models.forEach { parkQuota(pick.key, it, untilMs, "project") }
             fun parkRejectedKey(untilMs: Long) = models.forEach { pool.parkLane(pick.key, it, untilMs) }
             when {
+                // Google's filter refused this text (HTTP 200, no text): rest this lane a little, count it, and stop soon.
+                r.blocked -> { cooling[lane] = now + BLOCKED_REST_MS; Outcome.BLOCKED }
                 r.status == 429 -> {
                     val q = geminiQuota(errorDetails(r.body), r.retryAfterMs)
                     val textDaily = r.body.contains("PerDay", true) || r.body.contains("limit: 0")

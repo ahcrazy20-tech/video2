@@ -136,6 +136,70 @@ class GeminiTranslateRouterTest {
         try { r.run("s", "u"); fail("expected unavailable") } catch (e: GeminiUnavailableException) { assertFalse(waits.isEmpty()) }
     }
 
+    private fun patientRouter(keys: Int = 1, models: List<String> = listOf("big"), calls: MutableList<String>? = null,
+                              send: (String, String) -> GeminiAttempt) =
+        GeminiTranslateRouter(
+            secrets = (1..keys).map { "secret$it" }, models = models,
+            pool = GeminiKeyPool((1..keys).map { "k$it" }, wallClock = { now }, persist = { persisted += it }),
+            paceMs = 0, wallClock = { now }, sleep = { waits += it; now += it }, onEvent = { events += it }, patient = true,
+            send = { secret, model, _, _ -> calls?.add("$secret/$model"); send(secret, model) })
+
+    private val overloaded = GeminiAttempt.Error(503, """{"error":{"message":"The model is overloaded. Please try again later."}}""")
+
+    // Fifteen keys, so every try finds a lane that is not resting: the only waits left are the ones patient mode adds.
+    @Test fun patientModeWaitsBetweenTriesAfterThreeFailuresInARow() {
+        var calls = 0
+        val r = patientRouter(keys = 15) { _, _ -> if (++calls <= 5) overloaded else GeminiAttempt.Text("ok") }
+        assertEquals("ok", r.run("s", "u").text)
+        assertEquals(6, calls)
+        // The 4th, 5th and 6th tries each came after a countdown of 5, 10 and 15 s.
+        assertEquals(30_000L, waits.sum())
+        assertTrue(events.any { it is GeminiTranslateEvent.Waiting && it.busy })
+    }
+
+    @Test fun patientModeGivesGoogleSixMinutesBeforeSayingItIsUnavailableAndNamesTheLastAnswer() {
+        val r = patientRouter(keys = 15) { _, _ -> overloaded }
+        val e = try { r.run("s", "u"); fail("expected unavailable"); return } catch (e: GeminiUnavailableException) { e }
+        assertEquals(360_000L, waits.sum())
+        assertTrue(e.message!!, e.message!!.contains("HTTP 503 The model is overloaded"))
+        assertEquals("HTTP 503 The model is overloaded. Please try again later.", e.detail)
+    }
+
+    @Test fun aRouterThatIsNotPatientUsesItsFifteenTriesAtOnce() {
+        val r = GeminiTranslateRouter(
+            secrets = (1..15).map { "secret$it" }, models = listOf("big"),
+            pool = GeminiKeyPool((1..15).map { "k$it" }, wallClock = { now }), paceMs = 0,
+            wallClock = { now }, sleep = { waits += it; now += it }, send = { _, _, _, _ -> overloaded })
+        try { r.run("s", "u"); fail("expected unavailable") } catch (e: GeminiUnavailableException) { assertEquals(0L, waits.sum()) }
+    }
+
+    @Test fun onceOneRequestGaveUpTheOthersOfTheSameJobDoNotSpendMinutesOnGeminiToo() {
+        val sent = mutableListOf<String>()
+        val r = patientRouter(keys = 15, calls = sent) { _, _ -> GeminiAttempt.Error(500, "boom") }
+        runCatching { r.run("s", "u") }
+        val before = sent.size
+        val waitedBefore = waits.sum()
+        try { r.run("s", "u"); fail("expected unavailable") } catch (e: GeminiUnavailableException) { assertEquals("HTTP 500 boom", e.detail) }
+        assertEquals("no new request", before, sent.size)
+        assertEquals("no new wait", waitedBefore, waits.sum())
+        now += 6 * 60_000L // Google has had its rest: Gemini is asked again
+        runCatching { r.run("s", "u") }
+        assertTrue(sent.size > before)
+    }
+
+    @Test fun aTextGoogleFilterRefusesStopsAfterFourAnswersWithoutLongWaits() {
+        val sent = mutableListOf<String>()
+        val r = patientRouter(keys = 2, models = listOf("big", "lite"), calls = sent) { _, _ -> GeminiAttempt.Error(0, "blocked: content_filter") }
+        val e = try { r.run("s", "u"); fail("expected unavailable"); return } catch (e: GeminiUnavailableException) { e }
+        assertEquals(4, sent.size)
+        assertTrue(e.message!!, e.message!!.contains("blocked: content_filter"))
+        assertTrue("waited ${waits.sum()} ms", waits.sum() < 60_000L)
+    }
+
+    @Test fun anUnavailableMessageWithNoReasonStaysTheOldOne() {
+        assertEquals("جمناي مش بيرد دلوقتي — الترجمة محفوظة وتكمل من نفس المكان", GeminiUnavailableException().message)
+    }
+
     @Test fun statusLinesShowKeyModelCountdownAndProgress() {
         assertEquals("جمناي · مفتاح 2 من 3 · m · خلص 60 من 300 سطر", geminiStatusText(GeminiTranslateEvent.Using(2, 3, "m"), 60, 300))
         assertTrue(geminiStatusText(GeminiTranslateEvent.Waiting(42, 1, 2, "m", busy = false), 10, 30)!!.contains("42 ثانية"))
