@@ -4,6 +4,9 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import com.ahcrazy.video2.core.media.AudioChoice
+import com.ahcrazy.video2.core.media.AudioTrackInfo
+import com.ahcrazy.video2.core.media.AudioTrackPolicy
 import com.ahcrazy.video2.core.util.SubtitleText
 import java.io.File
 import java.nio.ByteBuffer
@@ -20,26 +23,42 @@ object AudioExtractor {
     private const val MAX_PART_US = 10 * 60 * 1_000_000L
     private const val MAX_PART_BYTES = 20L * 1024 * 1024
 
-    fun extract(input: File, outDir: File, checkCancelled: () -> Unit): List<AudioPart> =
-        extractParts(input, outDir, MAX_PART_US, MAX_PART_BYTES, checkCancelled)
+    fun extract(input: File, outDir: File, choice: AudioChoice? = null, checkCancelled: () -> Unit): List<AudioPart> =
+        extractParts(input, outDir, MAX_PART_US, MAX_PART_BYTES, checkCancelled, choice = choice)
 
     /** Big parts (about 15 minutes) for Gemini, which counts requests, not minutes; small enough to stay under its 20 MB request cap. */
-    fun extractLarge(input: File, outDir: File, checkCancelled: () -> Unit): List<AudioPart> =
-        extractParts(input, outDir, 15 * 60 * 1_000_000L, 13L * 1024 * 1024, checkCancelled)
+    fun extractLarge(input: File, outDir: File, choice: AudioChoice? = null, checkCancelled: () -> Unit): List<AudioPart> =
+        extractParts(input, outDir, 15 * 60 * 1_000_000L, 13L * 1024 * 1024, checkCancelled, choice = choice)
 
     /** The whole audio track as one m4a file (for «صوت فقط»); the result is a single part. */
-    fun extractWhole(input: File, outDir: File, checkCancelled: () -> Unit): AudioPart =
-        extractParts(input, outDir, Long.MAX_VALUE, Long.MAX_VALUE, checkCancelled).first()
+    fun extractWhole(input: File, outDir: File, choice: AudioChoice? = null, checkCancelled: () -> Unit): AudioPart =
+        extractParts(input, outDir, Long.MAX_VALUE, Long.MAX_VALUE, checkCancelled, choice = choice).first()
 
     /** Just the audio between [fromSec] and [toSec] (one small file), for re-transcribing a stretch the first pass left empty. */
-    fun extractWindow(input: File, outDir: File, fromSec: Double, toSec: Double, checkCancelled: () -> Unit): AudioPart? =
+    fun extractWindow(input: File, outDir: File, fromSec: Double, toSec: Double, choice: AudioChoice? = null, checkCancelled: () -> Unit): AudioPart? =
         runCatching {
-            extractParts(input, outDir, Long.MAX_VALUE, Long.MAX_VALUE, checkCancelled,
+            extractParts(input, outDir, Long.MAX_VALUE, Long.MAX_VALUE, checkCancelled, choice = choice,
                 fromUs = (fromSec * 1_000_000).toLong(), toUs = (toSec * 1_000_000).toLong()).firstOrNull()
         }.getOrNull()
 
+    /** The audio track to read: the first one, unless the file carries several languages and [choice] says which one matters. */
+    private fun pickAudioTrack(extractor: MediaExtractor, choice: AudioChoice?): Int? {
+        val infos = (0 until extractor.trackCount).mapNotNull { i ->
+            val format = extractor.getTrackFormat(i)
+            if (format.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") != true) null
+            else AudioTrackInfo(i, if (format.containsKey(MediaFormat.KEY_LANGUAGE)) format.getString(MediaFormat.KEY_LANGUAGE) else null,
+                if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 0)
+        }
+        val picked = AudioTrackPolicy.pick(infos, choice)
+        if (picked != null && infos.size > 1 && picked != infos.first().index) {
+            val chosen = infos.first { it.index == picked }
+            DiagLog.log("transcribe", "audio: the file has ${infos.size} audio tracks (${infos.joinToString { it.language ?: "?" }}), reading track ${picked} (${chosen.language ?: "?"})")
+        }
+        return picked
+    }
+
     private fun extractParts(input: File, outDir: File, maxPartUs: Long, maxPartBytes: Long, checkCancelled: () -> Unit,
-                             fromUs: Long = 0L, toUs: Long = Long.MAX_VALUE): List<AudioPart> {
+                             fromUs: Long = 0L, toUs: Long = Long.MAX_VALUE, choice: AudioChoice? = null): List<AudioPart> {
         outDir.mkdirs()
         // Playlists are joined into one file by HlsAudioJoin before they get here; the platform must never open one itself.
         if (input.extension.equals("m3u8", ignoreCase = true)) throw IllegalStateException("قائمة HLS لازم تتجمع في ملف صوت واحد الأول")
@@ -67,9 +86,7 @@ object AudioExtractor {
                 val extractor = MediaExtractor()
                 try {
                     extractor.setDataSource(source.absolutePath)
-                    val index = (0 until extractor.trackCount).firstOrNull {
-                        extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-                    } ?: throw IllegalStateException("الملف مفيهوش مسار صوت قابل للاستخراج")
+                    val index = pickAudioTrack(extractor, choice) ?: throw IllegalStateException("الملف مفيهوش مسار صوت قابل للاستخراج")
                     extractor.selectTrack(index)
                     val format = extractor.getTrackFormat(index)
                     // HLS segments may restart their clock, so time each one from its first sample.
