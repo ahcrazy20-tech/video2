@@ -158,7 +158,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     var geminiPool by remember { mutableStateOf<GeminiKeyPool?>(null) }
     var lanePanel by remember { mutableStateOf<TtsProgress?>(null) }
     var keyInfos by remember { mutableStateOf<List<GeminiKeyInfo>>(emptyList()) }
-    fun refreshSaved() { savedSteps = DubResume.forVideo(ctx, video.id).analysisSteps() }
+    suspend fun countSavedSteps() = withContext(Dispatchers.IO) { DubResume.forVideo(ctx, video.id).analysisSteps() }
+    fun refreshSaved() { scope.launch { savedSteps = countSavedSteps() } }
     var geminiKeyError by remember { mutableStateOf<String?>(null) }
     var geminiMedia by remember { mutableStateOf<GeminiDubMedia?>(null) }
     var geminiInputError by remember { mutableStateOf<String?>(null) }
@@ -228,8 +229,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             geminiInputError = media?.exceptionOrNull()?.dubMessage(ar)
             sourceError = subtitles.exceptionOrNull()?.dubMessage(ar)
             androidError = voices.exceptionOrNull()?.dubMessage(ar)
+            savedSteps = countSavedSteps()
             loading = false
-            refreshSaved()
             savedLangs = DubLanguages.list(library, video.id).map { it.code to (SubLang.entries.firstOrNull { l -> l.code == it.code }?.nameAr ?: it.code) }
         }
     }

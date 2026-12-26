@@ -36,8 +36,8 @@ class CloudTranslationTest {
         try {
             runBlocking {
                 CloudSpeed.mapParallel((0 until 20).toList(), 2) { _, v ->
-                    started.incrementAndGet()
-                    if (v == 0) throw IllegalStateException("boom")
+                    // Whichever item gets to run first fails. Item 0 may have to wait for its turn behind the others, even until last.
+                    if (started.incrementAndGet() == 1) throw IllegalStateException("boom")
                     Thread.sleep(40)
                     finished += v
                 }

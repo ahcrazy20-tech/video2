@@ -11,12 +11,15 @@ import androidx.activity.enableEdgeToEdge
 import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.core.util.IncomingLink
 import com.ahcrazy.video2.core.model.SavedVideo
+import com.ahcrazy.video2.core.util.StartReport
+import com.ahcrazy.video2.data.MainWatch
 import com.ahcrazy.video2.data.PerfTrace
 import com.ahcrazy.video2.ui.Video2Root
 import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        PerfTrace.mark(StartReport.OPENING)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -30,8 +33,19 @@ class MainActivity : ComponentActivity() {
         PerfTrace.trackFrames(window)
     }
 
+    override fun onStart() {
+        super.onStart()
+        MainWatch.start()
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        MainWatch.touched()
+    }
+
     override fun onStop() {
         super.onStop()
+        MainWatch.stop()
         // Frame statistics of the screen that was on when the app went to the background.
         Thread {
             PerfTrace.flush()

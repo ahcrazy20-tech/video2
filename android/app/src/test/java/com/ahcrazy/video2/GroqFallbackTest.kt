@@ -511,6 +511,20 @@ class GroqFallbackTest {
         assertTrue(mid.exists() && fresh.exists())
     }
 
+    @Test fun theVideoThatIsBeingOpenedIsNeverTheOneDropped() {
+        val root = temp.newFolder("store")
+        fun video(name: String, age: Long) = File(root, name).apply {
+            mkdirs()
+            File(this, "take-x.wav").apply { writeBytes(ByteArray(600)); setLastModified(System.currentTimeMillis() - age) }
+        }
+        val opened = video("opened", 5_000_000)
+        val mid = video("mid", 3_000_000)
+        val fresh = video("fresh", 1_000)
+        DubResume.pruneStore(root, maxBytes = 1_300, force = true, keep = opened)
+        assertTrue(opened.exists() && fresh.exists())
+        assertFalse(mid.exists())
+    }
+
     @Test fun quotaWaitStepsStayInsideTheAllowedChoices() {
         assertEquals(60, com.ahcrazy.video2.core.dubbing.stepQuotaWait(30, up = true))
         assertEquals(5, com.ahcrazy.video2.core.dubbing.stepQuotaWait(5, up = false))
