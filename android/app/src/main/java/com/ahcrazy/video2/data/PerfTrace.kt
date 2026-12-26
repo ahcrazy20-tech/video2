@@ -66,11 +66,23 @@ object PerfTrace {
         runCatching {
             window.addOnFrameMetricsAvailableListener({ _, metrics, _ ->
                 // The metrics object is reused by the system: read it here and keep only the number.
-                tally.add(screen, metrics.getMetric(FrameMetrics.TOTAL_DURATION) / 1_000_000.0)
+                tally.add(screen, metrics.getMetric(FrameMetrics.TOTAL_DURATION) / 1_000_000.0) { phaseText(metrics) }
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastReport > REPORT_EVERY_MS) { lastReport = now; write(tally.report()) }
             }, Handler(thread.looper))
         }.onFailure { DiagLog.log("perf", "frame statistics unavailable", it) }
+    }
+
+    /**
+     * Where the time of one frame went, in ms: input, animation, layout (measure), draw (recording the drawing), sync (handing it to the
+     * render thread) and the commands plus buffer swap (the render thread's own part). The tell-tale of a slow frame: layout or draw big
+     * means the app's own screen code, commands or swap big means too much to paint.
+     */
+    private fun phaseText(m: FrameMetrics): String {
+        fun ms(metric: Int) = (m.getMetric(metric) / 1_000_000L).toString()
+        return "input ${ms(FrameMetrics.INPUT_HANDLING_DURATION)}, animation ${ms(FrameMetrics.ANIMATION_DURATION)}, " +
+            "layout ${ms(FrameMetrics.LAYOUT_MEASURE_DURATION)}, draw ${ms(FrameMetrics.DRAW_DURATION)}, sync ${ms(FrameMetrics.SYNC_DURATION)}, " +
+            "commands ${ms(FrameMetrics.COMMAND_ISSUE_DURATION)}, swap ${ms(FrameMetrics.SWAP_BUFFERS_DURATION)}"
     }
 
     /** The screen the next frames belong to ("library", "player", ...). The old screen's numbers are written when it has enough frames. */

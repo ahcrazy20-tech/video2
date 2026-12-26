@@ -65,4 +65,15 @@ class DubStepsTest {
         assertTrue(usedIn("DubSteps.prefetch(").containsAll(listOf("DubbingSheet.kt", "HeadlessDub.kt")))
         assertTrue(usedIn("DubSteps.renderWithRepair(").containsAll(listOf("DubbingSheet.kt", "HeadlessDub.kt")))
     }
+
+    /** The sheet runs the dub on the main thread; listing, cutting and saving the voices there stalled the screen between frames. */
+    @Test fun theVoicePrefetchHopsOffTheMainThreadAndNeverReadsAudioToCheckForIt() {
+        val root = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
+        val dir = File(root, "com/ahcrazy/video2/data/dubbing")
+        assertTrue("withContext(Dispatchers.IO) { prefetchLanes(" in File(dir, "DubSteps.kt").readText())
+        val session = File(dir, "GeminiDubSession.kt").readText()
+        val listing = session.substringAfter("internal suspend fun prefetchSpeech(").substringBefore("val batched")
+        assertTrue("store.has(take)" in listing)
+        assertTrue("takeOrNull" !in listing)
+    }
 }
