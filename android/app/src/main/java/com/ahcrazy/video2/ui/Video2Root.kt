@@ -43,6 +43,7 @@ import com.ahcrazy.video2.core.model.DownloadJob
 import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.core.model.TranslationJob
+import com.ahcrazy.video2.data.PerfTrace
 import com.ahcrazy.video2.ui.browser.BrowserScreen
 import com.ahcrazy.video2.ui.browser.BrowserSession
 import com.ahcrazy.video2.ui.browser.BrowserSessionStore
@@ -56,7 +57,7 @@ import com.ahcrazy.video2.ui.settings.SettingsScreen
 import com.ahcrazy.video2.ui.theme.V2
 import com.ahcrazy.video2.ui.theme.Video2Theme
 import com.ahcrazy.video2.ui.theme.Video2Appearance
-import com.ahcrazy.video2.ui.theme.galaxyBackground
+import com.ahcrazy.video2.ui.theme.GalaxySky
 import com.ahcrazy.video2.ui.theme.KadrSplash
 import com.ahcrazy.video2.ui.theme.screenEnter
 import com.ahcrazy.video2.ui.translate.ConversionScreen
@@ -78,7 +79,19 @@ fun Video2Root() {
     val appearance by app.settings.appearance.collectAsStateWithLifecycle(initialValue = "galaxy")
     var tab by rememberSaveable { mutableStateOf(AppTab.BROWSER) }
     val tabState = rememberSaveableStateHolder()
-    var locked by remember { mutableStateOf(app.settings.hasAppPassword()) }
+    // "Is a password set" comes from a plain flag, so the first frame does not wait for the Keystore (opening the encrypted store takes a
+    // noticeable moment). On the first start after an update the flag does not exist yet: the encrypted store is asked once, off the
+    // main thread, and nothing is shown behind the splash until the answer is in.
+    val savedLockFlag = remember { app.settings.appPasswordFlag() }
+    var lockKnown by remember { mutableStateOf(savedLockFlag != null) }
+    var locked by remember { mutableStateOf(savedLockFlag ?: false) }
+    LaunchedEffect(Unit) {
+        if (!lockKnown) {
+            locked = withContext(Dispatchers.IO) { app.settings.refreshAppPasswordFlag() }
+            lockKnown = true
+        }
+    }
+    val unlocked = lockKnown && !locked
     var playingVideo by remember { mutableStateOf<SavedVideo?>(null) }
     var startAtSec by remember { mutableStateOf<Double?>(null) }
     var playingStream by remember { mutableStateOf<BrowserStream?>(null) }
@@ -123,11 +136,26 @@ fun Video2Root() {
     }
     val scope = rememberCoroutineScope()
     var splash by rememberSaveable { mutableStateOf(true) }
+    // Which screen the frame statistics (`perf:` lines of the diagnostics log) belong to.
+    val screenName = when {
+        splash -> "splash"
+        !unlocked -> "lock"
+        dubTarget != null -> "dubsheet"
+        playingVideo != null || playingStream != null -> "player"
+        reviewJob != null -> "review"
+        showConvert -> "convert"
+        showDubControl -> "dubcontrol"
+        else -> tab.name.lowercase()
+    }
+    LaunchedEffect(screenName) { withContext(Dispatchers.Default) { PerfTrace.setScreen(screenName) } }
 
     Video2Theme(rtl = ar, appearance = Video2Appearance.fromStored(appearance)) {
-        Box(Modifier.fillMaxSize().galaxyBackground()) {
-            if (!locked) UpdatePrompt(ar)
+        Box(Modifier.fillMaxSize()) {
+            // The sky stands still while a video plays: the player covers it and nothing should be redrawn behind it.
+            GalaxySky(Modifier.fillMaxSize(), animate = playingVideo == null && playingStream == null)
+            if (unlocked) UpdatePrompt(ar)
             when {
+                !lockKnown -> Unit
                 locked -> LockScreen(ar, onUnlock = { locked = false })
                 playingVideo != null || playingStream != null -> Box(Modifier.fillMaxSize().screenEnter(fade = false)) { androidx.compose.runtime.key(playingVideo?.id) { PlayerScreen(
                     video = playingVideo, streamUrl = playingStream?.media?.url, streamTitle = playingStream?.media?.title, ar = ar,
@@ -176,11 +204,16 @@ fun Video2Root() {
                     }
                 }
             }
-            IncomingLinkHost(ar, active = !locked, bannerAllowed = !locked && playingVideo == null && playingStream == null,
+            IncomingLinkHost(ar, active = unlocked, bannerAllowed = unlocked && playingVideo == null && playingStream == null,
                 onOpenBrowser = { url -> browserUrl = url; tab = AppTab.BROWSER; playingVideo = null; playingStream = null },
                 onOpenDownloads = { tab = AppTab.DOWNLOADS })
-            if (splash) KadrSplash { splash = false }
-            if (!locked) dubTarget?.let { v -> androidx.compose.runtime.key(v.id) {
+            if (splash) KadrSplash {
+                splash = false
+                PerfTrace.mark("splash gone")
+                PerfTrace.reportStart(com.ahcrazy.video2.BuildConfig.BUILD_REF)
+                activity.reportFullyDrawn()
+            }
+            if (unlocked) dubTarget?.let { v -> androidx.compose.runtime.key(v.id) {
                 DubbingSheet(v, ar, onOpenSettings = { dubTarget = null; showDubControl = false; selectTab(AppTab.SETTINGS) },
                     onOpenGeminiSettings = { dubTarget = null; showDubControl = false; apiKeyRequest = "gemini"; selectTab(AppTab.SETTINGS) },
                     preferGemini = dubPreferGemini, autoStart = dubAutoStart) {

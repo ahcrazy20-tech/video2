@@ -171,12 +171,25 @@ class AppSettings(private val ctx: Context) {
     fun setAppPassword(pw: String): Boolean {
         if (pw.trim().length < 4) return false
         secrets.edit().putString("app-password-hash", sha256(pw.trim())).apply()
+        lockFlag.edit().putBoolean("set", true).apply()
         return true
     }
     fun hasAppPassword(): Boolean = secrets.contains("app-password-hash")
     fun checkAppPassword(pw: String): Boolean =
         secrets.getString("app-password-hash", null) == sha256(pw.trim())
-    fun removeAppPassword() { secrets.edit().remove("app-password-hash").apply() }
+    fun removeAppPassword() {
+        secrets.edit().remove("app-password-hash").apply()
+        lockFlag.edit().putBoolean("set", false).apply()
+    }
+
+    // A plain "is a password set" flag beside the encrypted hash. The first screen needs this answer, and opening the encrypted store
+    // (Keystore key + Tink) takes a noticeable moment on the main thread; the hash itself stays encrypted, the flag only decides
+    // whether the lock screen is shown.
+    private val lockFlag by lazy { ctx.getSharedPreferences("app-lock-flag", Context.MODE_PRIVATE) }
+    /** Whether a password is set, or null on the first start after an update (ask [refreshAppPasswordFlag] off the main thread). */
+    fun appPasswordFlag(): Boolean? = lockFlag.takeIf { it.contains("set") }?.getBoolean("set", false)
+    /** Reads the encrypted store (slow) and remembers the answer in the plain flag. Never call it on the main thread. */
+    fun refreshAppPasswordFlag(): Boolean = hasAppPassword().also { lockFlag.edit().putBoolean("set", it).apply() }
 
     private fun sha256(s: String): String =
         MessageDigest.getInstance("SHA-256").digest(s.toByteArray())

@@ -1,0 +1,22 @@
+# Baseline profile of Kadr. ART compiles every class and method listed here ahead of time, so the app starts and scrolls
+# without first running them in the interpreter / JIT (the usual cost of a cold start). The code is not shrunk or renamed (no R8),
+# so the app's own package can be listed with wildcards instead of a recorded list. The Compose, Media3 and other AndroidX
+# libraries add their own profiles when the build merges them.
+#
+# Format: flags (H hot, S startup, P post-startup) + class descriptor + "->" + method pattern. "**" matches across packages.
+
+# What every start and every tab touches.
+HSPLcom/ahcrazy/video2/Video2Application;->**(**)**
+HSPLcom/ahcrazy/video2/MainActivity;->**(**)**
+HSPLcom/ahcrazy/video2/ui/**;->**(**)**
+HSPLcom/ahcrazy/video2/core/model/**;->**(**)**
+HSPLcom/ahcrazy/video2/core/util/**;->**(**)**
+HSPLcom/ahcrazy/video2/data/AppSettings**;->**(**)**
+HSPLcom/ahcrazy/video2/data/LibraryStore**;->**(**)**
+HSPLcom/ahcrazy/video2/data/DownloadManager**;->**(**)**
+HSPLcom/ahcrazy/video2/data/DiagLog**;->**(**)**
+
+# The rest of the app's code (translation, dubbing, offline engines, player services): compiled too, after the start.
+HPLcom/ahcrazy/video2/**;->**(**)**
+
+Lcom/ahcrazy/video2/**;

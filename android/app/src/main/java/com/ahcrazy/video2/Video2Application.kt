@@ -53,6 +53,7 @@ class Video2Application : Application() {
         super.onCreate()
         // The offline voice model runs in its own process (":tts"); it needs none of the app's stores.
         if (isVoiceProcess()) return
+        com.ahcrazy.video2.data.PerfTrace.mark("application")
         com.ahcrazy.video2.data.DiagLog.init(this)
         Thread { runCatching { com.ahcrazy.video2.data.CrashTrail.report(this) } }.start()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -103,6 +104,7 @@ class Video2Application : Application() {
                 }
             }
         }
+        com.ahcrazy.video2.data.PerfTrace.mark("application ready")
     }
 }
 fun android.app.Activity.app(): Video2Application = application as Video2Application

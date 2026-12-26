@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
@@ -133,17 +134,18 @@ fun KadrSplash(onDone: () -> Unit) {
     val fade = remember { Animatable(1f) }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.coroutineScope {
-            launch { spin.animateTo(1f, tween(1250, easing = FastOutSlowInEasing)) }
-            launch { pop.animateTo(1f, spring(dampingRatio = .55f, stiffness = Spring.StiffnessLow)) }
+            launch { spin.animateTo(1f, tween(650, easing = FastOutSlowInEasing)) }
+            launch { pop.animateTo(1f, spring(dampingRatio = .55f, stiffness = Spring.StiffnessMediumLow)) }
         }
-        fade.animateTo(0f, tween(320))
+        fade.animateTo(0f, tween(200))
         onDone()
     }
     val accent = V2.Accent
     val mint = V2.Mint
     val bg = V2.Bg
     androidx.compose.foundation.layout.Box(
-        Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }.background(bg).pointerInput(Unit) {},
+        // A tap skips it. It is about 0.9 s long (it was 1.6 s: every start waited for it).
+        Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }.background(bg).pointerInput(Unit) { detectTapGestures { onDone() } },
         contentAlignment = androidx.compose.ui.Alignment.Center) {
         Canvas(Modifier.size(170.dp).graphicsLayer { rotationZ = spin.value * 360f; scaleX = pop.value; scaleY = pop.value }) {
             val stroke = 6.dp.toPx()
