@@ -266,13 +266,29 @@ class ChatClient(private val http: OkHttpClient = OkHttpClient.Builder()
                 if (res.isSuccessful) {
                     val reply = runCatching { JSONObject(text).getJSONArray("choices").getJSONObject(0)
                         .getJSONObject("message").getString("content") }.getOrNull()
-                    // An empty or malformed 200 is treated like a hiccup, not a translation.
-                    if (reply.isNullOrBlank()) GeminiAttempt.Error(0, "empty reply") else GeminiAttempt.Text(reply)
+                    // An empty or malformed 200 is treated like a hiccup, not a translation, but its reason is kept.
+                    if (reply.isNullOrBlank()) emptyReply(text) else GeminiAttempt.Text(reply)
                 } else GeminiAttempt.Error(res.code, text.take(4000), com.ahcrazy.video2.core.media.retryAfterMillis(res.header("Retry-After")))
             }
         } catch (e: java.io.IOException) {
             val timedOut = e is java.net.SocketTimeoutException || e.message.equals("timeout", ignoreCase = true)
             GeminiAttempt.Error(0, if (timedOut && timeoutMs != null) "no answer within ${timeoutMs / 1000} s" else e.message.orEmpty())
+        }
+    }
+
+    /**
+     * A 200 that holds no text. Google says why in `finish_reason` (`content_filter` = its safety filter refused this text, `length`,
+     * `stop` with nothing written ...): that goes into the note, and a refusal by the filter is marked [GeminiAttempt.Error.blocked].
+     */
+    internal fun emptyReply(responseBody: String): GeminiAttempt.Error {
+        val choice = runCatching { JSONObject(responseBody).getJSONArray("choices").getJSONObject(0) }.getOrNull()
+        val finish = choice?.optString("finish_reason").orEmpty()
+        val promptBlock = runCatching { JSONObject(responseBody).optJSONObject("prompt_feedback")?.optString("block_reason").orEmpty() }.getOrDefault("")
+        return when {
+            finish.equals("content_filter", true) || finish.equals("safety", true) || promptBlock.isNotBlank() ->
+                GeminiAttempt.Error(0, GeminiAttempt.BLOCKED_PREFIX + " " + (promptBlock.ifBlank { finish }))
+            choice == null -> GeminiAttempt.Error(0, "empty reply (no choices in the answer)")
+            else -> GeminiAttempt.Error(0, "empty reply" + if (finish.isNotBlank()) " (finish_reason=$finish)" else "")
         }
     }
 
@@ -306,6 +322,8 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
                               effort: String? = GeminiThinking.forStage(stage),
                               attemptTimeoutMs: Long? = null,
                               trace: ((String) -> Unit)? = null,
+                              /** true: the main translation waits (with a countdown) between tries once Gemini failed three times in a row. */
+                              patient: Boolean = false,
                               // Last on purpose: callers pass their status handler as the trailing lambda.
                               onEvent: (GeminiTranslateEvent) -> Unit = {}): GeminiTranslateRouter {
         val keys = AppSettings.geminiSlots.mapNotNull { slot -> settings.getKey(slot)?.let { slot to it } }.distinctBy { it.second }
@@ -315,7 +333,7 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
         // best model's quota for translation. Keys are used round-robin so the nine projects' quotas wear evenly.
         val chain = models ?: if (stage == UsageStage.DUB_ANALYSIS) ModelChain.liteFirst("gemini") else ModelChain.modelsFor("gemini", "gemini-3.8-flash")
         return GeminiTranslateRouter(keys.map { it.second }, chain, pool, paceMs = paceMs,
-            check = check, onEvent = onEvent, stage = stage, spread = true, maxWaitMs = maxWaitMs,
+            check = check, onEvent = onEvent, stage = stage, spread = true, maxWaitMs = maxWaitMs, patient = patient,
             send = { secret, model, system, user ->
                 val started = System.nanoTime()
                 chat.geminiAttempt(secret, model, system, user, effort, attemptTimeoutMs).also { result ->
@@ -349,10 +367,12 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
         // Gemini ran out of quota: keyed providers may still help, but MyMemory (5K words/day, per line) must never be the
         // reason a job fails; the job stops with Gemini's own message and resumes from its checkpoint later.
         var geminiOut: GeminiExhaustedException? = null
+        // Gemini kept failing (overloaded, unreachable, refusing the text): the same rule, the user's choice decides.
+        var geminiDown: GeminiUnavailableException? = null
         val usable = order.filter { it.supportedOnAndroid &&
             if (it.keyId == null) allowKeyless || it != TranslatorProvider.MYMEMORY else settings.hasKey(it.id) }
         for (p in usable) {
-            if (p == TranslatorProvider.MYMEMORY && geminiOut != null) continue
+            if (p == TranslatorProvider.MYMEMORY && (geminiOut != null || geminiDown != null)) continue
             try {
                 if (p == TranslatorProvider.GEMINI && gemini != null && gemini.hasKeys)
                     return translateWithGemini(gemini, cues, source, target, context, usage)
@@ -360,14 +380,16 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
             }
             // Gemini keeps the batch: a misaligned reply is retried by the caller in smaller halves, not handed to Groq.
             catch (e: AlignmentException) { if (p == TranslatorProvider.GEMINI && gemini != null && cues.size > 1) throw e; misaligned = true; last = e }
-            // Gemini is only overloaded/unreachable after many waits: stop here (progress is saved) instead of spilling to Groq.
-            catch (e: GeminiUnavailableException) { throw e }
+            // Gemini is only overloaded/unreachable after many waits: stop here (progress is saved) unless the user chose to go on
+            // with the other keyed providers (never MyMemory), like after a spent quota.
+            catch (e: GeminiUnavailableException) { if (!fallbackAfterGemini) throw e; geminiDown = e; last = e }
             // The user chooses: wait for Gemini (stop here, progress saved) or continue with Groq/others (button on the job card).
             catch (e: GeminiExhaustedException) { if (!fallbackAfterGemini) throw e; geminiOut = e; last = e }
             catch (e: Exception) { last = e }
         }
         // Lets the caller retry with a smaller batch.
         geminiOut?.let { throw it }
+        geminiDown?.let { throw it }
         if (misaligned) throw AlignmentException()
         throw last ?: IllegalStateException("كل مزودي الترجمة فشلوا")
     }

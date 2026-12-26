@@ -470,8 +470,11 @@ class TranslationManager internal constructor(
                     // Every saved Gemini key shares one router: rotation, per-minute waits and daily parking, with live status.
                     val lastGemini = java.util.concurrent.atomic.AtomicReference<GeminiTranslateEvent?>(null)
                     fun status(ev: GeminiTranslateEvent?) = geminiStatusText(ev, done.size, cues.size)
+                    // Every failed or slow try is written to the diagnostics log (`text:` lines) with Google's own reason, and the
+                    // router waits with a countdown after three failures in a row instead of using all its tries in a minute.
                     val router = translator.geminiRouter(geminiHealth,
-                        check = { ensureActive() }) { ev ->
+                        check = { ensureActive() }, patient = true,
+                        trace = { line -> DiagLog.log("text", "translate: $line") }) { ev ->
                         if (ev !is GeminiTranslateEvent.Waiting) lastGemini.set(ev)
                         patch(job.id, progressOnly = true) { it.copy(message = status(ev)) }
                     }
@@ -536,6 +539,14 @@ class TranslationManager internal constructor(
                 synchronized(this@TranslationManager) {
                     ensureActive()
                     patch(job.id) { it.copy(phase = TranslationPhase.PAUSED, message = (e.message ?: "حصة جمناي خلصت") + " — التقدم محفوظ، اضغط استئناف بعد ما الحصة ترجع") }
+                }
+            } catch (e: GeminiUnavailableException) {
+                // Gemini kept failing (overloaded, unreachable or refusing the text) after the patient waits: the finished batches stay
+                // saved and the card offers the same choice as after a spent quota: wait for Gemini, or go on with Groq/other keys.
+                DiagLog.log("translate", "gemini unavailable, paused", e)
+                synchronized(this@TranslationManager) {
+                    ensureActive()
+                    patch(job.id) { it.copy(phase = TranslationPhase.PAUSED, message = (e.message ?: "جمناي مش بيرد") + " — اضغط استئناف أو «كمّل بـ Groq»") }
                 }
             } catch (e: Exception) {
                 DiagLog.log("translate", "cloud job failed", e)

@@ -130,4 +130,22 @@ class GeminiTextRequestTest {
         assertEquals("gemini x9, groq x1", TextTrace.providers(linkedMapOf("gemini" to 9, "groq" to 1, "cohere" to 0)))
         assertEquals("none", TextTrace.providers(emptyMap()))
     }
+
+    @Test fun anEmptyAnswerSaysWhyGoogleLeftItEmpty() {
+        val seen = mutableListOf<Seen>()
+        val c = client(seen) { 200 to """{"choices":[{"finish_reason":"length","message":{"content":""}}]}""" }
+        assertEquals(GeminiAttempt.Error(0, "empty reply (finish_reason=length)"), c.geminiAttempt("k", "gemini-3.8-flash", "s", "u"))
+        val none = client(seen) { 200 to """{"choices":[]}""" }
+        assertEquals(GeminiAttempt.Error(0, "empty reply (no choices in the answer)"), none.geminiAttempt("k", "gemini-3.8-flash", "s", "u"))
+    }
+
+    @Test fun aTextTheSafetyFilterRefusedIsMarkedBlockedAndNotRetriedLikeAHiccup() {
+        val seen = mutableListOf<Seen>()
+        val c = client(seen) { 200 to """{"choices":[{"finish_reason":"content_filter","message":{"role":"assistant"}}]}""" }
+        val r = c.geminiAttempt("k", "gemini-3.8-flash", "s", "u") as GeminiAttempt.Error
+        assertTrue(r.blocked)
+        assertEquals("blocked: content_filter", r.body)
+        assertFalse(GeminiAttempt.Error(0, "empty reply (finish_reason=stop)").blocked)
+        assertFalse(GeminiAttempt.Error(503, "blocked: x").blocked)
+    }
 }
