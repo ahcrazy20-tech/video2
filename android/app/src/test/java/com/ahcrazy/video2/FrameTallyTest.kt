@@ -8,14 +8,14 @@ import org.junit.Test
 class FrameTallyTest {
     @Test fun countsSlowAndStutteringFramesPerScreen() {
         val tally = FrameTally()
-        repeat(90) { tally.add("library", 8.0) }
-        repeat(8) { tally.add("library", 20.0) }
+        repeat(170) { tally.add("library", 8.0) }
+        repeat(28) { tally.add("library", 20.0) }
         repeat(2) { tally.add("library", 60.0) }
         repeat(150) { tally.add("player", 5.0) }
         val lines = tally.report()
         assertEquals(2, lines.size)
-        // 10 of 100 frames are over 16.7 ms (the 20 ms ones and the 60 ms ones), 2 are over 33.4 ms, the worst took 60 ms.
-        assertEquals("library: 100 frames, 10 over 16 ms (10.0%), 2 over 33 ms, worst 60 ms", lines[0])
+        // 30 of 200 frames are over 16.7 ms (the 20 ms ones and the 60 ms ones), 2 are over 33.4 ms, the worst took 60 ms.
+        assertEquals("library: 200 frames, 30 over 16 ms (15.0%), 2 over 33 ms, worst 60 ms", lines[0])
         assertEquals("player: 150 frames, 0 over 16 ms (0.0%), 0 over 33 ms, worst 5 ms", lines[1])
     }
 
