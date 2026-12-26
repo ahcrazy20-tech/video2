@@ -77,8 +77,8 @@ internal fun UsageScreen(ar: Boolean, ledger: UsageLedger?, probe: (suspend () -
             GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(if (ar) "فحص المفاتيح والموديلات" else "Check keys and models", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text(if (ar) "بيسأل جوجل هل كل موديل موجود وهل كل مفتاح شغال، من غير ما يولّد حاجة ولا يستهلك من الحصة."
-                        else "Asks Google whether each model exists and each key works, without generating anything or spending quota.",
+                    Text(if (ar) "بيسأل جوجل هل كل موديل موجود وهل كل مفتاح شغال، وبعدين بيجرّب كل موديل نص بترجمة 3 سطور بالعربي (طلب صغير لكل موديل على مفتاح واحد) ويقولك مين بيرد ومين وقع. الموديل اللي وقع بيتأخّر لآخر الطابور كام ساعة."
+                        else "Asks Google whether each model exists and each key works, then sends every text model a real three-line Arabic translation (one small request per model, on one key) and says which answer and which fail. A model that fails goes to the end of the line for a few hours.",
                         fontSize = 12.sp, color = V2.TextDim)
                     OutlinedButton(onClick = {
                         running = true

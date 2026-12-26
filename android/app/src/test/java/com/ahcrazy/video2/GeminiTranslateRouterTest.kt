@@ -1,5 +1,6 @@
 package com.ahcrazy.video2
 
+import com.ahcrazy.video2.core.net.ModelBench
 import com.ahcrazy.video2.data.GeminiAttempt
 import com.ahcrazy.video2.data.GeminiExhaustedException
 import com.ahcrazy.video2.data.GeminiTranslateEvent
@@ -30,11 +31,12 @@ class GeminiTranslateRouterTest {
     private val perMinute get() = GeminiAttempt.Error(429, quotaBody("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", 10))
     private val perDay get() = GeminiAttempt.Error(429, quotaBody("GenerateRequestsPerDayPerProjectPerModel-FreeTier", 20))
 
-    private fun router(keys: Int, models: List<String> = listOf("big", "lite"), send: (String, String) -> GeminiAttempt) =
+    private fun router(keys: Int, models: List<String> = listOf("big", "lite"), bench: ModelBench = ModelBench { now },
+                       send: (String, String) -> GeminiAttempt) =
         GeminiTranslateRouter(
             secrets = (1..keys).map { "secret$it" }, models = models,
             pool = GeminiKeyPool((1..keys).map { "k$it" }, wallClock = { now }, persist = { persisted += it }),
-            paceMs = 0, wallClock = { now }, sleep = { waits += it; now += it }, onEvent = { events += it },
+            paceMs = 0, wallClock = { now }, sleep = { waits += it; now += it }, onEvent = { events += it }, bench = bench,
             send = { secret, model, _, _ -> send(secret, model) })
 
     @Test fun perMinuteLimitWaitsAboutAMinuteAndResumesTheSameRequestOnASingleKey() {
@@ -198,6 +200,58 @@ class GeminiTranslateRouterTest {
 
     @Test fun anUnavailableMessageWithNoReasonStaysTheOldOne() {
         assertEquals("جمناي مش بيرد دلوقتي — الترجمة محفوظة وتكمل من نفس المكان", GeminiUnavailableException().message)
+    }
+
+    // The failure of 26 Dec 2026: Google answered 503 on the first two models of the chain (gemini-3.8-flash and 3.5-flash-lite are
+    // the ones its forum reports overloaded on the free tier); the router asked every key for the first, then five keys for the
+    // second, used its 15 tries and gave up without ever asking the third.
+    @Test fun twoOverloadedModelsAtTheFrontDoNotUseUpAllTheTriesBeforeTheThirdIsAsked() {
+        val used = mutableListOf<String>()
+        val r = router(10, listOf("3.8-flash", "3.5-lite", "3.6-flash")) { _, model ->
+            used += model
+            if (model == "3.6-flash") GeminiAttempt.Text("ok") else GeminiAttempt.Error(503, "The model is overloaded.")
+        }
+        assertEquals("3.6-flash", r.run("s", "u").model)
+        assertEquals(3, used.count { it == "3.8-flash" })
+        assertEquals(3, used.count { it == "3.5-lite" })
+        used.clear()
+        assertEquals("the next request goes straight to the model that works", "3.6-flash", r.run("s", "u").model)
+        assertEquals(listOf("3.6-flash"), used)
+    }
+
+    @Test fun aBenchedModelIsStillUsedWhenNoOtherModelCanTakeTheRequest() {
+        val bench = ModelBench { now }
+        bench.bench("front", now + 600_000L)
+        val used = mutableListOf<String>()
+        val r = router(2, listOf("front", "good"), bench) { _, model ->
+            used += model
+            if (model == "good") GeminiAttempt.Error(404, "no longer available") else GeminiAttempt.Text("late")
+        }
+        val reply = r.run("s", "u")
+        assertEquals("front", reply.model)
+        assertEquals("the model that is not benched was asked first", "good", used.first())
+        assertFalse("an answer takes the model off the bench", bench.isBenched("front"))
+    }
+
+    @Test fun theOtherModelIsWaitedForInsteadOfSpillingOntoABenchedOne() {
+        val bench = ModelBench { now }
+        bench.bench("front", now + 600_000L)
+        val used = mutableListOf<String>()
+        val r = router(1, listOf("front", "good"), bench) { _, model -> used += model; GeminiAttempt.Text(model) }
+        repeat(3) { assertEquals("good", r.run("s", "u").text) }
+        assertEquals(listOf("good", "good", "good"), used)
+    }
+
+    @Test fun aLimitOrARejectedKeyIsNoStrikeAgainstTheModel() {
+        val bench = ModelBench { now }
+        var calls = 0
+        val r = router(4, listOf("big"), bench) { secret, _ ->
+            when (++calls) { 1, 2 -> perMinute; 3 -> GeminiAttempt.Error(400, "API key not valid"); else -> GeminiAttempt.Text("ok") }
+        }
+        assertEquals("ok", r.run("s", "u").text)
+        // three failures that are not about the model, then an answer: nothing on the bench
+        assertFalse(bench.isBenched("big"))
+        assertEquals(0, bench.minutesLeft("big"))
     }
 
     @Test fun statusLinesShowKeyModelCountdownAndProgress() {

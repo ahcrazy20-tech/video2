@@ -1,5 +1,6 @@
 package com.ahcrazy.video2.data
 
+import com.ahcrazy.video2.core.net.ModelBench
 import com.ahcrazy.video2.core.net.UsageLedger
 import com.ahcrazy.video2.core.net.UsageLedgers
 import com.ahcrazy.video2.core.net.UsageOutcome
@@ -94,6 +95,8 @@ class GeminiTranslateRouter internal constructor(
     private val maxWaitMs: Long = Long.MAX_VALUE,
     /** true: waits with a visible countdown between tries once a request failed transiently three times in a row (see [PATIENT_AFTER]). */
     private val patient: Boolean = false,
+    /** Models that keep failing wait at the end of the line instead of costing a try on every key (see [ModelBench]). */
+    private val bench: ModelBench = ModelBench(),
 ) {
     private val lock = Any()
     private val cooling = HashMap<Pair<Int, String>, Long>()
@@ -143,11 +146,15 @@ class GeminiTranslateRouter internal constructor(
         // Strongest model first, on every key that still has its quota, and only then the next (weaker) model: a model that
         // rests (daily limit, 404) simply drops out of the list, and it is first again as soon as its rest ends (the reset).
         // A model that keeps failing today (by the ledger's own counts) is tried after the ones that work; others keep their order.
-        val usable = models.filter { it !in skip }.let { ms ->
+        val ordered = models.filter { it !in skip }.let { ms ->
             val l = ledger() ?: return@let ms
             ms.filterNot { l.modelFailing(stage, it) } + ms.filter { l.modelFailing(stage, it) }
         }
-        val candidates = usable.flatMap { m -> secrets.indices.map { off -> ((preferred + off) % secrets.size) to m } }
+        // A model on the bench (it keeps failing) is only used when no other model has a lane left: the others are waited for
+        // (pacing, a minute's rest) instead of the request spilling onto the model that fails.
+        val fresh = ordered.filterNot { bench.isBenched(it) }
+        val chosen = if (fresh.any { m -> secrets.indices.any { k -> usable(k, m) } }) fresh else ordered
+        val candidates = chosen.flatMap { m -> secrets.indices.map { off -> ((preferred + off) % secrets.size) to m } }
             .filter { (k, m) -> usable(k, m) }
         if (candidates.isEmpty()) return null
         val ready = candidates.associateWith { maxOf(cooling[it] ?: 0L, nextSlot[it] ?: 0L) }
@@ -210,11 +217,14 @@ class GeminiTranslateRouter internal constructor(
             when (val r = reply) {
                 is GeminiAttempt.Text -> {
                     synchronized(lock) { streak.remove(lane); busyLanes.remove(lane); if (!spread) preferred = pick.key }
+                    bench.success(pick.model)
                     return GeminiReply(r.value, pick.model)
                 }
                 is GeminiAttempt.Error -> {
                     failures.merge(pick.model, 1, Int::plus)
                     lastNote = errorNote(r)
+                    if (failsTheModel(r) && bench.strike(pick.model))
+                        DiagLog.log("models", "gemini/${pick.model} benched for ${bench.minutesLeft(pick.model)} min after ${ModelBench.STRIKES} failures in a row (last: $lastNote)")
                     onEvent(GeminiTranslateEvent.Failed(pick.key + 1, pick.model, lastNote))
                     when (handle(pick, r)) {
                         Outcome.TRANSIENT -> if (++transient > MAX_TRANSIENT) {
@@ -240,6 +250,16 @@ class GeminiTranslateRouter internal constructor(
     }
 
     private enum class Outcome { PARKED, COOLED, TRANSIENT, BLOCKED }
+
+    /**
+     * A failure that says something about the MODEL (a busy server, no answer, an empty reply, a refusal of the request itself); a
+     * limit, a rejected key or a model that is gone for the account is handled by the parking and is not a strike.
+     */
+    private fun failsTheModel(r: GeminiAttempt.Error): Boolean = !r.blocked && when {
+        r.status == 0 || r.status in 500..599 -> true
+        r.status == 400 -> !r.body.contains("API key", true)
+        else -> r.status == 413 || r.status == 422
+    }
 
     /** The wait before the next try after [failed] transient failures in a row, with the usual countdown on the job card. */
     private fun patientPause(failed: Int, note: String?) {
