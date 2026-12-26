@@ -24,6 +24,9 @@ object DubBackground {
     /** Progress of every running dub, by video id. */
     val progress = MutableStateFlow<Map<String, DubBgProgress>>(emptyMap())
 
+    /** Ids of the videos that have a dub job right now, so a screen can show a row before the first line is counted. */
+    val running = MutableStateFlow<Set<String>>(emptySet())
+
     fun isRunning(videoId: String): Boolean = jobs[videoId]?.isActive == true
     fun anyRunning(): Boolean = jobs.values.any { it.isActive }
 
@@ -43,9 +46,11 @@ object DubBackground {
     fun start(videoId: String, block: suspend () -> Unit): Job {
         val job = scope.launch { block() }
         jobs[videoId] = job
+        running.update { it + videoId }
         job.invokeOnCompletion {
             jobs.remove(videoId, job)
             progress.update { it - videoId }
+            running.update { it - videoId }
         }
         return job
     }
