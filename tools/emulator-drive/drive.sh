@@ -71,35 +71,46 @@ adb shell mkdir -p /sdcard/Movies
 adb push "$OUT/kadr-test.mp4" /sdcard/Movies/kadr-test.mp4 >/dev/null
 adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Movies/kadr-test.mp4 >/dev/null 2>&1
 
+section "screen size"
+adb shell wm size 720x1600; adb shell wm density 320
+W=720; H=1600
+
 section "cold start"
 adb logcat -c
 adb shell am start -W -n "$PKG/.MainActivity" | grep -E 'Status|TotalTime|WaitTime'
 sleep 6
-screen 01-start
+screen 01-start 30
 shot 01-start
 adb shell pidof "$PKG" || echo "APP NOT RUNNING"
 
-section "open the video from outside (VIEW intent)"
-adb shell am start -a android.intent.action.VIEW -d file:///sdcard/Movies/kadr-test.mp4 -t video/mp4 "$PKG" | tail -2
-sleep 6
-screen 02-player
-shot 02-player-4s
-sleep 3
-shot 03-player-9s
+section "open the video from outside (it is copied into the library)"
+adb shell am start -a android.intent.action.VIEW -d file:///sdcard/Movies/kadr-test.mp4 -t video/mp4 "$PKG" | tail -1
+sleep 5
+tap_text "المكتبة"; sleep 3
+screen 02-library 50
+shot 02-library
+
+section "play it from the library"
+tap_text "kadr-test"; sleep 6
+screen 03-player 50
+shot 03-player-6s
+tap_text "kadr-test" >/dev/null 2>&1 || true
 
 section "gestures on the picture"
-W=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); echo "screen $W"
-adb shell input swipe 900 700 900 400 300      # right half up: volume
+X1=$((W / 4)); X2=$((W * 3 / 4)); Y1=$((H * 11 / 20)); Y2=$((H * 7 / 20)); YM=$((H / 2))
+adb shell input swipe $X2 $Y1 $X2 $Y2 300      # right half up: volume
 sleep 1; shot 04-volume
-adb shell input swipe 200 700 200 400 300      # left half up: brightness
+adb shell input swipe $X1 $Y1 $X1 $Y2 300      # left half up: brightness
 sleep 1; shot 05-brightness
-adb shell input swipe 500 600 900 600 300      # sideways: seek
+adb shell input swipe $((W / 3)) $YM $((W * 2 / 3)) $YM 300   # sideways: seek
 sleep 1; shot 06-seek
-adb shell input swipe 600 500 600 500 1500     # hold: 2x
+adb shell input swipe $((W / 2)) $YM $((W / 2)) $YM 1500      # hold: 2x
 sleep 1; shot 07-hold
 
-section "player tools"
-screen 08-player-after 70
+section "player controls and tools"
+adb shell input tap $((W / 2)) $YM; sleep 1
+screen 08-player-controls 70
+shot 08-player-controls
 
 section "app log"
 diag 120
