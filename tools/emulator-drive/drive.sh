@@ -90,7 +90,7 @@ sleep 3
 ID=$(adb shell content query --uri content://media/external/video/media --projection _id:_display_name | grep kadr-test | head -1 | sed -E 's/.*_id=([0-9]+).*/\1/')
 echo "media store id: ${ID:-none}"
 if [ -n "${ID:-}" ]; then
-  adb shell am start -a android.intent.action.VIEW -d "content://media/external/video/media/$ID" -t video/mp4 "$PKG" | tail -1
+  adb shell am start --grant-read-uri-permission -a android.intent.action.VIEW -d "content://media/external/video/media/$ID" -t video/mp4 "$PKG" | tail -1
 else
   adb shell content query --uri content://media/external/video/media --projection _id:_display_name | head -5
 fi
@@ -128,5 +128,5 @@ section "frames"
 adb shell dumpsys gfxinfo "$PKG" | grep -E 'Total frames|Janky|50th|90th|95th|99th' | head -8
 
 section "crashes"
-adb logcat -d | grep -E 'FATAL EXCEPTION|ANR in|Process: com.ahcrazy|SIGSEGV|SIGILL' | head -10 || true
+adb logcat -d | grep -E 'FATAL EXCEPTION|ANR in|Process: com.ahcrazy|SIGSEGV|SIGILL|SecurityException|Permission Denial' | head -10 || true
 echo "(end)"
