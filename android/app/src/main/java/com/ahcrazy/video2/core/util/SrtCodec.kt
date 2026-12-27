@@ -62,10 +62,24 @@ object SrtCodec {
      * The text to show at [timeSec]. A long cue is shown piece by piece (about [maxChars] each) as
      * the cue plays, so the screen never cuts it with "…" and never covers the picture.
      */
-    fun cueAt(cues: List<SubCue>, timeSec: Double, translated: Boolean = false, maxChars: Int = CAPTION_CHARS): String? {
-        val cue = cues.firstOrNull { timeSec >= it.startSec && timeSec <= it.endSec } ?: return null
+    fun cueAt(cues: List<SubCue>, timeSec: Double, translated: Boolean = false, maxChars: Int = CAPTION_CHARS, hold: Boolean = false): String? {
+        val cue = cues.firstOrNull { timeSec >= it.startSec && timeSec <= it.endSec } ?: return if (hold) heldAt(cues, timeSec, translated, maxChars) else null
         val text = (if (translated) cue.translated else cue.original).ifBlank { return null }
         return pieceAt(text, cue.startSec, cue.endSec, timeSec, maxChars)
+    }
+
+    /** With no cue at [timeSec]: the cue that just ended while its text is still being read (see [CaptionHold]), else null. */
+    private fun heldAt(cues: List<SubCue>, timeSec: Double, translated: Boolean, maxChars: Int): String? {
+        var before: SubCue? = null
+        var nextStart: Double? = null
+        for (c in cues) {
+            if (c.startSec <= timeSec) { if (before == null || c.startSec > before.startSec) before = c }
+            else if (nextStart == null || c.startSec < nextStart) nextStart = c.startSec
+        }
+        val cue = before ?: return null
+        val text = (if (translated) cue.translated else cue.original).ifBlank { return null }
+        if (timeSec > CaptionHold.holdUntil(text, cue.startSec, cue.endSec, nextStart)) return null
+        return pieceAt(text, cue.startSec, cue.endSec, cue.endSec, maxChars)
     }
 
     const val CAPTION_CHARS = 84

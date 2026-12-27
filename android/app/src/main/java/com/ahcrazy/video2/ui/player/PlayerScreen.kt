@@ -814,8 +814,8 @@ fun PlayerScreen(
                 val t = if (subMode != SubMode.ORIGINAL) com.ahcrazy.video2.core.util.Karaoke.at(cues, at, translated = true) else null
                 PlayerCaptionLines(o?.text, t?.text, subSize, captionStyle, o?.lit ?: -1, t?.lit ?: -1, tint)
             } else PlayerCaptionLines(
-                if (subMode != SubMode.TRANSLATED) SrtCodec.cueAt(cues, at) else null,
-                if (subMode != SubMode.ORIGINAL) SrtCodec.cueAt(cues, at, translated = true) else null, subSize, captionStyle, tint = tint)
+                if (subMode != SubMode.TRANSLATED) SrtCodec.cueAt(cues, at, hold = true) else null,
+                if (subMode != SubMode.ORIGINAL) SrtCodec.cueAt(cues, at, translated = true, hold = true) else null, subSize, captionStyle, tint = tint)
         }
     }, deck = {
         PlayerDeck(ar, clock, playback.duration,

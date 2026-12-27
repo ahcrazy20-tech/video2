@@ -20,6 +20,16 @@ object QualityScore {
         val l = letters(text)
         return if (l.isEmpty()) 0.0 else l.count { it in 'a'..'z' || it in 'A'..'Z' }.toDouble() / l.length
     }
+    /** Whether an existing translation [tr] of [orig] is plainly not a translation: the source copied, still Latin letters in an Arabic-script language, or a runaway length. */
+    fun translationDefect(orig: String, tr: String, targetLang: String): Boolean {
+        val o = orig.trim(); val t = tr.trim()
+        if (t.isEmpty() || letters(o).length < 4) return false
+        val same = t.equals(o, ignoreCase = true)
+        val stillLatin = targetLang.lowercase().take(2) in rtl && latinShare(t) > 0.5 && t.length >= 6
+        val ratio = t.length.toDouble() / o.length
+        return same || stillLatin || (o.length >= 12 && (ratio > 4.0 || ratio < 0.2))
+    }
+
     private fun score(bad: Int, total: Int) = if (total == 0) 100 else (100 - 200.0 * bad / total).coerceIn(0.0, 100.0).roundToInt()
 
     fun assess(cues: List<SubCue>, targetLang: String): QualityReport {
@@ -34,13 +44,7 @@ object QualityScore {
             if (c.endSec - c.startSec > 15.0) badText += i
 
             val tr = c.translated.trim()
-            if (tr.isEmpty()) badTranslation += i
-            else if (letters(orig).length >= 4) {
-                val same = tr.equals(orig, ignoreCase = true)
-                val stillLatin = targetLang.lowercase().take(2) in rtl && latinShare(tr) > 0.5 && tr.length >= 6
-                val ratio = tr.length.toDouble() / orig.length
-                if (same || stillLatin || (orig.length >= 12 && (ratio > 4.0 || ratio < 0.2))) badTranslation += i
-            }
+            if (tr.isEmpty() || translationDefect(orig, tr, targetLang)) badTranslation += i
 
             val dur = c.endSec - c.startSec
             val shown = tr.ifEmpty { orig }
