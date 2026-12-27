@@ -34,6 +34,8 @@ import com.ahcrazy.video2.core.util.SrtCodec
 import com.ahcrazy.video2.core.util.SubtitleText
 import com.ahcrazy.video2.core.util.TranslationContext
 import com.ahcrazy.video2.core.util.TranslationPrompts
+import com.ahcrazy.video2.core.util.TranscriptCleaner
+import com.ahcrazy.video2.core.util.TranslationRepair
 import com.ahcrazy.video2.core.util.TranslationReview
 import com.ahcrazy.video2.data.GeminiTranslateEvent
 import com.ahcrazy.video2.data.GeminiTranslateRouter
@@ -435,6 +437,8 @@ class TranslationManager internal constructor(
                     cues = embedded?.cues ?: if (STTProvider.of(job.sttProvider) == STTProvider.LOCAL) transcribeLocal(job, File(video.localPath), dir)
                     else transcribeCloud(job, File(video.localPath), dir)
                     ensureActive()
+                    // Text a speech model invented over silence or music is taken out before anything is translated or dubbed.
+                    if (embedded == null) cues = cleanTranscript(cues)
                     CueJson.write(transcriptFile, cues)
                     if (embedded != null) File(dir, "embedded-source.txt").writeText(embedded.language)
                     File(dir, "audio").deleteRecursively()
@@ -541,6 +545,17 @@ class TranslationManager internal constructor(
                     ensureActive()
                     CueJson.write(checkpoint, cues)
                     reviewMark.writeText("1")
+                }
+                // Lines still left in the source language (or in Latin letters for an Arabic subtitle) are translated once more.
+                val repairMark = File(dir, "repair-${target.code}.done")
+                if (!repairMark.exists()) {
+                    if (TranslationRepair.defects(cues, target.code).isNotEmpty()) {
+                        patch(job.id, progressOnly = true) { it.copy(phase = TranslationPhase.TRANSLATING, progress = 0.97, message = "بصلّح السطور اللي فضلت من غير ترجمة") }
+                        cues = repairTranslation(job, cues, target) { ensureActive() }
+                        ensureActive()
+                        CueJson.write(checkpoint, cues)
+                    }
+                    repairMark.writeText("1")
                 }
                 // The speech was not heard by Gemini (a text-only engine, or Gemini ran out): estimate the notes from the dialogue.
                 if (cues.none { it.speaker.isNotBlank() }) {
@@ -677,6 +692,57 @@ class TranslationManager internal constructor(
                 if (TranslationReview.accept(c.original, c.translated, revised[i])) c.copy(translated = revised[i]) else c
             }
         }
+        return out
+    }
+
+    /** Takes out text a speech model invented (see [TranscriptCleaner]); a transcript that was nothing else fails with a clear reason. */
+    private fun cleanTranscript(cues: List<SubCue>): List<SubCue> {
+        val (cleaned, report) = TranscriptCleaner.clean(cues)
+        if (report.changed) DiagLog.log("transcribe", "cleaned: ${report.summary()}")
+        if (cleaned.isEmpty() && cues.isNotEmpty()) throw IllegalStateException("مفيش كلام حقيقي اتسمع في الفيديو ده — التفريغ كله كان تكرار أو إعلان ترجمة")
+        return cleaned
+    }
+
+    /**
+     * Translates once more the lines the translation left in the source language, with the line before and after each for meaning
+     * (see [TranslationRepair]): a few requests at most. A request that fails or does not line up leaves its lines as they were,
+     * so this step never fails the job. Lines with no translation at all (refused by Google's filter) are never sent again.
+     */
+    private fun repairTranslation(job: TranslationJob, cues: List<SubCue>, target: SubLang, check: () -> Unit = {}): List<SubCue> {
+        val defects = TranslationRepair.defects(cues, target.code)
+        if (defects.isEmpty()) return cues
+        val (id, key) = chatProvider(job.translatorProvider) ?: return cues
+        val router = if (id == "gemini") translator.geminiRouter(geminiHealth, check = check, stage = UsageStage.REVIEW, maxWaitMs = 25_000L) else null
+        val notesFile = File(File(root, job.id), "notes-${target.code}.txt")
+        val system = TranslationPrompts.translatorSystem(target.englishName,
+            SubLang.of(job.sourceLang).takeUnless { it == SubLang.AUTO }?.englishName,
+            TranslationContext(title = job.videoTitle, notes = if (notesFile.isFile) notesFile.readText() else "",
+                style = if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else "",
+                glossary = Glossary.forPrompt(glossaryText, target.code))) + TranslationRepair.systemNote(target.englishName)
+        val wanted = defects.toSet()
+        val out = cues.toMutableList()
+        var fixed = 0
+        val requests = TranslationRepair.plan(defects, cues.size).map { part -> part.filter { cues[it].translated.isNotBlank() } }.filter { it.isNotEmpty() }
+        for (positions in requests) {
+            check()
+            val lines = positions.map { cues[it] }
+            val reply: List<String>? = try {
+                SubtitleText.parseNumbered(chatVia(id, key, system.withSpeakers(lines), SubtitleText.numbered(lines.map { it.original }), router), lines.size)
+            } catch (e: CancellationException) { throw e
+            } catch (e: android.os.OperationCanceledException) { throw e
+            } catch (e: GeminiExhaustedException) { break
+            } catch (e: GeminiUnavailableException) { break
+            } catch (e: Exception) { null }
+            if (reply == null) continue
+            positions.forEachIndexed { n, p ->
+                val c = cues[p]
+                if (p in wanted && TranslationRepair.accept(c.original, c.translated, reply[n], target.code)) {
+                    out[p] = c.copy(translated = reply[n].trim())
+                    fixed++
+                }
+            }
+        }
+        DiagLog.log("translate", "repair: ${defects.size} lines were left untranslated, $fixed fixed in ${requests.size} requests")
         return out
     }
 
