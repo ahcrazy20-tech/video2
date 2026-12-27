@@ -122,6 +122,29 @@ section "player controls and tools"
 adb shell input tap $((W / 2)) $YM; sleep 1
 screen 08-player-controls 70
 shot 08-player-controls
+tap_text "إعادة التشغيل" >/dev/null 2>&1; sleep 2     # the film may have ended during the gestures
+
+section "the player's tool menu"
+tap_text "أدوات المشغّل"; sleep 2
+screen 09-tools 70
+shot 09-tools
+
+section "audio tracks and the subtitle stored in the film"
+if tap_text "مسار الصوت"; then sleep 2; screen 10-audio-tracks 40; shot 10-audio-tracks; adb shell input keyevent KEYCODE_BACK; sleep 1; fi
+tap_text "ترجمة جوه الفيديو"; sleep 2
+screen 11-embedded-subs 40
+shot 11-embedded-subs
+tap_text "eng" || tap_text "English" || tap_text "Track" || true
+sleep 2
+adb shell input keyevent KEYCODE_BACK; sleep 1
+
+section "does a caption stay after its cue ends? (cue 3 is 8.0-12.0 s; it should still show at ~13 s and be gone at ~17 s)"
+SEEK_Y=1448
+seek_to() { adb shell input tap $((74 + 572 * $1 / 40)) $SEEK_Y; }
+adb shell input tap $((W / 2)) $YM; sleep 1                 # controls on
+seek_to 9;  sleep 1; screen 12-at-9s 30;  shot 12-at-9s
+seek_to 13; sleep 1; screen 13-at-13s 30; shot 13-at-13s
+seek_to 18; sleep 1; screen 14-at-18s 30; shot 14-at-18s
 
 section "app log"
 diag 120
