@@ -91,11 +91,8 @@ tap_text "المكتبة"; sleep 2
 tap_text "استيراد من الملفات"; sleep 4
 screen 02a-picker 40
 shot 02a-picker
-if ! tap_text "kadr-test"; then
-  tap_text "Videos"; sleep 3
-  screen 02b-picker-videos 40
-  tap_text "kadr-test" || { tap_text "Movies"; sleep 3; tap_text "kadr-test"; }
-fi
+# The file's name, not its little preview picture (that opens a "Open with" list instead of picking it).
+tap_text "kadr-test.mp4"
 sleep 8
 screen 02-library 50
 shot 02-library

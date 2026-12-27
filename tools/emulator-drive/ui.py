@@ -2,7 +2,7 @@
 """Reads a uiautomator dump: list what is on screen, or find the centre of a node by its text or description.
 
   ui.py list dump.xml            every node that has a text or a description, with its bounds and whether it is clickable
-  ui.py find dump.xml NEEDLE     "x y" of the first node whose text or description contains NEEDLE (clickable ones first)
+  ui.py find dump.xml NEEDLE     "x y" of the first node whose text or description contains NEEDLE (an exact match first, then clickable ones)
   ui.py has  dump.xml NEEDLE     exit code 0 when some node contains NEEDLE
 """
 import re
@@ -34,7 +34,7 @@ def main():
         print(f"({len(items)} nodes)")
         return 0
     hits = [n for n in items if needle in n["text"] or needle in n["desc"]]
-    hits.sort(key=lambda n: not n["click"])
+    hits.sort(key=lambda n: (n["text"] != needle and n["desc"] != needle, not n["click"]))
     if cmd == "has":
         return 0 if hits else 1
     if cmd == "find":
