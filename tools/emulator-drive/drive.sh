@@ -84,8 +84,17 @@ shot 01-start
 adb shell pidof "$PKG" || echo "APP NOT RUNNING"
 
 section "open the video from outside (it is copied into the library)"
-adb shell am start -a android.intent.action.VIEW -d file:///sdcard/Movies/kadr-test.mp4 -t video/mp4 "$PKG" | tail -1
-sleep 5
+# A file manager hands over a content:// address from the media store, so do the same.
+adb shell content call --uri content://media/ --method scan_volume --arg external_primary >/dev/null 2>&1
+sleep 3
+ID=$(adb shell content query --uri content://media/external/video/media --projection _id:_display_name | grep kadr-test | head -1 | sed -E 's/.*_id=([0-9]+).*/\1/')
+echo "media store id: ${ID:-none}"
+if [ -n "${ID:-}" ]; then
+  adb shell am start -a android.intent.action.VIEW -d "content://media/external/video/media/$ID" -t video/mp4 "$PKG" | tail -1
+else
+  adb shell content query --uri content://media/external/video/media --projection _id:_display_name | head -5
+fi
+sleep 6
 tap_text "المكتبة"; sleep 3
 screen 02-library 50
 shot 02-library
