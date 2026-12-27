@@ -40,4 +40,20 @@ class LiveReadingTest {
         assertEquals(0.0, LiveReading.similarity("abc", ""), 0.0)
         assertEquals(0.75, LiveReading.similarity("abcd", "abcx"), 1e-9)
     }
+
+    @Test fun theOlderLiveModelGetsItsInstructionInTheLineNotInTheSetup() {
+        // A real key, Dec 2026: gemini-3.8-live speaks but sends an EMPTY transcript when the instruction is a system instruction.
+        assertTrue(LiveReading.instructionInTurn("gemini-3.8-live"))
+        assertFalse(LiveReading.instructionInTurn("gemini-4-live"))
+        val older = LiveReading.turnText("يلا بينا", "gemini-3.8-live", "calm")
+        assertTrue(older.startsWith(LiveReading.instruction("calm")))
+        assertTrue(older.endsWith("⟦يلا بينا⟧"))
+        assertEquals("⟦يلا بينا⟧", LiveReading.turnText("يلا بينا", "gemini-4-live", "calm"))
+        assertEquals("⟦يلا بينا⟧", LiveReading.turnText("يلا بينا"))
+    }
+
+    @Test fun marksInsideALineCannotCloseItEarly() {
+        assertEquals("⟦(a) (b)⟧", LiveReading.turnText("⟦a⟧ ⟦b⟧", "gemini-4-live"))
+        assertTrue(LiveReading.turnText("⟦a⟧", "gemini-3.8-live").endsWith("⟦(a)⟧"))
+    }
 }
