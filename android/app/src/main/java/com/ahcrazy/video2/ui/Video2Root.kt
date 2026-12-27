@@ -135,6 +135,13 @@ fun Video2Root() {
         com.ahcrazy.video2.data.dubbing.DubAutoResume.play.value = null
         app.library.byId(id)?.let { dubTarget = null; startAtSec = null; playingStream = null; playingVideo = it }
     }
+    // A film another app handed over is in the library now: show the library (not over a video being watched, the message says it is in).
+    val filmArrived by com.ahcrazy.video2.core.util.IncomingFile.libraryWanted.collectAsState()
+    LaunchedEffect(filmArrived) {
+        if (!filmArrived) return@LaunchedEffect
+        com.ahcrazy.video2.core.util.IncomingFile.libraryWanted.value = false
+        if (playingVideo == null && playingStream == null && dubTarget == null) selectTab(AppTab.LIBRARY)
+    }
     val scope = rememberCoroutineScope()
     var splash by rememberSaveable { mutableStateOf(true) }
     // Which screen the frame statistics (`perf:` lines of the diagnostics log) belong to.

@@ -492,7 +492,7 @@ class TranslationManager internal constructor(
                     // Every failed or slow try is written to the diagnostics log (`text:` lines) with Google's own reason, and the
                     // router waits with a countdown after three failures in a row instead of using all its tries in a minute.
                     val router = translator.geminiRouter(geminiHealth,
-                        check = { ensureActive() }, patient = true,
+                        check = { ensureActive() }, patient = true, attemptTimeoutMs = TRANSLATE_ATTEMPT_TIMEOUT_MS,
                         trace = { line -> DiagLog.log("text", "translate: $line") }) { ev ->
                         if (ev !is GeminiTranslateEvent.Waiting) lastGemini.set(ev)
                         patch(job.id, progressOnly = true) { it.copy(message = status(ev)) }
@@ -1426,6 +1426,12 @@ class TranslationManager internal constructor(
 private const val ASK_ANY_TIMEOUT_MS = 100_000L
 /** One Gemini request of a dub text step: longer than this is a model that thinks too long or hangs; the next model or key is tried. */
 private const val TEXT_ATTEMPT_TIMEOUT_MS = 45_000L
+/**
+ * One Gemini request of a translation batch (up to 50 lines): a real key took 12 s for such a batch on `gemini-3.6-flash` and sat silent for
+ * 60-90 s on a model that Google had overloaded, so the call timeout of 120 s only kept the whole batch waiting. A request that is silent
+ * for this long counts as a failed try (the next key or model runs, three in a row bench the model); nothing is dropped from the chain.
+ */
+private const val TRANSLATE_ATTEMPT_TIMEOUT_MS = 75_000L
 private const val GEMINI_TEXT_SKIP_MS = 10 * 60_000L
 /** This many batches refused by Google's content filter before any was translated: the rest of the video is not sent. */
 private const val REFUSED_BATCHES_STOP = 3

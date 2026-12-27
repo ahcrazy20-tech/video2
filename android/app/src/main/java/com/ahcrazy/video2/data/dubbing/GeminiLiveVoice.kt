@@ -143,7 +143,7 @@ internal class GeminiLiveEngine(
                     is Event.Ended -> if (spoken) break else throw event.failure
                     is Event.Message -> {
                         val json = runCatching { JSONObject(event.json) }.getOrNull() ?: continue
-                        if (json.has("setupComplete")) { socket.send(LiveReading.turn(text)); continue }
+                        if (json.has("setupComplete")) { socket.send(LiveReading.turn(text, model, style)); continue }
                         val content = json.optJSONObject("serverContent") ?: continue
                         content.optJSONObject("modelTurn")?.optJSONArray("parts").geminiObjects().forEach { part ->
                             val data = part.optJSONObject("inlineData") ?: return@forEach

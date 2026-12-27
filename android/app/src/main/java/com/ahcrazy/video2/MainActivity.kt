@@ -3,15 +3,19 @@ package com.ahcrazy.video2
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.widget.Toast
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.ahcrazy.video2.core.model.MediaKind
+import com.ahcrazy.video2.core.util.IncomingFile
 import com.ahcrazy.video2.core.util.IncomingLink
 import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.core.util.StartReport
+import com.ahcrazy.video2.data.DiagLog
 import com.ahcrazy.video2.data.MainWatch
 import com.ahcrazy.video2.data.PerfTrace
 import com.ahcrazy.video2.ui.Video2Root
@@ -82,21 +86,56 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Files opened from a file manager land directly in the Library (iOS document-types parity). */
+    /**
+     * Files opened from a file manager land directly in the Library (iOS document-types parity). The person is told when the film is in
+     * (and the root screen shows the library), or why it could not be read: before, the copy ended in silence either way (a file manager
+     * that gives no read permission raised a SecurityException that was swallowed).
+     */
     private fun handleIncomingFile(intent: Intent?) {
         val uri: Uri = intent?.data ?: return
         if (uri.scheme != "content" && uri.scheme != "file") return
+        intent.data = null // Do not copy the same film again after a rotation.
+        val app = application as Video2Application
+        val context = applicationContext
+        fun say(text: String) = runOnUiThread { Toast.makeText(context, text, Toast.LENGTH_LONG).show() }
         Thread {
-            runCatching {
-                val app = application as Video2Application
-                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "مستورد"
-                val dest = File(app.library.videosDir, "${System.currentTimeMillis()}-${name}")
-                contentResolver.openInputStream(uri)?.use { it.copyTo(dest.outputStream()) } ?: return@Thread
-                val kind = MediaKind.infer(dest.name, contentResolver.getType(uri))
-                app.library.add(SavedVideo(title = name, sourceUrl = uri.toString(), localPath = dest.absolutePath,
-                    kind = kind, fileSize = dest.length(), extractionMethod = "opened-file"))
+            var dest: File? = null
+            try {
+                val (shown, size) = displayInfo(uri)
+                val name = IncomingFile.titleFor(shown, uri.lastPathSegment)
+                if (size >= IncomingFile.BIG_BYTES) say("بنضيف \"$name\" للمكتبة… ممكن ياخد كام دقيقة")
+                val target = File(app.library.videosDir, "${System.currentTimeMillis()}-${IncomingFile.fileName(name)}")
+                dest = target
+                val input = contentResolver.openInputStream(uri) ?: throw java.io.FileNotFoundException("no stream for the address")
+                input.use { source -> target.outputStream().use { out -> source.copyTo(out) } }
+                val kind = MediaKind.infer(target.name, contentResolver.getType(uri))
+                app.library.add(SavedVideo(title = name, sourceUrl = uri.toString(), localPath = target.absolutePath,
+                    kind = kind, fileSize = target.length(), extractionMethod = "opened-file"))
+                DiagLog.log("import", "a file from another app is in the library: $name, ${target.length() / 1024} KB")
+                IncomingFile.added()
+                say("اتضاف للمكتبة: $name")
+            } catch (e: Exception) {
+                dest?.delete()
+                DiagLog.log("import", "a file from another app could not be copied (${uri.scheme}): ${e::class.simpleName}: ${e.message}")
+                say(if (e is SecurityException || uri.scheme == "file") "التطبيق التاني مادّاش صلاحية قراية الملف ده، جرّب «استيراد من الملفات» من المكتبة"
+                    else "مقدرتش أفتح الملف ده")
             }
         }.start()
-        intent.data = null
+    }
+
+    /** The name and size a file manager gives for [uri]; both missing is fine. */
+    private fun displayInfo(uri: Uri): Pair<String?, Long> {
+        var name: String? = null
+        var size = 0L
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (!c.moveToFirst()) return@use
+                val nameAt = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeAt = c.getColumnIndex(OpenableColumns.SIZE)
+                if (nameAt >= 0) name = c.getString(nameAt)
+                if (sizeAt >= 0 && !c.isNull(sizeAt)) size = c.getLong(sizeAt)
+            }
+        }
+        return name to size
     }
 }

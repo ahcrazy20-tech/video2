@@ -66,9 +66,13 @@ internal object ExtraModels {
     private const val PREFS = "gemini-extra-models"
     private const val DAY_MS = 24 * 3_600_000L
     /** Raised when the way a model is judged changes: the first start after it checks everything again and trusts no old verdict. */
-    private const val PROBE_VERSION = 4
-    /** Up to this check a lost connection was read as "this model does not work", the weekly speech check included: it runs again. */
-    private const val OFFLINE_AWARE_VERSION = 4
+    private const val PROBE_VERSION = 5
+    /**
+     * Up to this check a lost connection was read as "this model does not work", and `gemini-3.8-live` was refused for an empty transcript
+     * the app itself caused (its instruction belongs in the line's message, `LiveReading.instructionInTurn`): the weekly speech check
+     * runs again at once.
+     */
+    private const val OFFLINE_AWARE_VERSION = 5
     /** A check the connection cut short is tried again this long after it, not a day later. */
     private const val RETRY_AFTER_CUT_MS = 3_600_000L
     /** Two models in a row that could not be reached at all: it is the phone's connection. */
