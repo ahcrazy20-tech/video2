@@ -1,0 +1,57 @@
+name: Virtual phone drive
+
+# Starts the PUBLISHED APK (newest android-v* release, or the tag you name) on an Android emulator and drives it by script:
+# opens the app, plays a test video, swipes, and prints what each screen shows plus small screenshots into the job log
+# (tools/emulator-drive/drive.sh). No API key is used. Takes about 5 minutes; it never blocks a merge.
+on:
+  workflow_dispatch:
+    inputs:
+      apk_tag:
+        description: "Release tag of the APK to run (empty = newest android-v*)"
+        required: false
+        default: ""
+  pull_request:
+    branches: [main]
+    paths: [".github/workflows/emulator-drive.yml", "tools/emulator-drive/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  drive:
+    name: Drive the app on an emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the published APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_TAG: ${{ inputs.apk_tag }}
+        run: |
+          tag="$APK_TAG"
+          if [ -z "$tag" ]; then
+            tag=$(gh release list --limit 30 --json tagName,createdAt -q '[.[] | select(.tagName | startswith("android-v"))] | sort_by(.createdAt) | last | .tagName')
+          fi
+          echo "APK release: $tag"
+          gh release download "$tag" --pattern '*.apk' --dir apk
+          ls -l apk
+
+      - name: Tools for the test video and the screenshots
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg imagemagick
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run the drive script on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash tools/emulator-drive/drive.sh apk/Video2-android.apk
