@@ -99,6 +99,10 @@ tap_text "المكتبة"; sleep 3
 screen 02-library 50
 shot 02-library
 
+section "what the app stored"
+adb shell "ls -la /data/data/$PKG/files /data/data/$PKG/files/videos 2>&1 | head -30"
+adb logcat -d | grep -E 'ahcrazy|Video2' | grep -v -E 'perf|StrictMode' | tail -25
+
 section "play it from the library"
 tap_text "kadr-test"; sleep 6
 screen 03-player 50
