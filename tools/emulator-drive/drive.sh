@@ -98,6 +98,8 @@ adb shell input keyevent KEYCODE_HOME; sleep 1
 adb shell am start -n com.google.android.documentsui/com.android.documentsui.files.FilesActivity | tail -1; sleep 5
 screen 01a-files-app 40
 shot 01a-files-app
+tap_text "Videos"; sleep 3                 # the Files app starts in Downloads; the film is in Movies
+screen 01a2-files-videos 30
 tap_text "kadr-open.mp4"; sleep 3
 screen 01b-open-with 20
 shot 01b-open-with
