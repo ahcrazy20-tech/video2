@@ -130,21 +130,33 @@ screen 09-tools 70
 shot 09-tools
 
 section "audio tracks and the subtitle stored in the film"
-if tap_text "مسار الصوت"; then sleep 2; screen 10-audio-tracks 40; shot 10-audio-tracks; adb shell input keyevent KEYCODE_BACK; sleep 1; fi
-tap_text "ترجمة جوه الفيديو"; sleep 2
+tap_text "مسار الصوت"; sleep 2
+tap_text "العربية"; sleep 1; tap_text "تم"; sleep 2
+screen 10-after-audio 40
+adb shell dumpsys media.audio_flinger 2>/dev/null | head -0
+tap_text "ترجمة جوه الفيديو" || { tap_text "أدوات المشغّل"; sleep 2; tap_text "ترجمة جوه الفيديو"; }
+sleep 2
 screen 11-embedded-subs 40
 shot 11-embedded-subs
-tap_text "eng" || tap_text "English" || tap_text "Track" || true
-sleep 2
-adb shell input keyevent KEYCODE_BACK; sleep 1
+tap_text "الإنجليزية" || tap_text "English" || tap_text "eng" || true
+sleep 1; tap_text "تم"; sleep 1
+screen 11b-after-subs 40
+tap_text "تم" >/dev/null 2>&1 || true
+sleep 1
 
-section "does a caption stay after its cue ends? (cue 3 is 8.0-12.0 s; it should still show at ~13 s and be gone at ~17 s)"
+section "does a caption stay after its cue ends? (cue 3 is 8.0-12.0 s; it should still show at ~13 s and be gone at ~18 s)"
 SEEK_Y=1448
 seek_to() { adb shell input tap $((74 + 572 * $1 / 40)) $SEEK_Y; }
-adb shell input tap $((W / 2)) $YM; sleep 1                 # controls on
-seek_to 9;  sleep 1; screen 12-at-9s 30;  shot 12-at-9s
-seek_to 13; sleep 1; screen 13-at-13s 30; shot 13-at-13s
-seek_to 18; sleep 1; screen 14-at-18s 30; shot 14-at-18s
+controls_on() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml "$OUT/ui-c.xml" >/dev/null 2>&1
+  python3 "$HERE/ui.py" has "$OUT/ui-c.xml" "موضع التشغيل" || { adb shell input tap $((W / 2)) $YM; sleep 1; }
+}
+controls_on
+seek_to 9;  sleep 1; screen 12-at-9s 14;  shot 12-at-9s
+controls_on
+seek_to 13; sleep 1; screen 13-at-13s 14; shot 13-at-13s
+controls_on
+seek_to 18; sleep 1; screen 14-at-18s 14; shot 14-at-18s
 
 section "app log"
 diag 120
