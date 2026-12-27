@@ -62,9 +62,9 @@ A short one
 00:00:08,000 --> 00:00:12,000
 A longer caption that stays on screen for a while
 EOF
-ffmpeg -v error -y -f lavfi -i "testsrc2=size=1280x720:rate=25:duration=40" -f lavfi -i "sine=f=440:duration=40" \
-  -f lavfi -i "sine=f=660:duration=40" -i "$OUT/subs.srt" -map 0:v -map 1:a -map 2:a -map 3:s \
-  -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -c:s mov_text \
+ffmpeg -v error -y -f lavfi -i "testsrc2=size=1280x720:rate=25:duration=120" -f lavfi -i "sine=f=440:duration=120" \
+  -f lavfi -i "sine=f=660:duration=120" -i "$OUT/subs.srt" -map 0:v -map 1:a -map 2:a -map 3:s \
+  -c:v libx264 -preset ultrafast -b:v 500k -maxrate 500k -bufsize 1M -pix_fmt yuv420p -c:a aac -c:s mov_text \
   -metadata:s:a:0 language=eng -metadata:s:a:1 language=ara -metadata:s:s:0 language=eng "$OUT/kadr-test.mp4"
 ls -l "$OUT/kadr-test.mp4"
 adb shell mkdir -p /sdcard/Movies
@@ -119,38 +119,39 @@ adb shell input swipe $((W / 2)) $YM $((W / 2)) $YM 1500      # hold: 2x
 sleep 1; shot 07-hold
 
 section "player controls and tools"
-adb shell input tap $((W / 2)) $YM; sleep 1
-screen 08-player-controls 70
-shot 08-player-controls
-tap_text "إعادة التشغيل" >/dev/null 2>&1; sleep 2     # the film may have ended during the gestures
-
-section "the player's tool menu"
-tap_text "أدوات المشغّل"; sleep 2
-screen 09-tools 70
-shot 09-tools
-
-section "audio tracks and the subtitle stored in the film"
-tap_text "مسار الصوت"; sleep 2
-tap_text "العربية"; sleep 1; tap_text "تم"; sleep 2
-screen 10-after-audio 40
-adb shell dumpsys media.audio_flinger 2>/dev/null | head -0
-tap_text "ترجمة جوه الفيديو" || { tap_text "أدوات المشغّل"; sleep 2; tap_text "ترجمة جوه الفيديو"; }
-sleep 2
-screen 11-embedded-subs 40
-shot 11-embedded-subs
-tap_text "الإنجليزية" || tap_text "English" || tap_text "eng" || true
-sleep 1; tap_text "تم"; sleep 1
-screen 11b-after-subs 40
-tap_text "تم" >/dev/null 2>&1 || true
-sleep 1
-
-section "does a caption stay after its cue ends? (cue 3 is 8.0-12.0 s; it should still show at ~13 s and be gone at ~18 s)"
-SEEK_Y=1448
-seek_to() { adb shell input tap $((74 + 572 * $1 / 40)) $SEEK_Y; }
 controls_on() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml "$OUT/ui-c.xml" >/dev/null 2>&1
   python3 "$HERE/ui.py" has "$OUT/ui-c.xml" "موضع التشغيل" || { adb shell input tap $((W / 2)) $YM; sleep 1; }
 }
+controls_on
+screen 08-player-controls 70
+shot 08-player-controls
+tap_text "إعادة التشغيل" >/dev/null 2>&1; sleep 1     # in case the film ended during the gestures
+
+section "the player's tool menu"
+controls_on
+tap_text "أدوات المشغّل"; sleep 2
+screen 09-tools 70
+shot 09-tools
+
+section "audio track: pick the second one (it closes the menu)"
+tap_text "مسار الصوت"; sleep 2
+tap_text "العربية"; sleep 2
+screen 10-after-audio 14
+
+section "the subtitle stored in the film"
+controls_on
+tap_text "أدوات المشغّل"; sleep 2
+tap_text "ترجمة جوه الفيديو"; sleep 2
+screen 11-embedded-subs 40
+shot 11-embedded-subs
+tap_text "الإنجليزية" || tap_text "English" || tap_text "eng" || true
+sleep 2
+screen 11b-after-subs 40
+
+section "does a caption stay after its cue ends? (cue 3 is 8.0-12.0 s; it should still show at ~13 s and be gone at ~18 s)"
+SEEK_Y=1448
+seek_to() { adb shell input tap $((74 + 572 * $1 / 120)) $SEEK_Y; }   # the film is 120 s long
 controls_on
 seek_to 9;  sleep 1; screen 12-at-9s 14;  shot 12-at-9s
 controls_on
