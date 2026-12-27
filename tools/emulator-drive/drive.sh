@@ -95,12 +95,20 @@ sleep 3
 echo "--- permissions of the app (is reading the shared storage declared and granted?)"
 adb shell dumpsys package "$PKG" | grep -E 'READ_MEDIA|READ_EXTERNAL|MANAGE_EXTERNAL|requested permissions' | head -8
 adb shell input keyevent KEYCODE_HOME; sleep 1
-adb shell am start -n com.google.android.documentsui/com.android.documentsui.files.FilesActivity | tail -1; sleep 5
-screen 01a-files-app 40
+# The Files app opened on the Movies folder, like a file manager that shows where a film is.
+adb shell am start -p com.google.android.documentsui -a android.intent.action.VIEW -t vnd.android.document/directory \
+  -d "content://com.android.externalstorage.documents/document/primary%3AMovies" | tail -1
+sleep 5
+screen 01a-files-app 30
 shot 01a-files-app
-tap_text "Videos"; sleep 3                 # the Files app starts in Downloads; the film is in Movies
-screen 01a2-files-videos 30
-tap_text "kadr-open.mp4"; sleep 3
+if ! tap_text "kadr-open.mp4"; then
+  tap_text "Show roots"; sleep 2
+  screen 01a2-roots 30
+  tap_text "Videos"; sleep 3
+  screen 01a3-videos 30
+  tap_text "kadr-open.mp4"
+fi
+sleep 3
 screen 01b-open-with 20
 shot 01b-open-with
 tap_text "Kadr" ; sleep 1
