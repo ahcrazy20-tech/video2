@@ -83,19 +83,20 @@ screen 01-start 30
 shot 01-start
 adb shell pidof "$PKG" || echo "APP NOT RUNNING"
 
-section "open the video from outside (it is copied into the library)"
-# A file manager hands over a content:// address from the media store, so do the same.
+section "import the video with the app's own button (system file picker)"
+# The Android file picker is the way a real user brings a file in (the picker hands the app a grant for that one file).
 adb shell content call --uri content://media/ --method scan_volume --arg external_primary >/dev/null 2>&1
-sleep 3
-ID=$(adb shell content query --uri content://media/external/video/media --projection _id:_display_name | grep kadr-test | head -1 | sed -E 's/.*_id=([0-9]+).*/\1/')
-echo "media store id: ${ID:-none}"
-if [ -n "${ID:-}" ]; then
-  adb shell am start --grant-read-uri-permission -a android.intent.action.VIEW -d "content://media/external/video/media/$ID" -t video/mp4 "$PKG" | tail -1
-else
-  adb shell content query --uri content://media/external/video/media --projection _id:_display_name | head -5
+sleep 2
+tap_text "المكتبة"; sleep 2
+tap_text "استيراد من الملفات"; sleep 4
+screen 02a-picker 40
+shot 02a-picker
+if ! tap_text "kadr-test"; then
+  tap_text "Videos"; sleep 3
+  screen 02b-picker-videos 40
+  tap_text "kadr-test" || { tap_text "Movies"; sleep 3; tap_text "kadr-test"; }
 fi
-sleep 6
-tap_text "المكتبة"; sleep 3
+sleep 8
 screen 02-library 50
 shot 02-library
 
