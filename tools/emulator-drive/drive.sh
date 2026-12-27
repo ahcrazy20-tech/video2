@@ -83,6 +83,57 @@ screen 01-start 30
 shot 01-start
 adb shell pidof "$PKG" || echo "APP NOT RUNNING"
 
+section "open a film from a file manager (the real 'Open with' road)"
+# Two small films that are NOT in the library yet: one for the file manager's "Open with" list, one for a plain file:// address.
+for n in kadr-open kadr-file; do
+  ffmpeg -v error -y -f lavfi -i "testsrc2=size=320x180:rate=15:duration=8" -f lavfi -i "sine=f=330:duration=8" \
+    -c:v libx264 -preset ultrafast -b:v 150k -pix_fmt yuv420p -c:a aac "$OUT/$n.mp4"
+  adb push "$OUT/$n.mp4" /sdcard/Movies/$n.mp4 >/dev/null
+done
+adb shell content call --uri content://media/ --method scan_volume --arg external_primary >/dev/null 2>&1
+sleep 3
+echo "--- permissions of the app (is reading the shared storage declared and granted?)"
+adb shell dumpsys package "$PKG" | grep -E 'READ_MEDIA|READ_EXTERNAL|MANAGE_EXTERNAL|requested permissions' | head -8
+adb shell input keyevent KEYCODE_HOME; sleep 1
+# The Files app opened on the Movies folder, like a file manager that shows where a film is.
+adb shell am start -p com.google.android.documentsui -a android.intent.action.VIEW -t vnd.android.document/directory \
+  -d "content://com.android.externalstorage.documents/document/primary%3AMovies" | tail -1
+sleep 5
+screen 01a-files-app 30
+shot 01a-files-app
+if ! tap_text "kadr-open.mp4"; then
+  tap_text "Show roots"; sleep 2
+  screen 01a2-roots 30
+  tap_text "Videos"; sleep 3
+  screen 01a3-videos 30
+  tap_text "kadr-open.mp4"
+fi
+sleep 3
+screen 01b-open-with 20
+shot 01b-open-with
+tap_text "Kadr" ; sleep 1
+tap_text "Just once"; sleep 8
+screen 01c-after-open-with 30
+shot 01c-after-open-with
+tap_text "المكتبة"; sleep 3
+screen 01d-library-after-open-with 30
+shot 01d-library-after-open-with
+tap_text "kadr-open.mp4"; sleep 6                 # play the film that came in through "Open with"
+screen 01f-open-with-film-playing 14
+shot 01f-open-with-film-playing
+adb shell input keyevent KEYCODE_BACK; sleep 2
+echo "--- what the app stored after the Open-with"
+adb shell "ls -la /data/data/$PKG/files/Videos 2>&1 | head"
+
+section "the same film by a plain file:// address (what the first drive tried)"
+adb shell input keyevent KEYCODE_HOME; sleep 1
+adb shell am start -a android.intent.action.VIEW -d file:///sdcard/Movies/kadr-file.mp4 -t video/mp4 "$PKG" | tail -1
+sleep 8
+tap_text "المكتبة"; sleep 3
+screen 01e-library-after-file-uri 30
+adb shell "ls -la /data/data/$PKG/files/Videos 2>&1 | head"
+adb logcat -d | grep -E 'kadr-file|SecurityException|EACCES|Permission Denial' | tail -8
+
 section "import the video with the app's own button (system file picker)"
 # The Android file picker is the way a real user brings a file in (the picker hands the app a grant for that one file).
 adb shell content call --uri content://media/ --method scan_volume --arg external_primary >/dev/null 2>&1
