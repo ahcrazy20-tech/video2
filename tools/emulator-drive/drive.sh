@@ -118,6 +118,10 @@ shot 01c-after-open-with
 tap_text "المكتبة"; sleep 3
 screen 01d-library-after-open-with 30
 shot 01d-library-after-open-with
+tap_text "kadr-open.mp4"; sleep 6                 # play the film that came in through "Open with"
+screen 01f-open-with-film-playing 14
+shot 01f-open-with-film-playing
+adb shell input keyevent KEYCODE_BACK; sleep 2
 echo "--- what the app stored after the Open-with"
 adb shell "ls -la /data/data/$PKG/files/Videos 2>&1 | head"
 
