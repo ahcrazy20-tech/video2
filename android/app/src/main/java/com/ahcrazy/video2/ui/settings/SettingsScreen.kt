@@ -100,6 +100,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
     val geminiLiveVoice by app.settings.geminiLiveVoice.collectAsStateWithLifecycle(true)
     val dubDirector by app.settings.dubDirector.collectAsStateWithLifecycle(true)
     val dubMeaning by app.settings.dubMeaningCheck.collectAsStateWithLifecycle(true)
+    val secondOpinion by app.settings.transcribeConsensus.collectAsStateWithLifecycle(true)
     val usageReport by app.settings.dailyUsageReport.collectAsStateWithLifecycle(true)
     val autoPip by app.settings.autoPip.collectAsStateWithLifecycle(true)
     val adOn by app.settings.adBlockEnabled.collectAsStateWithLifecycle(true)
@@ -278,6 +279,10 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
                     ToggleRow(if (ar) "سيناريو دبلجة بلغة منطوقة (طلبات نصية)" else "Spoken dubbing script (text requests)", dubScript) { scope.launch { app.settings.setDubScript(it) } }
                     ToggleRow(if (ar) "مخرج الدبلجة: تعليمات أداء لكل مشهد (طلبات نصية)" else "Dubbing director: acting notes per scene (text requests)", dubDirector) { scope.launch { app.settings.setDubDirector(it) } }
                     ToggleRow(if (ar) "فحص المعنى وإصلاح الأسطر" else "Meaning check and line repair", dubMeaning) { scope.launch { app.settings.setDubMeaningCheck(it) } }
+                    ToggleRow(if (ar) "التفريغ بأذنين: محرك تاني يسمع الجزء وموديل يحسم الأسطر المختلفة" else "Two-engine transcription: a second engine listens and a model settles differing lines", secondOpinion) { scope.launch { app.settings.setTranscribeConsensus(it) } }
+                    Text(if (ar) "بعد ما Gemini يفرّغ كل جزء، محرك تاني عنده مفتاح (Cohere أو Groq أو Deepgram أو AssemblyAI) يسمع نفس الجزء، والأسطر اللي سمعوها مختلفة بس بيتسأل عنها موديل نصي يختار الصح أو يجمع من كلامهم من غير ما يضيف كلمة. التوقيت وأسماء المتكلمين بتفضل من Gemini. بيصرف طلبات من المحرك التاني (Cohere التجريبي ألف طلب في الشهر)."
+                        else "After Gemini transcribes a part, a second engine that has a key (Cohere, Groq, Deepgram or AssemblyAI) listens to the same part, and only the lines they heard differently are shown to a text model, which picks the right one or joins them without adding a word. Times and speaker names stay Gemini's. It spends requests of the second engine (Cohere's trial key: 1,000 a month).",
+                        fontSize = 11.sp, color = V2.TextDim)
                     ToggleRow(if (ar) "صوت Gemini Live بعد ما كوتة الأصوات تخلص" else "Gemini Live voice after the speech quota is spent", geminiLiveVoice) { scope.launch { app.settings.setGeminiLiveVoice(it) } }
                     Text(if (ar) "نفس أصوات Gemini من غير حد يومي معلن. كل جملة بتتراجع على النص، ولو الصوت قال حاجة تانية بيتكلم الصوت الاحتياطي اللي بعده. مش هيشتغل غير لما ينجح في «افحص دلوقتي» في شاشة الاستخدام."
                         else "The same Gemini voices with no published daily limit. Every line is checked against its text, and the next backup voice speaks it when the voice said something else. It is used only after it passes “Check now” on the usage screen.",
