@@ -35,6 +35,7 @@ import com.ahcrazy.video2.core.util.SubtitleText
 import com.ahcrazy.video2.core.util.TranslationContext
 import com.ahcrazy.video2.core.util.TranslationPrompts
 import com.ahcrazy.video2.core.util.TranscriptCleaner
+import com.ahcrazy.video2.core.util.TranscriptConsensus
 import com.ahcrazy.video2.core.util.TranslationRepair
 import com.ahcrazy.video2.core.util.TranslationReview
 import com.ahcrazy.video2.data.GeminiTranslateEvent
@@ -73,6 +74,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -904,8 +906,10 @@ class TranslationManager internal constructor(
                         null
                     }
                 }
-                (viaGemini ?: stt.transcribe(SttClient.order(job.sttProvider, job.sourceLang) { settings.hasKey(it) }, part.file, job.sourceLang,
-                    checkCancelled = { ensureActive() })).also { CueJson.write(saved, it) }
+                val plain = viaGemini ?: stt.transcribe(SttClient.order(job.sttProvider, job.sourceLang) { settings.hasKey(it) }, part.file, job.sourceLang,
+                    checkCancelled = { ensureActive() })
+                // Gemini's lines, a second engine's opinion on the words (the saved file already holds the settled lines).
+                (if (viaGemini != null) withSecondOpinion(job, part.file, plain, i) else plain).also { CueJson.write(saved, it) }
             }
             finished.incrementAndGet()
             if (isActive) report()
@@ -936,6 +940,40 @@ class TranslationManager internal constructor(
         DiagLog.log("transcribe", "speakers: ${all.map { it.speaker }.filter { it.isNotBlank() }.toSet().size} labels from the model, " +
             "${unified.map { it.speaker }.filter { it.isNotBlank() }.toSet().size} after matching them across parts and cuts")
         return SrtCodec.splitLong(unified)
+    }
+
+    /**
+     * A second speech engine hears the part Gemini transcribed, and a text model of another family settles the lines the two heard
+     * differently (see [TranscriptConsensus]): the words of a line may change, never its times or its speaker. Anything that goes wrong
+     * (no second engine with a key, a limit, no answer from the judge) leaves Gemini's lines as they were.
+     */
+    private suspend fun withSecondOpinion(job: TranslationJob, audio: File, gemini: List<SubCue>, partIndex: Int): List<SubCue> {
+        if (gemini.isEmpty() || !settings.transcribeConsensus.first()) return gemini
+        val engines = SttClient.order("auto", job.sourceLang) { settings.hasKey(it) }.filter { settings.hasKey(it) }
+        if (engines.isEmpty()) return gemini
+        val ctx = currentCoroutineContext()
+        return try {
+            com.ahcrazy.video2.data.dubbing.timedStep("transcribe: second opinion on part ${partIndex + 1}") {
+                val second = stt.transcribe(engines, audio, job.sourceLang, checkCancelled = { ctx.ensureActive() })
+                val differing = TranscriptConsensus.disagreements(gemini, second)
+                val chosen = LinkedHashMap<Int, String>()
+                var asked = 0
+                for (batch in differing.chunked(TranscriptConsensus.BATCH)) {
+                    ctx.ensureActive()
+                    val reply = askAnyChat(TranscriptConsensus.judgeSystem(job.sourceLang), TranscriptConsensus.judgeUser(batch),
+                        TextStage.CHECK, avoidFamily = ModelFamily.ofProvider("gemini"))
+                    if (reply == null) break // nobody answered: the rest keeps Gemini's words
+                    asked += batch.size
+                    chosen.putAll(TranscriptConsensus.parseChoices(reply, batch))
+                }
+                DiagLog.log("transcribe", "second opinion on part ${partIndex + 1}: ${TranscriptConsensus.report(gemini, second, differing, asked, chosen).summary()}")
+                TranscriptConsensus.apply(gemini, chosen)
+            }
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
+        catch (e: Exception) {
+            DiagLog.log("transcribe", "second opinion on part ${partIndex + 1} skipped: ${e.message?.take(120) ?: e.javaClass.simpleName}")
+            gemini
+        }
     }
 
     /** The Arabic style chosen for the newest translation of this video ("msa", "egyptian", "gulf"), or null. */

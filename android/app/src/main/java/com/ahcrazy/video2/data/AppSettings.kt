@@ -40,6 +40,7 @@ class AppSettings(private val ctx: Context) {
         val DUB_DIRECTOR = booleanPreferencesKey("dub.directorNotes")
         val GEMINI_LIVE_VOICE = booleanPreferencesKey("dub.geminiLiveVoice")
         val DUB_MEANING = booleanPreferencesKey("dub.meaningCheck")
+        val TRANSCRIBE_CONSENSUS = booleanPreferencesKey("transcribe.secondOpinion")
         val CRASH_REPORTS = booleanPreferencesKey("diag.crashReports")
         fun resolver(type: ResolverType) = stringPreferencesKey("dl.external.${type.name.lowercase()}")
         fun model(purpose: String, provider: String) = stringPreferencesKey("model.$purpose.$provider")
@@ -96,6 +97,9 @@ class AppSettings(private val ctx: Context) {
     /** Compare each spoken line with the source line and repair lines whose meaning drifted. */
     val dubMeaningCheck: Flow<Boolean> = ctx.dataStore.data.map { it[K.DUB_MEANING] ?: true }
     suspend fun setDubMeaningCheck(v: Boolean) = ctx.dataStore.edit { it[K.DUB_MEANING] = v }
+    /** After Gemini transcribes a part, a second speech engine (when it has a key) hears it too and a text model settles the lines they heard differently. */
+    val transcribeConsensus: Flow<Boolean> = ctx.dataStore.data.map { it[K.TRANSCRIBE_CONSENSUS] ?: true }
+    suspend fun setTranscribeConsensus(v: Boolean) = ctx.dataStore.edit { it[K.TRANSCRIBE_CONSENSUS] = v }
     /** Optional automatic crash reports to the user's own Google project (off until they paste a service account and turn it on). */
     val crashReports: Flow<Boolean> = ctx.dataStore.data.map { it[K.CRASH_REPORTS] ?: false }
     suspend fun setCrashReports(v: Boolean) = ctx.dataStore.edit { it[K.CRASH_REPORTS] = v }
