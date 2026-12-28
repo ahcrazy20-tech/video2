@@ -26,13 +26,14 @@ enum class STTProvider(val id: String, val titleAr: String, val titleEn: String)
     GROQ("groq", "Groq Whisper (سريع جداً)", "Groq Whisper (fastest)"),
     ASSEMBLYAI("assemblyai", "AssemblyAI (الأقوى للطويل)", "AssemblyAI (best for long)"),
     DEEPGRAM("deepgram", "Deepgram Nova-3 (دقة عالية، رصيد مجاني)", "Deepgram Nova-3"),
+    COHERE("cohere", "Cohere Transcribe 2 (عربي ولهجات أدق، بدون أسماء المتكلمين)", "Cohere Transcribe 2 (accurate for Arabic dialects, no speaker names)"),
     GEMINI_TRANSCRIBE("gemini", "Gemini (أدق، بيلتقط الموسيقى والانفعالات)", "Gemini (most accurate, music and vocal sounds)"),
     /** The transcription runs on the phone (Whisper); only the translation steps use the cloud. Picked per job, not a default. */
     LOCAL("local", "على الجهاز (Whisper، بدون نت للتفريغ)", "On device (Whisper, no internet for transcription)"),
     ;
     val keyId: String? get() = if (this == AUTO || this == LOCAL) null else id
     /** Only these are implemented in the Android app so far. */
-    val supportedOnAndroid: Boolean get() = this == AUTO || this == GROQ || this == DEEPGRAM || this == ASSEMBLYAI || this == GEMINI_TRANSCRIBE
+    val supportedOnAndroid: Boolean get() = this == AUTO || this == GROQ || this == DEEPGRAM || this == COHERE || this == ASSEMBLYAI || this == GEMINI_TRANSCRIBE
     companion object { fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO }
 }
 
