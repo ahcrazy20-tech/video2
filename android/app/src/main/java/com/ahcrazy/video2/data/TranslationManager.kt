@@ -892,6 +892,7 @@ class TranslationManager internal constructor(
         report()
         val source = SubLang.of(job.sourceLang)
         val hint = transcriptionHint(job)
+        val jobContext = currentCoroutineContext().minusKey(kotlin.coroutines.ContinuationInterceptor)
         // One request per part, so as many parts at once as there are Google projects (keys of one project share a quota).
         val results = CloudSpeed.mapParallel(parts, limit = (router?.projectCount ?: CloudSpeed.PARALLEL).coerceIn(1, 10)) { i, part ->
             val saved = File(dir, "stt2-part-$i.json")
@@ -909,7 +910,10 @@ class TranslationManager internal constructor(
                 val plain = viaGemini ?: stt.transcribe(SttClient.order(job.sttProvider, job.sourceLang) { settings.hasKey(it) }, part.file, job.sourceLang,
                     checkCancelled = { ensureActive() })
                 // Gemini's lines, a second engine's opinion on the words (the saved file already holds the settled lines).
-                (if (viaGemini != null) withSecondOpinion(job, part.file, plain, i) else plain).also { CueJson.write(saved, it) }
+                // This block is plain blocking code on an IO thread: the suspending second opinion runs in a child of the job's own coroutine
+                // (its Job, no dispatcher), so a stopped job stops it too.
+                (if (viaGemini != null) kotlinx.coroutines.runBlocking(jobContext) { withSecondOpinion(job, part.file, plain, i) } else plain)
+                    .also { CueJson.write(saved, it) }
             }
             finished.incrementAndGet()
             if (isActive) report()
