@@ -89,6 +89,26 @@ class DubWordingStepsTest {
         assertEquals(0, second.calls)
     }
 
+    @Test fun batchesOfAHealthyModelAreAskedSideBySideAndAllSaved() = runBlocking<Unit> {
+        val id = UUID.randomUUID().toString()
+        val src = source(plan(200) { "مرحبا يا صديقي رقم $it" }) // five batches of 40
+        val active = java.util.concurrent.atomic.AtomicInteger(); val peak = java.util.concurrent.atomic.AtomicInteger(); val calls = java.util.concurrent.atomic.AtomicInteger()
+        val out = DubScriptPass.applyWith(ctx, { _, user ->
+            calls.incrementAndGet()
+            peak.updateAndGet { p -> maxOf(p, active.incrementAndGet()) }
+            kotlinx.coroutines.delay(80)
+            active.decrementAndGet()
+            rewriteAll(user)
+        }, false, id, src, src.plan, null, true, false)
+        assertTrue(out.lines.all { it.text.startsWith("اهلا") })
+        assertEquals(5, calls.get())
+        // The first batch goes alone; once it was answered the next ones are asked together.
+        assertTrue("peak ${peak.get()}", peak.get() >= 2)
+        val second = Model(silent)
+        assertEquals(out.lines.map { it.text }, script(second, id, src, check = false).lines.map { it.text })
+        assertEquals(0, second.calls)
+    }
+
     @Test fun aBatchTooBigForTheProvidersIsAskedAgainAsTwoHalves() = runBlocking<Unit> {
         val id = UUID.randomUUID().toString()
         val src = source(plan(40) { "مرحبا يا صديقي رقم $it" })

@@ -41,14 +41,18 @@ internal object DubSteps {
         val scriptOn = app.settings.dubScript.first(); val checkOn = app.settings.dubMeaningCheck.first()
         val background = app.translations.dubBackground(video.id, video.title, source.language ?: "ar")
         trail("script pass (online: $online)")
-        val scripted = (if (!online) null else withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
-            DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, background = background)
-        }) ?: DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, cacheOnly = true, background = background)
+        val scripted = timedStep("script pass") {
+            (if (!online) null else withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
+                DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, background = background)
+            }) ?: DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, cacheOnly = true, background = background)
+        }
         val spelled = if (spellNumbers) scripted.withSpelledNumbers(source.language) else scripted
         trail("shorten")
-        val shortened = (if (!online) null else withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
-            DubShorten.apply(ctx, app.translations, video.id, source, spelled)
-        }) ?: DubShorten.apply(ctx, app.translations, video.id, source, spelled, cacheOnly = true)
+        val shortened = timedStep("shorten") {
+            (if (!online) null else withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {
+                DubShorten.apply(ctx, app.translations, video.id, source, spelled)
+            }) ?: DubShorten.apply(ctx, app.translations, video.id, source, spelled, cacheOnly = true)
+        }
         return source.copy(plan = shortened)
     }
 
@@ -61,7 +65,7 @@ internal object DubSteps {
                          onProgress: suspend (TtsProgress) -> Unit) {
         // The dub sheet runs on the main thread: listing the missing lines, cutting each batch into lines and writing every saved
         // recording happened there, between frames. Off it, the screen keeps moving while the voices arrive.
-        withContext(Dispatchers.IO) { prefetchLanes(selection, pool, settings, projects, onProgress) }
+        withContext(Dispatchers.IO) { timedStep("Gemini voices (all lanes)") { prefetchLanes(selection, pool, settings, projects, onProgress) } }
     }
 
     private suspend fun prefetchLanes(selection: DubSelection.Gemini, pool: GeminiKeyPool, settings: TtsSettings, projects: List<String?>,
@@ -86,11 +90,11 @@ internal object DubSteps {
      */
     suspend fun renderWithRepair(repair: Boolean, onWaiting: (Int) -> Unit = {}, waitMs: Long = AUTO_REPAIR_WAIT_MS,
                                  render: suspend () -> DubRenderReport): DubRenderReport {
-        var report = render()
+        var report = timedStep("render") { render() }
         if (repair && report.unspoken.isNotEmpty()) {
             onWaiting(report.unspoken.size)
             delay(waitMs)
-            report = try { render() } catch (e: CancellationException) { throw e }
+            report = try { timedStep("repair render") { render() } } catch (e: CancellationException) { throw e }
             catch (e: Exception) { DiagLog.log("dub", "automatic repair pass failed", e); report }
         }
         return report

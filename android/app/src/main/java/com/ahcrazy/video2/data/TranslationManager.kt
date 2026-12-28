@@ -1168,13 +1168,17 @@ class TranslationManager internal constructor(
         val ctx = currentCoroutineContext()
         val keyed = ChatClient.endpoints.keys.filter { settings.hasKey(it) }
         logTextProviders(keyed)
+        // Batches asked at the same time each carry their own notes (see AskNotes); the two fields below are for the callers that ask one at a time.
+        val notes = ctx[AskNotes]
         sizeSkip = false
         answerFamily = null
+        notes?.reset()
         for (id in TextRouting.order(keyed, stage, avoidFamily)) {
             ctx.ensureActive()
             // A request over a provider's per-request limit (Groq's free minute budget) can never work there: skip it and say so.
             if (ProviderProfiles.tooLarge(id, system, user)) {
                 sizeSkip = true
+                notes?.sizeSkipped = true
                 com.ahcrazy.video2.data.DiagLog.log("text", "$id skipped: this request is about ${ProviderProfiles.estimateTokens(system, user)} tokens, " +
                     "over its ${ProviderProfiles.maxRequestTokens(id)} token limit")
                 continue
@@ -1186,6 +1190,7 @@ class TranslationManager internal constructor(
             val r = askOne(id, key, system, user, ASK_ANY_TIMEOUT_MS, GeminiThinking.LOW)
             if (r.text != null) {
                 answerFamily = ModelFamily.of(id, r.model)
+                notes?.family = answerFamily
                 com.ahcrazy.video2.data.DiagLog.log("text", "${stage.name.lowercase()}: ${id}${r.model?.let { "/$it" }.orEmpty()} answered in ${r.ms / 1000} s")
                 return@withContext r.text
             }
@@ -1234,6 +1239,18 @@ class TranslationManager internal constructor(
     /** True when the last [askAnyChat] left a provider out only because the request was too big for it: the caller may ask again in smaller pieces. */
     internal fun lastAskSkippedForSize(): Boolean = sizeSkip
     @Volatile private var sizeSkip = false
+
+    /**
+     * What the latest [askAnyChat] of ONE batch learned (the family of the model that answered, a provider skipped for size). A batch
+     * of a dub text step runs inside `withContext(AskNotes())`, so batches asked side by side do not read each other's answers
+     * through the two shared fields above (the meaning check must avoid the family of the model that wrote ITS batch).
+     */
+    internal class AskNotes : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+        @Volatile var family: String? = null
+        @Volatile var sizeSkipped = false
+        fun reset() { family = null; sizeSkipped = false }
+        companion object Key : kotlin.coroutines.CoroutineContext.Key<AskNotes>
+    }
 
     /** At most every 10 minutes: which providers have how many keys, so a provider with no key is visible in the log. */
     private fun logTextProviders(ids: List<String>) {
@@ -1363,10 +1380,35 @@ class TranslationManager internal constructor(
 
     @Synchronized private fun patch(id: String, progressOnly: Boolean = false, f: (TranslationJob) -> TranslationJob) {
         var shouldPersist = !progressOnly
+        var changed: TranslationJob? = null
         _jobs.value = _jobs.value.map {
-            if (it.id != id) it else f(it).also { updated -> shouldPersist = shouldPersist || it.phase != updated.phase }
+            if (it.id != id) it else f(it).also { updated ->
+                shouldPersist = shouldPersist || it.phase != updated.phase
+                if (it.phase != updated.phase) changed = updated
+            }
         }
+        changed?.let { notePhase(it) }
         if (shouldPersist) persistJobs()
+    }
+
+    private val phaseStarted = HashMap<String, Pair<TranslationPhase, Long>>()
+    private val jobStarted = HashMap<String, Long>()
+
+    /** Writes `time:` lines: how long the phase that just ended took (transcribing, translating...) and, when the job ends, the total. */
+    private fun notePhase(job: TranslationJob) {
+        val now = System.currentTimeMillis()
+        val name = job.videoTitle.take(28)
+        jobStarted.putIfAbsent(job.id, now)
+        phaseStarted.remove(job.id)?.let { (phase, since) ->
+            if (phase != TranslationPhase.QUEUED) DiagLog.log("time", "translation of $name: ${phase.name.lowercase()} took ${com.ahcrazy.video2.core.util.StageTime.format(now - since)}")
+        }
+        when (job.phase) {
+            TranslationPhase.DONE, TranslationPhase.FAILED, TranslationPhase.CANCELLED -> {
+                jobStarted.remove(job.id)?.let { DiagLog.log("time", "translation of $name: ${job.phase.name.lowercase()} after ${com.ahcrazy.video2.core.util.StageTime.format(now - it)} in all") }
+            }
+            TranslationPhase.PAUSED -> jobStarted.remove(job.id)
+            else -> phaseStarted[job.id] = job.phase to now
+        }
     }
     @Synchronized private fun persistJobs() {
         runCatching {

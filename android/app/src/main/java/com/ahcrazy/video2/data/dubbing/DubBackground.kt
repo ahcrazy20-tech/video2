@@ -47,7 +47,11 @@ object DubBackground {
         val job = scope.launch { block() }
         jobs[videoId] = job
         running.update { it + videoId }
-        job.invokeOnCompletion {
+        val began = System.currentTimeMillis()
+        job.invokeOnCompletion { cause ->
+            // The whole dub, from the tap to the end: the sum of the `time:` lines of its steps plus what they do not cover.
+            com.ahcrazy.video2.data.DiagLog.log("time", "dub of ${videoId.take(8)}: ${if (cause == null) "ended" else "stopped"} after " +
+                com.ahcrazy.video2.core.util.StageTime.format(System.currentTimeMillis() - began) + " in all")
             jobs.remove(videoId, job)
             progress.update { it - videoId }
             running.update { it - videoId }
