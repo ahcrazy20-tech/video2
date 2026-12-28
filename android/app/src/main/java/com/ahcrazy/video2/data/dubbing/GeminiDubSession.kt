@@ -223,7 +223,11 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
      * Any failure leaves the stock tones in place.
      */
     suspend fun directLines(context: android.content.Context, translations: com.ahcrazy.video2.data.TranslationManager, videoId: String,
-                            options: GeminiOptions, cacheOnly: Boolean = false) {
+                            options: GeminiOptions, cacheOnly: Boolean = false) =
+        timedStep("acting notes") { directLinesBody(context, translations, videoId, options, cacheOnly) }
+
+    private suspend fun directLinesBody(context: android.content.Context, translations: com.ahcrazy.video2.data.TranslationManager, videoId: String,
+                                        options: GeminiOptions, cacheOnly: Boolean) {
         val lines = source.plan.lines
         val beats = DubDirector.beats(lines, { speakerOf(it) }, { l ->
             val reg = direction.cast.firstOrNull { it.id == speakerOf(l) }?.register
@@ -240,12 +244,21 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
             try {
                 // A few minutes at most: the voices must not wait for acting notes (what was found is kept, the rest stay stock tones).
                 kotlinx.coroutines.withTimeoutOrNull(DIRECTOR_NOTES_TIMEOUT_MS) {
-                    for (batch in todo.chunked(DubDirector.BATCH_BEATS)) {
-                        currentCoroutineContext().ensureActive()
-                        val reply = try { translations.askAnyChat(DubDirector.system(language), DubDirector.user(batch)) }
-                            catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-                        found.putAll(DubDirector.lineNotes(batch, DubDirector.parse(reply, batch)))
-                    }
+                    // A few batches at a time: they are independent, and the limit above is the same.
+                    val clock = BatchClock("acting notes", NOTES_PARALLEL)
+                    try {
+                        val queue = ArrayDeque(todo.chunked(DubDirector.BATCH_BEATS))
+                        while (queue.isNotEmpty()) {
+                            currentCoroutineContext().ensureActive()
+                            val round = List(minOf(NOTES_PARALLEL, queue.size)) { queue.removeFirst() }
+                            clock.round(round) { batch ->
+                                val reply = try { translations.askAnyChat(DubDirector.system(language), DubDirector.user(batch)) }
+                                    catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                                val notes = DubDirector.lineNotes(batch, DubDirector.parse(reply, batch))
+                                synchronized(found) { found.putAll(notes) }
+                            }
+                        }
+                    } finally { clock.log() }
                 } ?: com.ahcrazy.video2.data.DiagLog.log("dub", "director notes: stopped after the time limit, ${found.size} lines directed")
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { com.ahcrazy.video2.data.DiagLog.log("dub", "director notes failed", e) }
@@ -480,7 +493,10 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
      * short, distortion) and redoes up to [budget] of the worst ones. A redone line is judged again and, if it is still bad,
      * the better-sounding of the two is not guessed: the new take stays and is only counted as not fixed.
      */
-    suspend fun directorReview(api: GeminiDubApi, options: GeminiOptions, budget: Int, toneBudget: Int = 0): DirectorReport {
+    suspend fun directorReview(api: GeminiDubApi, options: GeminiOptions, budget: Int, toneBudget: Int = 0): DirectorReport =
+        timedStep("quality review") { directorReviewBody(api, options, budget, toneBudget) }
+
+    private suspend fun directorReviewBody(api: GeminiDubApi, options: GeminiOptions, budget: Int, toneBudget: Int): DirectorReport {
         val ctx = currentCoroutineContext()
         val lines = plan(options, preview = false)
         val flags = mutableMapOf<Int, Set<DubFlag>>()
@@ -911,3 +927,5 @@ internal data class DirectorReport(val checked: Int, val flagged: Int, val redon
                                    val toneChecked: Int = 0, val toneRedone: Int = 0)
 
 private const val DIRECTOR_NOTES_TIMEOUT_MS = 3 * 60_000L
+/** Batches of acting notes asked at the same time. */
+private const val NOTES_PARALLEL = 3

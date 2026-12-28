@@ -27,6 +27,8 @@ internal object DubScriptPass {
     private const val CHECK_BATCH = 50
     /** A batch that no provider could take for its size is asked again as two halves, down to this many lines. */
     private const val HALVE_MIN = 12
+    /** Batches asked at the same time once one of them was answered (the free providers' limits are per minute, not per request). */
+    private const val PARALLEL_BATCHES = 3
     private val RETRY_REASONS = setOf("too long", "tags", "line break", "too short", "negation")
 
     suspend fun apply(context: Context, translations: TranslationManager, videoId: String, source: DubSource, plan: DubPlan,
@@ -35,9 +37,11 @@ internal object DubScriptPass {
         applyWith(context, { system, user -> translations.askAnyChat(system, user) }, translations.arabicStyleFor(videoId) == "gulf",
             videoId, source, plan, originalTrack, adapt, check, cacheOnly, background,
             glossary = runCatching { com.ahcrazy.video2.core.util.Glossary.parse(translations.glossaryText).map { it.source to it.target } }.getOrDefault(emptyList()),
-            tooBig = { translations.lastAskSkippedForSize() },
-            // The meaning check is a judge: a model of another family than the one that wrote the line (when one has a key).
-            judgeModel = { system, user -> translations.askAnyChat(system, user, TextStage.CHECK, avoidFamily = translations.lastAnswerFamily()) })
+            // The meaning check is a judge: a model of another family than the one that wrote the line (when one has a key). The family
+            // is read from this batch's own notes, because batches run side by side (see TranslationManager.AskNotes).
+            judgeModel = { system, user ->
+                translations.askAnyChat(system, user, TextStage.CHECK, avoidFamily = currentCoroutineContext()[TranslationManager.AskNotes]?.family)
+            })
 
     /** The same pass with the model call and the dialect handed in, so it can run in a unit test without a phone or a key. */
     internal suspend fun applyWith(context: Context, askModel: suspend (String, String) -> String?, gulf: Boolean, videoId: String, source: DubSource,
@@ -69,79 +73,102 @@ internal object DubScriptPass {
         val reasons = linkedMapOf<String, Int>()
         var flaggedTotal = 0
         var judgedTotal = 0; var badTotal = 0; var failedBatches = 0; var unchecked = 0
+        // Batches are asked a few at a time: this guards the counters above, the queue and the saved file.
+        val state = Any()
+        fun <R> sync(b: () -> R): R = synchronized(state) { b() }
+        val clock = BatchClock("script pass", PARALLEL_BATCHES)
         try {
             val queue = ArrayDeque(todo.chunked(ADAPT_BATCH).map { it to false })
-            while (queue.isNotEmpty()) {
-                val (batch, isHalf) = queue.removeFirst()
-                ctx.ensureActive()
-                val adapted = linkedMapOf<Int, String>()
-                // With the rewrite switched off the meaning check is the only thing a batch asks, and it must be answered to count.
-                var answered = !adapt
-                if (adapt) {
-                    val reply = ask(askModel, DubScript.adaptSystem(language, hint, background), DubScript.adaptUser(batch))
-                    answered = reply != null
-                    val judged = DubScript.judgeAdapted(batch, reply)
-                    judged.forEachIndexed { i, (text, _) -> if (text != null) adapted[batch[i].index] = text }
-                    // A rewrite refused for its size, its tags or a line break is asked once more with the reason; nothing else is retried.
-                    val again = batch.indices.filter { judged[it].second?.reason in RETRY_REASONS }
-                    if (again.isNotEmpty() && reply != null) {
-                        val items = again.map { batch[it] }
-                        val reply2 = ask(askModel, DubScript.adaptSystem(language, hint, background), DubScript.retryUser(items, again.map { judged[it].second!! }))
-                        DubScript.judgeAdapted(items, reply2).forEachIndexed { k, (text, why) ->
-                            if (text != null) { adapted[items[k].index] = text; reasons.merge("fixed on retry", 1, Int::plus) }
-                            else reasons.merge("still ${why?.reason}", 1, Int::plus)
+            // Until one batch has been answered only one is asked at a time: models that answer nothing cost two requests, not a round of them.
+            var healthy = false
+            suspend fun processBatch(batch: List<DubScript.Item>, isHalf: Boolean) {
+                // This batch's own notes: which model family answered, whether a provider was skipped for size.
+                withContext(TranslationManager.AskNotes()) {
+                    val notes = currentCoroutineContext()[TranslationManager.AskNotes]
+                    ctx.ensureActive()
+                    val adapted = linkedMapOf<Int, String>()
+                    // With the rewrite switched off the meaning check is the only thing a batch asks, and it must be answered to count.
+                    var answered = !adapt
+                    if (adapt) {
+                        val reply = ask(askModel, DubScript.adaptSystem(language, hint, background), DubScript.adaptUser(batch))
+                        answered = reply != null
+                        val judged = DubScript.judgeAdapted(batch, reply)
+                        judged.forEachIndexed { i, (text, _) -> if (text != null) adapted[batch[i].index] = text }
+                        // A rewrite refused for its size, its tags or a line break is asked once more with the reason; nothing else is retried.
+                        val again = batch.indices.filter { judged[it].second?.reason in RETRY_REASONS }
+                        if (again.isNotEmpty() && reply != null) {
+                            val items = again.map { batch[it] }
+                            val reply2 = ask(askModel, DubScript.adaptSystem(language, hint, background), DubScript.retryUser(items, again.map { judged[it].second!! }))
+                            DubScript.judgeAdapted(items, reply2).forEachIndexed { k, (text, why) ->
+                                if (text != null) { adapted[items[k].index] = text; sync { reasons.merge("fixed on retry", 1, Int::plus) } }
+                                else sync { reasons.merge("still ${why?.reason}", 1, Int::plus) }
+                            }
+                        }
+                        sync {
+                            judged.forEach { (text, why) -> if (text != null) reasons.merge("rewritten", 1, Int::plus) else if (why != null && why.reason !in RETRY_REASONS) reasons.merge(why.reason, 1, Int::plus) else if (why != null) reasons.merge("first try ${why.reason}", 1, Int::plus) }
                         }
                     }
-                    judged.forEach { (text, why) -> if (text != null) reasons.merge("rewritten", 1, Int::plus) else if (why != null && why.reason !in RETRY_REASONS) reasons.merge(why.reason, 1, Int::plus) else if (why != null) reasons.merge("first try ${why.reason}", 1, Int::plus) }
-                }
-                // A rewrite nobody answered is not worth a meaning check: the batch goes unsaved and is asked again as a whole.
-                if (check && (answered || !adapt)) {
-                    val judged = batch.filter { it.reference != null }
-                    val bad = ArrayList<DubScript.Item>()
-                    var checkAnswered = true
-                    for (part in judged.chunked(CHECK_BATCH)) {
-                        ctx.ensureActive()
-                        val pairs = part.map { it.reference!! to (adapted[it.index] ?: it.text) }
-                        val reply = ask(judgeModel ?: askModel, DubScript.judgeSystem(language), DubScript.judgeUser(pairs))
-                        if (reply == null) { checkAnswered = false; unchecked += part.size }
-                        DubScript.parseVerdicts(reply, part.size).forEachIndexed { i, b -> if (b) bad.add(part[i]) }
-                    }
-                    // A rewrite that was answered is kept even when its meaning check was not: dropping it would make the next try
-                    // ask again, and a different rewrite is a new voice take for a line that may already be spoken.
-                    if (!adapt) answered = checkAnswered
-                    // Free local checks (English left in the line, a glossary term not used) send a line to repair even when the judge said OK.
-                    val flagged = judged.filter { j -> bad.none { it.index == j.index } && DubScript.localFlag(adapted[j.index] ?: j.text, j.reference, glossary) }
-                    flaggedTotal += flagged.size
-                    bad.addAll(flagged)
-                    for (part in bad.chunked(CHECK_BATCH)) {
-                        ctx.ensureActive()
-                        val req = part.map { Triple(it.reference!!, adapted[it.index] ?: it.text, it.maxChars) }
-                        val reply = ask(askModel, DubScript.repairSystem(language, hint, background), DubScript.repairUser(req))
-                        val fixed = DubScript.acceptRepair(req, reply)
-                        part.forEachIndexed { i, item ->
-                            // A line that stays bad goes back to the plain translation, which is safer than a drifted rewrite.
-                            fixed[i]?.let { adapted[item.index] = it } ?: adapted.remove(item.index)
+                    // A rewrite nobody answered is not worth a meaning check: the batch goes unsaved and is asked again as a whole.
+                    if (check && (answered || !adapt)) {
+                        val judged = batch.filter { it.reference != null }
+                        val bad = ArrayList<DubScript.Item>()
+                        var checkAnswered = true
+                        for (part in judged.chunked(CHECK_BATCH)) {
+                            ctx.ensureActive()
+                            val pairs = part.map { it.reference!! to (adapted[it.index] ?: it.text) }
+                            val reply = ask(judgeModel ?: askModel, DubScript.judgeSystem(language), DubScript.judgeUser(pairs))
+                            if (reply == null) { checkAnswered = false; sync { unchecked += part.size } }
+                            DubScript.parseVerdicts(reply, part.size).forEachIndexed { i, b -> if (b) bad.add(part[i]) }
                         }
+                        // A rewrite that was answered is kept even when its meaning check was not: dropping it would make the next try
+                        // ask again, and a different rewrite is a new voice take for a line that may already be spoken.
+                        if (!adapt) answered = checkAnswered
+                        // Free local checks (English left in the line, a glossary term not used) send a line to repair even when the judge said OK.
+                        val flagged = judged.filter { j -> bad.none { it.index == j.index } && DubScript.localFlag(adapted[j.index] ?: j.text, j.reference, glossary) }
+                        sync { flaggedTotal += flagged.size }
+                        bad.addAll(flagged)
+                        for (part in bad.chunked(CHECK_BATCH)) {
+                            ctx.ensureActive()
+                            val req = part.map { Triple(it.reference!!, adapted[it.index] ?: it.text, it.maxChars) }
+                            val reply = ask(askModel, DubScript.repairSystem(language, hint, background), DubScript.repairUser(req))
+                            val fixed = DubScript.acceptRepair(req, reply)
+                            part.forEachIndexed { i, item ->
+                                // A line that stays bad goes back to the plain translation, which is safer than a drifted rewrite.
+                                fixed[i]?.let { adapted[item.index] = it } ?: adapted.remove(item.index)
+                            }
+                        }
+                        sync { judgedTotal += judged.size; badTotal += bad.size }
                     }
-                    judgedTotal += judged.size; badTotal += bad.size
-                }
-                // A batch nobody answered is not saved as "unchanged": it stays to be asked next time. After two such
-                // batches the models are not answering, so the rest is left for the next try instead of waiting for each one.
-                if (!answered) {
-                    // Unanswered because a provider could not take a request of this size (Groq's small minute budget): once, as two halves.
-                    if (!isHalf && batch.size > HALVE_MIN && tooBig()) {
-                        val mid = batch.size / 2
-                        queue.addFirst(batch.subList(mid, batch.size) to true)
-                        queue.addFirst(batch.subList(0, mid) to true)
-                        DiagLog.log("dub", "script pass: a batch of ${batch.size} lines was too big for the providers that answered; asked again as two halves")
-                        continue
+                    // A batch nobody answered is not saved as "unchanged": it stays to be asked next time. After two such
+                    // batches the models are not answering, so the rest is left for the next try instead of waiting for each one.
+                    if (!answered) {
+                        // Unanswered because a provider could not take a request of this size (Groq's small minute budget): once, as two halves.
+                        if (!isHalf && batch.size > HALVE_MIN && (tooBig() || notes?.sizeSkipped == true)) {
+                            val mid = batch.size / 2
+                            sync {
+                                queue.addFirst(batch.subList(mid, batch.size) to true)
+                                queue.addFirst(batch.subList(0, mid) to true)
+                            }
+                            DiagLog.log("dub", "script pass: a batch of ${batch.size} lines was too big for the providers that answered; asked again as two halves")
+                            return@withContext
+                        }
+                        sync { failedBatches++ }
+                        return@withContext
                     }
-                    if (++failedBatches >= 2) break else continue
+                    sync {
+                        healthy = true
+                        changes.putAll(adapted)
+                        batch.forEach { known[it.index] = adapted[it.index] ?: it.text }
+                        writeCache(file, items, known)
+                    }
                 }
-                changes.putAll(adapted)
-                batch.forEach { known[it.index] = adapted[it.index] ?: it.text }
-                writeCache(file, items, known)
             }
+            while (queue.isNotEmpty() && failedBatches < 2) {
+                ctx.ensureActive()
+                val round = List(minOf(if (healthy) PARALLEL_BATCHES else 1, queue.size)) { queue.removeFirst() }
+                clock.round(round) { (batch, isHalf) -> processBatch(batch, isHalf) }
+            }
+            clock.log()
             val left = todo.count { it.index !in known }
             if (left > 0 || unchecked > 0) DiagLog.log("dub", "script pass: $left of ${todo.size} lines not reworded this time" +
                 (if (failedBatches > 0) " ($failedBatches batches got no answer${if (failedBatches >= 2) ", stopped asking" else ""}, they are asked again on the next try)" else "") +

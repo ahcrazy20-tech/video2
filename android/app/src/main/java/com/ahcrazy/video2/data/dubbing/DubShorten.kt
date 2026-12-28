@@ -22,6 +22,8 @@ import java.security.MessageDigest
  */
 internal object DubShorten {
     private const val BATCH = 25
+    /** Batches asked at the same time once one of them was answered. */
+    private const val PARALLEL_BATCHES = 3
 
     suspend fun apply(context: Context, translations: TranslationManager, videoId: String, source: DubSource, plan: DubPlan,
                       cacheOnly: Boolean = false): DubPlan =
@@ -46,16 +48,29 @@ internal object DubShorten {
             // it was is saved as it was: asking again could shorten it differently, which is a new voice take for a spoken line.
             val known = LinkedHashMap<Int, String>(changes)
             var failed = 0
-            for (batch in todo.chunked(BATCH)) {
+            // A few batches at a time once one was answered; until then one at a time, so models that answer nothing cost two requests.
+            var healthy = false
+            val clock = BatchClock("shorten", PARALLEL_BATCHES)
+            val queue = ArrayDeque(todo.chunked(BATCH))
+            while (queue.isNotEmpty() && failed < 2) {
                 ctx.ensureActive()
-                val reply = try { askModel(DubFit.system(language), DubFit.user(batch)) }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { null }
-                if (reply == null) { if (++failed >= 2) break else continue }
-                DubFit.accept(batch, reply).forEachIndexed { i, text -> if (text != null) changes[batch[i].index] = text }
-                batch.forEach { known[it.index] = changes[it.index] ?: it.text }
-                writeCache(file, candidates, known)
+                val round = List(minOf(if (healthy) PARALLEL_BATCHES else 1, queue.size)) { queue.removeFirst() }
+                clock.round(round) { batch ->
+                    val reply = try { askModel(DubFit.system(language), DubFit.user(batch)) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { null }
+                    synchronized(known) {
+                        if (reply == null) failed++
+                        else {
+                            DubFit.accept(batch, reply).forEachIndexed { i, text -> if (text != null) changes[batch[i].index] = text }
+                            batch.forEach { known[it.index] = changes[it.index] ?: it.text }
+                            writeCache(file, candidates, known)
+                            healthy = true
+                        }
+                    }
+                }
             }
+            clock.log()
             val left = todo.count { it.index !in known }
             if (left > 0) DiagLog.log("dub", "shorten: $left of ${todo.size} long lines not shortened this time ($failed batches got no answer${if (failed >= 2) ", stopped asking" else ""}); they are asked again on the next try")
             shortenMeasured(context, askModel, videoId, source, DubFit.apply(plan, changes), measured, ctx, language, false)
@@ -79,15 +94,27 @@ internal object DubShorten {
         if (!cacheOnly && todo.isNotEmpty()) {
             val known = LinkedHashMap<Int, String>(changes)
             var failed = 0
-            for (batch in todo.chunked(BATCH)) {
+            var healthy = false
+            val clock = BatchClock("shorten rushed lines", PARALLEL_BATCHES)
+            val queue = ArrayDeque(todo.chunked(BATCH))
+            while (queue.isNotEmpty() && failed < 2) {
                 ctx.ensureActive()
-                val reply = try { askModel(DubFit.system(language), DubFit.user(batch)) }
-                catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-                if (reply == null) { if (++failed >= 2) break else continue }
-                DubFit.accept(batch, reply).forEachIndexed { i, text -> if (text != null) changes[batch[i].index] = text }
-                batch.forEach { known[it.index] = changes[it.index] ?: it.text }
-                writeCache(file, plan, known)
+                val round = List(minOf(if (healthy) PARALLEL_BATCHES else 1, queue.size)) { queue.removeFirst() }
+                clock.round(round) { batch ->
+                    val reply = try { askModel(DubFit.system(language), DubFit.user(batch)) }
+                    catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                    synchronized(known) {
+                        if (reply == null) failed++
+                        else {
+                            DubFit.accept(batch, reply).forEachIndexed { i, text -> if (text != null) changes[batch[i].index] = text }
+                            batch.forEach { known[it.index] = changes[it.index] ?: it.text }
+                            writeCache(file, plan, known)
+                            healthy = true
+                        }
+                    }
+                }
             }
+            clock.log()
             val left = todo.count { it.index !in known }
             if (left > 0) DiagLog.log("dub", "shorten: $left of ${todo.size} rushed lines not shortened this time ($failed batches got no answer${if (failed >= 2) ", stopped asking" else ""}); they are asked again on the next try")
         }
