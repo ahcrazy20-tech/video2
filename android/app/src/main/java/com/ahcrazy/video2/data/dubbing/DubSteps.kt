@@ -65,11 +65,16 @@ internal object DubSteps {
                          onProgress: suspend (TtsProgress) -> Unit) {
         // The dub sheet runs on the main thread: listing the missing lines, cutting each batch into lines and writing every saved
         // recording happened there, between frames. Off it, the screen keeps moving while the voices arrive.
-        withContext(Dispatchers.IO) { timedStep("Gemini voices (all lanes)") { prefetchLanes(selection, pool, settings, projects, onProgress) } }
+        withContext(Dispatchers.IO) { prefetchLanes(selection, pool, settings, projects, onProgress) }
     }
 
+    /** The voices of every lane, timed as one step (the `time:` line says how long the whole voice part took). */
     private suspend fun prefetchLanes(selection: DubSelection.Gemini, pool: GeminiKeyPool, settings: TtsSettings, projects: List<String?>,
-                                      onProgress: suspend (TtsProgress) -> Unit) {
+                                      onProgress: suspend (TtsProgress) -> Unit) =
+        timedStep("Gemini voices (all lanes)") { prefetchLanesBody(selection, pool, settings, projects, onProgress) }
+
+    private suspend fun prefetchLanesBody(selection: DubSelection.Gemini, pool: GeminiKeyPool, settings: TtsSettings, projects: List<String?>,
+                                          onProgress: suspend (TtsProgress) -> Unit) {
         val lanes = buildTtsLanes(selection.api.keyCount, settings) { projects.getOrNull(it) }
         if (lanes.size < 2) return
         val scheduler = TtsScheduler(lanes, settings, paceMs = LANE_PACE_MS,
