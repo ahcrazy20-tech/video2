@@ -26,5 +26,6 @@ internal object DubLeftovers {
         }
         File(File(filesDir, "dub-fast"), "${safe(videoId)}.json").let { runCatching { it.delete() } }
         runCatching { File(cacheDir, "dub-hls/$videoId").deleteRecursively() }
+        runCatching { com.ahcrazy.video2.data.narration.NarrationStore.delete(filesDir, videoId) } // the narrator track («مسلسل مسموع»)
     }
 }

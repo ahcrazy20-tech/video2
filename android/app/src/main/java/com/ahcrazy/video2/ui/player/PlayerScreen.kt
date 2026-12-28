@@ -74,6 +74,9 @@ import com.ahcrazy.video2.core.model.DownloadAuth
 import com.ahcrazy.video2.core.model.MediaKind
 import com.ahcrazy.video2.core.model.SavedVideo
 import com.ahcrazy.video2.core.model.SubCue
+import com.ahcrazy.video2.data.narration.NarrationJobs
+import com.ahcrazy.video2.data.narration.NarrationState
+import com.ahcrazy.video2.data.narration.NarrationStore
 import com.ahcrazy.video2.data.separation.SeparationState
 import com.ahcrazy.video2.core.model.TranslationPhase
 import com.ahcrazy.video2.core.util.CaptionBackground
@@ -299,6 +302,19 @@ fun PlayerScreen(
         onDispose { music?.removeListener(listener); music?.let(::close) }
     }
 
+    // «مسلسل مسموع»: a narrator track for the quiet stretches (built on the phone, see NarrationBuilder), played like the separated music.
+    val narrationStates by NarrationJobs.states.collectAsStateWithLifecycle()
+    val narrationState = video?.let { narrationStates[it.id] } ?: NarrationState.Idle
+    var narrationReady by remember(video?.id) { mutableStateOf(video != null && NarrationStore.isReady(ctx, video.id)) }
+    LaunchedEffect(narrationState, video?.id) { narrationReady = video != null && NarrationStore.isReady(ctx, video.id) }
+    var narrationOn by remember { mutableStateOf(captionPrefs.getBoolean("narrationOn", true)) }
+    val narrator = remember(player, narrationReady, video?.id) {
+        if (narrationReady && video != null) ExoPlayer.Builder(ctx).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.fromFile(NarrationStore.wav(ctx, video.id)))); prepare()
+        } else null
+    }
+    DisposableEffect(narrator) { onDispose { narrator?.let(::close) } }
+
     DisposableEffect(activity) {
         val previousOrientation = activity.requestedOrientation
         val callback = Consumer<PictureInPictureModeChangedInfo> { info -> pip = info.isInPictureInPictureMode }
@@ -515,6 +531,21 @@ fun PlayerScreen(
             if (music.playerError != null) break
             if (music.playbackState == Player.STATE_READY) {
                 nudging = followVideo(music, player.currentPosition, rate, nudging)
+            }
+            delay(100)
+        }
+    }
+    LaunchedEffect(player, narrator, narrationOn, playback.playing, rate) {
+        if (narrator == null) return@LaunchedEffect
+        if (!narrationOn || !playback.playing) { narrator.pause(); return@LaunchedEffect }
+        narrator.setPlaybackSpeed(rate)
+        narrator.seekTo(player.currentPosition)
+        narrator.play()
+        var nudging = false
+        while (true) {
+            if (narrator.playerError != null) break
+            if (narrator.playbackState == Player.STATE_READY) {
+                nudging = followVideo(narrator, player.currentPosition, rate, nudging)
             }
             delay(100)
         }
@@ -868,6 +899,17 @@ fun PlayerScreen(
                     dismiss()
                 }.takeIf { cues.isNotEmpty() },
                 PlayerTool(Icons.Filled.MusicNote, if (ar) "صوت فقط (يوفّر البطارية)" else "Sound only (saves battery)", if (audioOnly) on else off) { audioOnly = !audioOnly; dismiss() },
+                PlayerTool(Icons.Filled.RecordVoiceOver, if (ar) "مسلسل مسموع: راوي للمشاهد الصامتة" else "Audio film: narrator for silent scenes",
+                    narrationDetail(narrationState, narrationReady, narrationOn, ar)) {
+                    val v = video ?: return@PlayerTool
+                    when (narrationState) {
+                        is NarrationState.Failed -> { NarrationJobs.clearFailure(v.id); NarrationJobs.start(ctx, v, cues) }
+                        is NarrationState.Building -> NarrationJobs.cancel(v.id)
+                        NarrationState.Idle -> if (narrationReady) {
+                            narrationOn = !narrationOn; captionPrefs.edit().putBoolean("narrationOn", narrationOn).apply(); dismiss()
+                        } else { NarrationJobs.start(ctx, v, cues); dismiss() }
+                    }
+                }.takeIf { video != null && localFile && cues.size >= 5 },
                 PlayerTool(Icons.Filled.Speed, if (ar) "الحلقة الجاية تلقائياً (من نفس الفولدر، والشاشة شغالة)" else "Auto-play the next episode (same folder, screen on)", if (autoNext) on else off) {
                     autoNext = !autoNext; captionPrefs.edit().putBoolean("autoNext", autoNext).apply(); dismiss()
                 }.takeIf { onEnded != null },
@@ -1024,6 +1066,17 @@ private fun BoxScope.SeekRipple(forward: Boolean) {
             alpha = 1f - value * value
         }.background(Color.White.copy(alpha = .22f), CircleShape), contentAlignment = Alignment.Center) {
         Text(if (forward) "+10" else "−10", color = Color.White, style = MaterialTheme.typography.titleLarge.copy(textDirection = TextDirection.Ltr))
+    }
+}
+
+private fun narrationDetail(state: NarrationState, ready: Boolean, enabled: Boolean, ar: Boolean): String = when (state) {
+    is NarrationState.Building -> (if (ar) "${state.stage} ${state.done} من ${state.total}" else "${state.stage} ${state.done} of ${state.total}") +
+        (if (ar) " · دوس للإلغاء" else " · tap to cancel")
+    is NarrationState.Failed -> state.message + (if (ar) " · دوس لإعادة المحاولة" else " · tap to retry")
+    NarrationState.Idle -> when {
+        ready && enabled -> if (ar) "شغّال · دوس للإيقاف" else "On · tap to turn off"
+        ready -> if (ar) "متوقف · دوس للتشغيل" else "Off · tap to turn on"
+        else -> if (ar) "دوس يجهّز راوي بصوت مجاني يوصف اللقطات الصامتة (طلبات صور لـ Gemini، من غير كوتة الأصوات)" else "Tap to prepare a narrator (free voice) that describes the quiet stretches (Gemini picture requests, no speech quota)"
     }
 }
 
