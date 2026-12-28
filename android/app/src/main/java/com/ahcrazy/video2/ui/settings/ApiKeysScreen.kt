@@ -80,6 +80,8 @@ private val keyNotes = (2..10).associate { "gemini$it" to backupGeminiNote } + m
     "cloudflare" to ("10,000 وحدة مجانية كل يوم لكل حساب، وهي حصة مستقلة عن Gemini وGroq (للنصوص بس: صياغة الدبلجة وفحص المعنى والمراجعة). الصق المفتاح بالشكل ACCOUNT_ID:TOKEN: رقم الحساب (Account ID) من لوحة Cloudflare، بعده نقطتين، وبعده توكن API فيه صلاحية Workers AI." to
         "10,000 free units a day per account, a quota separate from Gemini and Groq (text only: dub wording, meaning check, proofreading). Paste the key as ACCOUNT_ID:TOKEN: the Account ID from the Cloudflare dashboard, a colon, then an API token with Workers AI access."),
     "assemblyai" to ("رصيد مجاني بدون بطاقة" to "Free credit, no card"),
+    "cohere" to ("بيشتغل في الترجمة، وكمان كمحرك تفريغ صوتي (Cohere Transcribe 2: حسب جداول Cohere نفسها أدق من Whisper للعربي ولهجاته، من غير أسماء المتكلمين). المفتاح التجريبي المجاني: 20 طلب في الدقيقة و1000 في الشهر، ومش للاستخدام التجاري." to
+        "Used for translation and also as a speech-to-text engine (Cohere Transcribe 2: by Cohere's own tables more accurate than Whisper for Arabic and its dialects, no speaker names). The free trial key allows 20 requests a minute and 1,000 a month, and is not for commercial use."),
 )
 
 internal class GeminiKeyChecks(val models: suspend () -> List<GeminiDubModel>, val speech: suspend () -> Unit,

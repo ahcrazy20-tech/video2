@@ -904,7 +904,7 @@ class TranslationManager internal constructor(
                         null
                     }
                 }
-                (viaGemini ?: stt.transcribe(SttClient.order(job.sttProvider) { settings.hasKey(it) }, part.file, job.sourceLang,
+                (viaGemini ?: stt.transcribe(SttClient.order(job.sttProvider, job.sourceLang) { settings.hasKey(it) }, part.file, job.sourceLang,
                     checkCancelled = { ensureActive() })).also { CueJson.write(saved, it) }
             }
             finished.incrementAndGet()

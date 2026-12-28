@@ -447,7 +447,7 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
     }
 }
 
-/** Speech-to-text: Groq Whisper, Deepgram Nova-3 and AssemblyAI, tried in order with automatic failover. */
+/** Speech-to-text: Groq Whisper, Deepgram Nova-3, AssemblyAI and Cohere Transcribe 2, tried in order with automatic failover. */
 class SttClient(private val settings: AppSettings, private val http: OkHttpClient = OkHttpClient.Builder()
     .connectTimeout(30, TimeUnit.SECONDS).readTimeout(300, TimeUnit.SECONDS).build()) {
 
@@ -455,12 +455,17 @@ class SttClient(private val settings: AppSettings, private val http: OkHttpClien
         val DEEPGRAM_MODELS = listOf("nova-3", "nova-2")
         val ASSEMBLY_MODELS = listOf("universal-3-5-pro", "universal-2")
         /** Providers that can transcribe, best first. */
-        val autoOrder = listOf("groq", "deepgram", "assemblyai")
+        val autoOrder = listOf("groq", "deepgram", "assemblyai", "cohere")
 
-        /** [preferred] first (when it has a key), then the other providers that have a key. */
-        fun order(preferred: String, hasKey: (String) -> Boolean): List<String> {
-            val rest = autoOrder.filter { it != preferred }
-            val all = if (preferred in autoOrder) listOf(preferred) + rest else autoOrder
+        /**
+         * [preferred] first (when it has a key), then the other providers that have a key. For an Arabic source Cohere comes first among
+         * the others: on Cohere's own table of dialect speech Whisper large-v3 makes 56% word errors against 37% (Saudi dialects), so
+         * Groq's Whisper is the weaker choice there. Everything else keeps its old order, with Cohere last.
+         */
+        fun order(preferred: String, language: String? = null, hasKey: (String) -> Boolean): List<String> {
+            val base = if (CohereStt.isArabic(language)) listOf("cohere") + autoOrder.filter { it != "cohere" } else autoOrder
+            val rest = base.filter { it != preferred }
+            val all = if (preferred in autoOrder) listOf(preferred) + rest else base
             return all.filter(hasKey).ifEmpty { listOf(if (preferred in autoOrder) preferred else "groq") }
         }
 
@@ -511,6 +516,7 @@ class SttClient(private val settings: AppSettings, private val http: OkHttpClien
                 val cues = when (id) {
                     "deepgram" -> overKeys("deepgram", "Deepgram") { k, wait -> transcribeDeepgram(audio, langCode, k, wait) }
                     "assemblyai" -> overKeys("assemblyai", "AssemblyAI") { k, wait -> transcribeAssembly(audio, langCode, checkCancelled, k, wait) }
+                    "cohere" -> overKeys("cohere", "Cohere") { k, wait -> transcribeCohere(audio, langCode, k, wait, checkCancelled) }
                     else -> transcribeGroq(audio, langCode)
                 }
                 used(id)
@@ -619,6 +625,62 @@ class SttClient(private val settings: AppSettings, private val http: OkHttpClien
             repeat(6) { checkCancelled(); Thread.sleep(500) }
         }
         throw IllegalStateException("AssemblyAI أخد وقت طويل")
+    }
+
+    /**
+     * Cohere Transcribe 2: the part is decoded and sent as wav windows of at most 12 minutes (the file cap is 25 MB and it takes no
+     * m4a), words with times come back and become caption lines. A model it does not know hands over to the nano model; a language it
+     * does not cover, a limit or a bad key fails the part so the next speech engine takes it.
+     */
+    fun transcribeCohere(audio: File, langCode: String?, key: String? = null, wait: Boolean = true, checkCancelled: () -> Unit = {}): List<SubCue> {
+        val key = key ?: settings.getKey("cohere") ?: throw IllegalStateException("مفتاح Cohere غير محفوظ")
+        val language = CohereStt.language(langCode) ?: throw IllegalStateException("Cohere Transcribe مش بيدعم اللغة دي")
+        val started = System.currentTimeMillis()
+        val windows = com.ahcrazy.video2.data.CohereAudio.windows(audio, checkCancelled)
+        try {
+            val out = ArrayList<SubCue>()
+            var model = 0
+            fun ask(file: File): JSONObject {
+                while (true) {
+                    try { return requestCohere(file, CohereStt.MODELS[model], language, key, wait) }
+                    catch (e: CohereHttpException) {
+                        if (!CohereStt.modelRefused(e.code, e.body) || model >= CohereStt.MODELS.lastIndex) throw e
+                        model++
+                    }
+                }
+            }
+            for (w in windows) {
+                checkCancelled()
+                CohereStt.toCues(ask(w.file), language).forEach { c ->
+                    out += c.copy(index = out.size, startSec = c.startSec + w.offsetSec, endSec = c.endSec + w.offsetSec)
+                }
+            }
+            com.ahcrazy.video2.data.DiagLog.log("transcribe", "cohere ${CohereStt.MODELS[model]}: ${windows.size} windows, ${out.size} lines in " +
+                "${(System.currentTimeMillis() - started) / 1000} s (language $language)")
+            return out
+        } finally { windows.forEach { it.file.delete() } }
+    }
+
+    private class CohereHttpException(val code: Int, val body: String) : IllegalStateException("Cohere STT HTTP $code: ${body.take(200)}")
+
+    private fun requestCohere(file: File, model: String, language: String, key: String, wait: Boolean): JSONObject {
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("model", model)
+            .addFormDataPart("language", language)
+            .addFormDataPart("response_format", "verbose_json")
+            .addFormDataPart("timestamp_granularities[]", "word")
+            .addFormDataPart("file", "audio.wav", file.asRequestBody("audio/wav".toMediaType()))
+            .build()
+        val req = Request.Builder().url(CohereStt.URL).header("Authorization", "Bearer $key").post(body).build()
+        return maybeWait(wait) {
+            http.newCall(req).execute().use { res ->
+                val text = res.body?.string().orEmpty()
+                if (res.code == 429 || res.code == 503) throw RateLimitException("Cohere STT HTTP ${res.code}: ${text.take(200)}",
+                    CloudSpeed.retryAfterMs(res.header("Retry-After")))
+                if (!res.isSuccessful) throw CohereHttpException(res.code, text)
+                JSONObject(text)
+            }
+        }
     }
 
     fun transcribeGroq(audio: File, langCode: String?): List<SubCue> =
