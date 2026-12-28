@@ -39,7 +39,11 @@ internal data class GeminiMatch(val speaker: Int, val uncertain: Boolean, val es
 internal data class GeminiAttribution(val matches: Map<Int, GeminiMatch>, val speakers: List<Int>,
                                      val unlinked: Set<Int> = emptySet())
 /** How a voice SOUNDS (never who the person is). Used only to pick the stock voice that fits best within its register. */
-internal enum class GeminiTrait { NEUTRAL, YOUTHFUL, MATURE, STERN, WARM, LIVELY }
+internal enum class GeminiTrait { NEUTRAL, YOUTHFUL, MATURE, STERN, WARM, LIVELY,
+    /** The voice of a child (high, light). Gemini's stock voices are all adult, so the speech style asks for a child's way of speaking. */
+    CHILDLIKE,
+    /** The voice of an old person (slow, thin or husky). */
+    ELDERLY }
 
 // Stock voices that suit each sound, best first. Gender stays decided by the register; this only orders the pool.
 private val traitVoices: Map<Pair<GeminiRegister, GeminiTrait>, List<String>> = mapOf(
@@ -53,7 +57,30 @@ private val traitVoices: Map<Pair<GeminiRegister, GeminiTrait>, List<String>> = 
     (GeminiRegister.FEMININE to GeminiTrait.STERN) to listOf("Kore", "Erinome", "Gacrux"),
     (GeminiRegister.FEMININE to GeminiTrait.WARM) to listOf("Sulafat", "Despina", "Aoede"),
     (GeminiRegister.FEMININE to GeminiTrait.LIVELY) to listOf("Zephyr", "Aoede", "Leda"),
+    // The lightest, brightest stock voices for a child; the deepest and calmest for an old person.
+    (GeminiRegister.MASCULINE to GeminiTrait.CHILDLIKE) to listOf("Puck", "Fenrir", "Achird"),
+    (GeminiRegister.FEMININE to GeminiTrait.CHILDLIKE) to listOf("Leda", "Zephyr", "Aoede"),
+    (GeminiRegister.MASCULINE to GeminiTrait.ELDERLY) to listOf("Charon", "Iapetus", "Schedar"),
+    (GeminiRegister.FEMININE to GeminiTrait.ELDERLY) to listOf("Gacrux", "Despina", "Erinome"),
 )
+
+/**
+ * What the speech style says about a speaker whose voice sounds like a child or an old person (empty for every other voice). The stock
+ * voices are all adult voices: the style is what makes them speak the way a child or an old person speaks. It describes how the voice
+ * sounds, never who the person is.
+ */
+internal fun personaStyle(trait: GeminiTrait?): String = when (trait) {
+    GeminiTrait.CHILDLIKE -> "in the voice of a young child: light, high and playful"
+    GeminiTrait.ELDERLY -> "in the voice of an elderly person: slower, a little thin and husky"
+    else -> ""
+}
+
+/** The persona phrase and the tone or director's note as one speech style (either may be empty). */
+internal fun joinStyle(persona: String, note: String): String = listOf(persona, note).filter { it.isNotBlank() }.joinToString(", ")
+
+/** The voice trait of the speaker of [cue], when the cast has one for them. */
+internal fun GeminiDirection.traitOfCue(cue: Int): GeminiTrait? =
+    matches[cue]?.speaker?.let { id -> cast.firstOrNull { it.id == id }?.trait }
 
 /** The stock voices of [register], those that fit [trait] first (in order), the rest after them in catalog order. */
 internal fun presetsFor(register: GeminiRegister, trait: GeminiTrait): List<GeminiPreset> {
@@ -175,7 +202,7 @@ internal fun GeminiDirection.take(line: DubLine, options: GeminiOptions): Gemini
         acting.reactionFirst -> "$tag $text"
         else -> "$text $tag"
     }
-    return GeminiTake(voiceFor(line.number).name, transcript, acting.tone.style, options.language)
+    return GeminiTake(voiceFor(line.number).name, transcript, joinStyle(personaStyle(traitOfCue(line.number)), acting.tone.style), options.language)
 }
 
 internal fun directGeminiCast(attribution: GeminiAttribution, guesses: Map<Int, List<GeminiRegister>>,

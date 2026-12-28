@@ -178,7 +178,8 @@ private fun scenePrompt(scene: GeminiScene, attribution: GeminiAttribution): Str
         invent dialogue or infer a person's identity, age, or gender. Milliseconds are relative to this clip.
         For each nonzero speaker ID, recommend a masculine or feminine STOCK VOICE sound based only on how that voice
         sounds in its labeled spans, or unknown if unsure. Also describe how each voice SOUNDS (never who the person is):
-        youthful, mature, stern, warm, lively or neutral. Use neutral if unsure. Keep IDs exactly as provided. 0 means speaker unclear.
+        youthful, mature, stern, warm, lively, childlike (the high, light sound of a child's voice), elderly (a slow, thin or husky
+        sound of an old voice) or neutral. Use neutral if unsure; use childlike or elderly only when the sound is unmistakable. Keep IDs exactly as provided. 0 means speaker unclear.
         Some assignments are estimates; don't infer a voice or any vocal reaction when the source audio is ambiguous.
         For each cue, use the audible delivery and nearby conversation to pick a tone. Use natural if uncertain.
         Add at most one brief human vocal reaction (laugh, chuckle, sigh, gasp, cough, sob, yawn) ONLY when clearly

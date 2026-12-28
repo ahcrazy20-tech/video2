@@ -103,7 +103,8 @@ internal object PitchGender {
         val used = direction.cast.map { it.preset.name }.toMutableSet()
         val cast = direction.cast.map { c ->
             val measured = pitches[c.id]?.let(::registerOf)
-            if (measured == null || c.overridden || measured == c.preset.register) return@map c
+            // A child's voice is high whoever the child is, so its pitch says nothing about boy or girl: the model's choice stays.
+            if (measured == null || c.overridden || c.trait == GeminiTrait.CHILDLIKE || measured == c.preset.register) return@map c
             val voice = geminiPresets.filter { it.register == measured }.let { pool -> pool.firstOrNull { it.name !in used } ?: pool.first() }
             used += voice.name
             changed += c.id

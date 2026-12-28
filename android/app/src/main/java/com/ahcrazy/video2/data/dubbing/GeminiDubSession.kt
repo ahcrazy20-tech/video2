@@ -24,6 +24,9 @@ import com.ahcrazy.video2.core.dubbing.GeminiSpeakerTracker
 import com.ahcrazy.video2.core.dubbing.GeminiTake
 import com.ahcrazy.video2.core.dubbing.SpeechPcmHint
 import com.ahcrazy.video2.core.dubbing.GeminiTrait
+import com.ahcrazy.video2.core.dubbing.joinStyle
+import com.ahcrazy.video2.core.dubbing.personaStyle
+import com.ahcrazy.video2.core.dubbing.traitOfCue
 import com.ahcrazy.video2.core.dubbing.QuotaMode
 import com.ahcrazy.video2.core.dubbing.SpeakerDemand
 import com.ahcrazy.video2.core.dubbing.planBackupSpeakers
@@ -215,7 +218,10 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
 
     /** The take for [line] with its director's note as the speech style, when it has one. */
     private fun directedTake(line: DubLine, options: GeminiOptions): GeminiTake? =
-        direction.take(line, options)?.let { t -> directions[line.number]?.let { t.copy(style = it) } ?: t }
+        direction.take(line, options)?.let { t ->
+            // The director's note replaces the stock tone; a child's or an old person's way of speaking stays in front of it.
+            directions[line.number]?.let { t.copy(style = joinStyle(personaStyle(direction.traitOfCue(line.number)), it)) } ?: t
+        }
 
     /**
      * Asks a text model for one acting direction per beat of this plan and keeps them for the speech requests. Saved per video
@@ -231,7 +237,8 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
         val lines = source.plan.lines
         val beats = DubDirector.beats(lines, { speakerOf(it) }, { l ->
             val reg = direction.cast.firstOrNull { it.id == speakerOf(l) }?.register
-            listOfNotNull(when (reg) { GeminiRegister.MASCULINE -> "male"; GeminiRegister.FEMININE -> "female"; else -> null },
+            val sound = when (direction.cast.firstOrNull { it.id == speakerOf(l) }?.trait) { GeminiTrait.CHILDLIKE -> "child's voice"; GeminiTrait.ELDERLY -> "elderly voice"; else -> null }
+            listOfNotNull(when (reg) { GeminiRegister.MASCULINE -> "male"; GeminiRegister.FEMININE -> "female"; else -> null }, sound,
                 direction.performance[l.number]?.tone?.takeIf { it != GeminiTone.NATURAL }?.name?.lowercase()).joinToString(", ").ifEmpty { "voice unknown" }
         }, { l -> direction.take(l, options) != null && matchesSpeech(l) })
         if (beats.isEmpty()) return
