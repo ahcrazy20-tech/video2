@@ -1153,8 +1153,11 @@ class TranslationManager internal constructor(
         catch (e: Exception) { "" }
     }
 
+    /** A Gemini router for requests that carry pictures (scene brief, on-screen text, the narrator's descriptions). */
+    internal fun visionRouter() = translator.geminiRouter(geminiHealth, stage = UsageStage.REVIEW)
+
     /** A file the platform can take pictures from: the video itself, or for a saved HLS folder its picture segments joined into one file. */
-    private fun framesSource(video: SavedVideo, dir: File, check: () -> Unit = {}): File {
+    internal fun framesSource(video: SavedVideo, dir: File, check: () -> Unit = {}): File {
         val saved = File(video.localPath)
         if (!HlsAudioJoin.isPlaylist(saved)) return saved
         return HlsAudioJoin.resolve(saved, File(dir, "hls-frames").apply { mkdirs() }, true, check)
