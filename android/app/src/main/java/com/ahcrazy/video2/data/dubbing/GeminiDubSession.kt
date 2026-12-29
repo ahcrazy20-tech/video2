@@ -220,7 +220,13 @@ internal class GeminiDubSession private constructor(private val source: DubSourc
     private fun directedTake(line: DubLine, options: GeminiOptions): GeminiTake? =
         direction.take(line, options)?.let { t ->
             // The director's note replaces the stock tone; a child's or an old person's way of speaking stays in front of it.
-            directions[line.number]?.let { t.copy(style = joinStyle(personaStyle(direction.traitOfCue(line.number)), it)) } ?: t
+            val note = directions[line.number]
+            when {
+                note != null -> t.copy(style = joinStyle(personaStyle(direction.traitOfCue(line.number)), note))
+                t.style.isNotBlank() || !t.text.trimEnd().endsWithQuestion() -> t
+                storedAny(t) || storedAny(t.asBackupTake()) -> t
+                else -> t.copy(style = com.ahcrazy.video2.core.dubbing.GeminiTone.QUESTIONING.style)
+            }
         }
 
     /**
@@ -936,3 +942,6 @@ internal data class DirectorReport(val checked: Int, val flagged: Int, val redon
 private const val DIRECTOR_NOTES_TIMEOUT_MS = 3 * 60_000L
 /** Batches of acting notes asked at the same time. */
 private const val NOTES_PARALLEL = 3
+
+
+internal fun String.endsWithQuestion(): Boolean = trimEnd(' ', '»', '"', '”', ')').lastOrNull() in listOf('؟', '?')

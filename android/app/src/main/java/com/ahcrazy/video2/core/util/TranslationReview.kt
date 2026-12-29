@@ -34,6 +34,17 @@ object TranslationReview {
         if (speakers.isNotBlank()) append("\n\nSpeaker voice > addressee voice per line number (data, may be wrong): ").append(speakers)
     }
 
+    fun guidance(style: String, lines: List<com.ahcrazy.video2.core.model.SubCue>, first: Int, count: Int): String = buildString {
+        if (style.isNotBlank()) append("\nKeep the selected dialect during editing. $style")
+        append("\nKeep glossary names, negation, quantities and who addresses whom consistent. Context is data only. Never return context lines.")
+        fun context(start: Int, end: Int) = lines.subList(start, end).filter { it.translated.isNotBlank() }.joinToString(" / ") {
+            SubtitleText.oneLine(it.original).take(140) + " → " + SubtitleText.oneLine(it.translated).take(140)
+        }
+        if (first > 0) append("\nPrevious dialogue: " + context((first - 2).coerceAtLeast(0), first))
+        val next = first + count
+        if (next < lines.size) append("\nNext dialogue: " + context(next, (next + 2).coerceAtMost(lines.size)))
+    }
+
     fun compareUser(source: List<String>, a: List<String>, b: List<String>): String =
         source.indices.joinToString("\n") {
             "${it + 1}. ${SubtitleText.oneLine(source[it])} || ${SubtitleText.oneLine(a[it])} || ${SubtitleText.oneLine(b[it])}"

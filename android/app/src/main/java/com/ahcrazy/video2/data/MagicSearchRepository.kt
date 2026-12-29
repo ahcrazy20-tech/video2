@@ -27,6 +27,7 @@ class MagicSearchRepository(
 ) {
     companion object {
         private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .callTimeout(22, TimeUnit.SECONDS)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .addInterceptor { chain ->
@@ -39,16 +40,28 @@ class MagicSearchRepository(
             .build()
     }
 
-    private fun get(url: String): String {
-        http.newCall(Request.Builder().url(url).build()).execute().use { res ->
-            if (!res.isSuccessful) throw IllegalStateException("HTTP ${res.code}")
-            return res.body?.string().orEmpty()
-        }
+    private suspend fun get(url: String): String = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        val call = http.newCall(Request.Builder().url(url).build())
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) = cont.resumeWith(Result.failure(e))
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                cont.resumeWith(runCatching {
+                    response.use {
+                        if (!it.isSuccessful) throw java.io.IOException("HTTP ${it.code}")
+                        val source = it.body?.source() ?: return@use ""
+                        if (source.request(4L * 1024 * 1024 + 1)) throw java.io.IOException("Search response too large")
+                        source.readUtf8()
+                    }
+                })
+            }
+        })
     }
+
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     // --- Internet Archive: public-domain movies, direct files, multiple qualities ---
-    fun searchArchive(q: String): List<MagicResult> {
+    suspend fun searchArchive(q: String): List<MagicResult> {
         val url = "https://archive.org/advancedsearch.php?q=title:(${enc(q)})+AND+mediatype:movies" +
             "&fl[]=identifier&fl[]=title&fl[]=downloads&rows=20&output=json"
         val docs = JSONObject(get(url)).getJSONObject("response").getJSONArray("docs")
@@ -62,7 +75,7 @@ class MagicSearchRepository(
     }
 
     // --- Dailymotion: official search API, no key ---
-    fun searchDailymotion(q: String): List<MagicResult> {
+    suspend fun searchDailymotion(q: String): List<MagicResult> {
         val url = "https://api.dailymotion.com/videos?search=${enc(q)}&fields=id,title,duration,thumbnail_360_url,views_total&limit=20"
         val list = JSONObject(get(url)).getJSONArray("list")
         return (0 until list.length()).map {
@@ -76,7 +89,7 @@ class MagicSearchRepository(
     }
 
     // --- PeerTube via SepiaSearch federation index ---
-    fun searchPeerTube(q: String): List<MagicResult> {
+    suspend fun searchPeerTube(q: String): List<MagicResult> {
         val url = "https://sepiasearch.org/api/v1/search/videos?search=${enc(q)}&count=20"
         val data = JSONObject(get(url)).getJSONArray("data")
         return (0 until data.length()).map {
@@ -89,7 +102,7 @@ class MagicSearchRepository(
     }
 
     // --- YouTube search via Piped public instances (streams are hunted in-browser, like iOS) ---
-    fun searchYouTube(q: String): List<MagicResult> {
+    suspend fun searchYouTube(q: String): List<MagicResult> {
         val instances = listOf("https://pipedapi.kavin.rocks", "https://pipedapi.adminforge.de", "https://api.piped.private.coffee")
         for (inst in instances) {
             try {
@@ -101,31 +114,28 @@ class MagicSearchRepository(
                         d.optDouble("duration").takeIf { d.has("duration") && d.optDouble("duration") > 0 },
                         d.optLong("views").takeIf { d.has("views") })
                 }
-            } catch (_: Exception) { /* try next instance */ }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { /* try next instance */ }
         }
-        return emptyList()
+        throw java.io.IOException("No search provider responded")
     }
 
     /** Fire every enabled source in parallel; one dead source never fails the search. */
-    suspend fun searchAll(query: MagicQuery, onSource: (String, List<MagicResult>) -> Unit) = coroutineScope {
+    suspend fun searchAll(query: MagicQuery, onFailure: (String) -> Unit = {}, onSource: (String, List<MagicResult>) -> Unit) = coroutineScope {
         val sources = query.sources ?: setOf("archive", "youtube", "dailymotion", "peertube", "vimeo", "web")
+        val text = (listOf(query.terms) + query.mustContain).joinToString(" ").trim()
         val jobs = mapOf<String, suspend () -> List<MagicResult>>(
-            "archive" to { searchArchive(query.terms) },
-            "dailymotion" to { searchDailymotion(query.terms) },
-            "peertube" to { searchPeerTube(query.terms) },
-            "youtube" to { searchYouTube(query.terms) },
-            "vimeo" to { emptyList() }, // resolved via page hunt, like iOS player config flow
-            "web" to { emptyList() }    // meta-search (DDG/SearXNG…) plugs in here
+            "archive" to { searchArchive(text) },
+            "dailymotion" to { searchDailymotion(text) },
+            "peertube" to { searchPeerTube(text) },
+            "youtube" to { searchYouTube(text) },
         )
         jobs.filterKeys { it in sources }.map { (src, fn) ->
             async {
-                val results = runCatching { withContext(Dispatchers.IO) { fn() } }.getOrDefault(emptyList())
-                    .filter { r ->
-                        com.ahcrazy.video2.core.util.MagicDuration.inBounds(r.durationSec, query) &&
-                            query.excluded.none { ex -> r.title.contains(ex, true) } &&
-                            (query.year == null || r.title.contains(query.year.toString())) &&
-                            query.mustContain.all { mc -> r.title.contains(mc, true) }
-                    }
+                val results = try {
+                    withContext(Dispatchers.IO) { rankMagic(fn(), query) }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { onFailure(src); emptyList() }
                 onSource(src, results)
             }
         }.forEach { it.await() }

@@ -27,6 +27,45 @@ import java.io.RandomAccessFile
  */
 @RunWith(AndroidJUnit4::class)
 class AppSmokeTest {
+    @Test fun repeatedActivityRecreationWhileSampling() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val monitor = com.ahcrazy.video2.data.DeviceSession
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            monitor.start(ctx)
+            try {
+                repeat(5) {
+                    scenario.recreate()
+                    Thread.sleep(1500)
+                    assertNotEquals(Lifecycle.State.DESTROYED, scenario.state)
+                }
+                // Keep the activity running while simulating a long timeline and rotating search results.
+                val timeline = com.ahcrazy.video2.ui.player.SpeechIndex(List(14400) { it * 500L..it * 500L + 250L })
+                val rows = List(100) { com.ahcrazy.video2.data.MagicResult("$it", "مثال $it", "archive",
+                    "https://archive.org/details/$it", views = it.toLong()) }
+                val query = com.ahcrazy.video2.core.util.MagicQuery.parse("مثال sort:views")
+                val start = android.os.SystemClock.elapsedRealtime()
+                var rounds = 0
+                while (android.os.SystemClock.elapsedRealtime() - start < 120000L) {
+                    assertEquals("99", com.ahcrazy.video2.data.rankMagic(rows, query).first().id)
+                    for (i in 0 until 14400) {
+                        val t = i * 500L
+                        if (t !in timeline || t + 250L in timeline) throw AssertionError("Speech boundary $i")
+                    }
+                    rounds++
+                    Thread.sleep(500)
+                }
+                assertTrue(rounds > 10)
+                assertTrue(monitor.state.value.samples >= 20)
+                assertNotEquals(Lifecycle.State.DESTROYED, scenario.state)
+                InstrumentationRegistry.getInstrumentation().sendStatus(2, android.os.Bundle().apply {
+                    putString("stream", "Kadr endurance rounds=$rounds ${monitor.state.value}\n")
+                })
+                assertTrue(monitor.state.value.peakMb > 0L)
+                println("Kadr device test " + monitor.state.value)
+            } finally { monitor.stop() }
+        }
+    }
+
     @Test fun appStartsAndStaysUp() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             Thread.sleep(8_000)

@@ -253,7 +253,7 @@ internal class BrowserTab(val id: String = UUID.randomUUID().toString(), restore
         val next = if (old == null) incoming.copy(drm = protection) else old.copy(
             title = incoming.title.takeIf { incoming.extractionMethod.startsWith("player-") ||
                 (incoming.extractionMethod.startsWith("html5") && !old.extractionMethod.startsWith("player-") && !old.extractionMethod.startsWith("html5")) } ?: old.title,
-            kind = incoming.kind.takeIf { it != MediaKind.OTHER && (incoming.mime != null || old.kind == MediaKind.OTHER || incoming.probed) } ?: old.kind,
+            kind = mergedKind(old, incoming),
             mime = incoming.mime ?: old.mime, drm = protection,
             extractionMethod = when {
                 incoming.extractionMethod == "webview-download" -> incoming.extractionMethod
@@ -687,3 +687,11 @@ internal fun verificationQueue(items: List<DetectedMedia>, now: Long = System.cu
             it.probed -> 1
             else -> 0
         } }.take(6).map { it.url }
+
+internal fun mergedKind(old: DetectedMedia, incoming: DetectedMedia): MediaKind = when {
+    incoming.kind == MediaKind.OTHER -> old.kind
+    incoming.probed && incoming.probeProblem == null -> incoming.kind
+    old.probed && old.probeProblem == null && old.kind != MediaKind.OTHER -> old.kind
+    incoming.mime != null || old.kind == MediaKind.OTHER -> incoming.kind
+    else -> old.kind
+}
