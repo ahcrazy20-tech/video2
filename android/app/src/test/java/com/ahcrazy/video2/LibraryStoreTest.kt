@@ -87,6 +87,16 @@ class LibraryStoreTest {
         assertNull(libraryResumeCandidate(listOf(finished, recent.copy(lastPositionSec = 2.0))))
     }
 
+    @Test fun damagedRowsDoNotHideOtherVideosOrFolders() = withFiles { ctx ->
+        val raw = """{"videos":[null,{"id":"ok","title":"A","sourceUrl":"","localPath":"/a.mp4"},{}],"folders":[{},{"id":"f","name":"F"}]}"""
+        File(ctx.filesDir, "library.json").writeText(raw)
+        val library = LibraryStore(ctx)
+        assertEquals("f", library.folders.value.single().id)
+        library.rename(library.videos.value.single(), "B")
+        assertEquals("B", LibraryStore(ctx).byId("ok")?.title)
+        assertEquals(raw, ctx.filesDir.listFiles()!!.single { it.name.startsWith("library-recovery-") }.readText())
+    }
+
     private fun withFiles(block: (ContextWrapper) -> Unit) {
         val dir = Files.createTempDirectory("kadr-library-test").toFile()
         try {

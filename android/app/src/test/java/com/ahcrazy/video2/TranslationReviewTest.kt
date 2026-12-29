@@ -25,4 +25,10 @@ class TranslationReviewTest {
         assertTrue(text.startsWith("1. a || أ"))
         assertTrue(text.contains("\n2. b || ب"))
     }
+
+    @Test fun amountsKeepTheirBoundariesAndAcceptArabicNumerals() {
+        assertFalse(TranslationReview.accept("12 and 34", "12 و 34", "رقم 1234"))
+        assertFalse(TranslationReview.accept("pay 2.5", "ادفع 2.5", "ادفع 25"))
+        assertTrue(TranslationReview.accept("pay 2.5", "ادفع 2.5", "ادفع ٢٫٥"))
+    }
 }

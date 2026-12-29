@@ -71,11 +71,12 @@ object KeepAlive {
         else ForegroundInfo(WORKER_NOTIFICATION_ID, notification)
     }
 
+    // Accessed only on the main thread. A stopped service never needs restarting to release a lock.
+    internal var refreshService: (() -> Unit)? = null
+
     fun release(context: Context, key: String) {
         if (labels.remove(key) == null) return
-        val app = context.applicationContext
-        // The service notices the empty set itself; a poke makes it do so right away.
-        runCatching { app.startService(Intent(app, KeepAliveService::class.java)) }
+        android.os.Handler(context.mainLooper).post { refreshService?.invoke() }
     }
 
     internal fun summary(): String {
@@ -99,20 +100,25 @@ class KeepAliveService : Service() {
         // Always promote first: startForegroundService() requires it even when there is nothing left to do.
         try { startForeground(KeepAlive.ID, notification()) }
         catch (e: RuntimeException) { DiagLog.log("keepalive", "the keep-alive service could not go foreground", e); stopSelf(); return START_NOT_STICKY }
+        KeepAlive.refreshService = { refresh(startId) }
+        refresh(startId)
+        return START_NOT_STICKY
+    }
+
+    private fun refresh(startId: Int) {
         if (KeepAlive.active.isEmpty()) {
             releaseLock()
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
+            stopSelf(startId)
+            return
         }
-        manager.notify(KeepAlive.ID, notification())
+        getSystemService(NotificationManager::class.java).notify(KeepAlive.ID, notification())
         if (lock?.isHeld != true) {
             lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Video2:KeepAlive").apply {
                 setReferenceCounted(false)
                 acquire(6 * 60 * 60 * 1000L)
             }
         }
-        return START_NOT_STICKY
     }
 
     private fun notification(): Notification {
@@ -125,5 +131,5 @@ class KeepAliveService : Service() {
 
     private fun releaseLock() { lock?.takeIf { it.isHeld }?.release(); lock = null }
 
-    override fun onDestroy() { releaseLock(); super.onDestroy() }
+    override fun onDestroy() { KeepAlive.refreshService = null; releaseLock(); super.onDestroy() }
 }

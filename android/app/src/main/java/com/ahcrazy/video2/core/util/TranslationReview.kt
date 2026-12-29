@@ -42,7 +42,11 @@ object TranslationReview {
     fun user(source: List<String>, translated: List<String>): String =
         source.indices.joinToString("\n") { "${it + 1}. ${SubtitleText.oneLine(source[it])} || ${SubtitleText.oneLine(translated[it])}" }
 
-    private fun digits(s: String) = s.filter { it.isDigit() }
+    // Keep number boundaries and decimal points while accepting Arabic and Western digits.
+    private val number = Regex("""[0-9٠-٩۰-۹]+(?:[.٫][0-9٠-٩۰-۹]+)?""")
+    internal fun digits(s: String) = number.findAll(s).map { match ->
+        match.value.map { it.digitToIntOrNull()?.digitToChar() ?: '.' }.joinToString("")
+    }.toList()
 
     /**
      * Whether the reviewer's [revised] line may replace [old]. The numbers in it must match the source's or the old

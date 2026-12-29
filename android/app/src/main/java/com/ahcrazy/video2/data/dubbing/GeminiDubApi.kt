@@ -369,12 +369,13 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
         val idx = configs.indexOf(cfg).coerceAtLeast(0)
         val slot = usageKey(slots.getOrElse(idx) { if (idx == 0) "gemini" else "gemini${idx + 1}" })
         val stage = if (model in SPEECH_MODELS) UsageStage.TTS else UsageStage.DUB_ANALYSIS
-        if (l.stageAtLimit(stage) || l.laneAtLimit(stage, slot, model.id) || l.isModelParked(slot, model.id))
+        if (!l.reserve(stage, slot, model.id))
             throw GeminiHttpFailure(DubIssue.GEMINI_LIMIT, line, model, 429, GeminiQuota(GeminiQuotaKind.DAILY, false, null, null))
+        var outcome: UsageOutcome? = null
         try {
-            return call().also { l.record(stage, slot, model.id, UsageOutcome.OK) }
+            return call().also { outcome = UsageOutcome.OK }
         } catch (e: GeminiHttpFailure) {
-            l.record(stage, slot, model.id, if (e.status == 429) UsageOutcome.LIMITED else UsageOutcome.ERROR)
+            outcome = if (e.status == 429) UsageOutcome.LIMITED else UsageOutcome.ERROR
             l.noteError(stage, slot, model.id, "HTTP ${e.status} ${e.issue.name}")
             val q = e.quota
             if (e.status == 429 && q != null) {
@@ -386,9 +387,11 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
             }
             throw e
         } catch (e: DubFailure) {
-            l.record(stage, slot, model.id, UsageOutcome.ERROR)
+            outcome = UsageOutcome.ERROR
             l.noteError(stage, slot, model.id, e.issue.name)
             throw e
+        } finally {
+            l.settle(stage, slot, model.id, outcome)
         }
     }
 

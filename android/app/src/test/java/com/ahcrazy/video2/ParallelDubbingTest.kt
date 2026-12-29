@@ -299,4 +299,29 @@ class ParallelDubbingTest {
         assertNull(KeyTester.parseGoogleProjectNumber("""{"error":{"code":400,"message":"API key not valid"}}"""))
         assertNull(KeyTester.parseGoogleProjectNumber(""))
     }
+
+    @Test fun pinnedVoiceCanRetryAfterItsOnlyCompatibleLaneFails() = runBlocking<Unit> {
+        val lanes = listOf(TtsLane(0, flash), TtsLane(0, lite))
+        val used = mutableListOf<TtsLane>()
+        val outcome = kotlinx.coroutines.withTimeout(3000L) {
+            scheduler(Clock(), lanes, TtsSettings(mixModels = false)).run(jobs(1), { j, lane ->
+                used += lane
+                if (used.size == 1) throw DubFailure(DubIssue.GEMINI_NETWORK, j.number)
+                ok
+            }, { _, _ -> })
+        }
+        assertEquals(setOf(1), outcome.done)
+        assertEquals(2, used.size)
+        assertEquals(used.first(), used.last())
+    }
+
+    @Test fun retryRoundDoesNotCountOldSuccessesOrFailures() = runBlocking<Unit> {
+        val scheduler = scheduler(Clock(), listOf(TtsLane(0, flash)))
+        scheduler.run(jobs(2), { j, _ -> if (j.number == 2) throw DubFailure(DubIssue.SYNTHESIS, 2) else ok }, { _, _ -> })
+        val retry = scheduler.run(jobs(2).takeLast(1), { _, _ -> ok }, { _, _ -> }, {
+            assertTrue(it.done <= it.total)
+        })
+        assertEquals(setOf(2), retry.done)
+        assertTrue(retry.failed.isEmpty())
+    }
 }

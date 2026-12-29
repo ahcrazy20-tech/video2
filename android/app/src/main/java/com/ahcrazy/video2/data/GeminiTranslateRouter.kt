@@ -34,7 +34,8 @@ data class GeminiReply(val text: String, val model: String)
 /** What the router is doing right now, for the job card. Key numbers are 1-based. */
 sealed interface GeminiTranslateEvent {
     data class Using(val key: Int, val keyCount: Int, val model: String) : GeminiTranslateEvent
-    data class Waiting(val seconds: Int, val key: Int, val keyCount: Int, val model: String, val busy: Boolean) : GeminiTranslateEvent
+    data class Waiting(val seconds: Int, val key: Int, val keyCount: Int, val model: String, val busy: Boolean,
+        val reason: TaskWait = if (busy) TaskWait.BUSY else TaskWait.LIMIT) : GeminiTranslateEvent
     data class Rotated(val key: Int, val keyCount: Int, val model: String) : GeminiTranslateEvent
     /** One try failed for a reason other than a limit; [note] is a short, key-free hint (status and a few words). */
     data class Failed(val key: Int, val model: String, val note: String) : GeminiTranslateEvent
@@ -203,7 +204,7 @@ class GeminiTranslateRouter internal constructor(
                 val until = wallClock() + back + MARGIN_MS
                 while (wallClock() < until) {
                     check()
-                    onEvent(GeminiTranslateEvent.Waiting(((until - wallClock() + 999) / 1000).toInt().coerceAtLeast(1), 1, keyCount, models.first(), busy = false))
+                    onEvent(GeminiTranslateEvent.Waiting(((until - wallClock() + 999) / 1000).toInt().coerceAtLeast(1), 1, keyCount, models.first(), busy = false, reason = TaskWait.PARKED))
                     sleep(1_000L)
                 }
                 continue
@@ -216,14 +217,23 @@ class GeminiTranslateRouter internal constructor(
             lastUsed = lane
             onEvent(if (!first && changed) GeminiTranslateEvent.Rotated(pick.key + 1, keyCount, pick.model)
                 else GeminiTranslateEvent.Using(pick.key + 1, keyCount, pick.model))
-            val reply = call(secrets[pick.key], pick.model)
+            check()
+            val budget = ledger()
+            val slot = slotKey(pick.key)
+            if (budget != null && !budget.reserve(stage, slot, pick.model)) continue
+            var outcome: UsageOutcome? = null
+            val reply = try {
+                call(secrets[pick.key], pick.model).also { result ->
+                    outcome = when {
+                        result is GeminiAttempt.Text || (result as? GeminiAttempt.Error)?.blocked == true -> UsageOutcome.OK
+                        (result as? GeminiAttempt.Error)?.status == 429 -> UsageOutcome.LIMITED
+                        else -> UsageOutcome.ERROR
+                    }
+                }
+            } finally {
+                budget?.settle(stage, slot, pick.model, outcome)
+            }
             val refused = (reply as? GeminiAttempt.Error)?.blocked == true
-            ledger()?.record(stage, slotKey(pick.key), pick.model, when {
-                // A refusal is an answer: it is a spent request but not a failure that should push the model to the end of the line.
-                reply is GeminiAttempt.Text || refused -> UsageOutcome.OK
-                (reply as GeminiAttempt.Error).status == 429 -> UsageOutcome.LIMITED
-                else -> UsageOutcome.ERROR
-            })
             (reply as? GeminiAttempt.Error)?.let { ledger()?.noteError(stage, slotKey(pick.key), pick.model, errorNote(it)) }
             when (val r = reply) {
                 is GeminiAttempt.Text -> {
@@ -357,9 +367,16 @@ class GeminiTranslateRouter internal constructor(
             if (left <= 0) return
             if (left > maxWaitMs) throw GeminiUnavailableException()
             check()
-            // Routine pacing stays silent; a real wait shows a countdown.
-            if (left >= 3_000) onEvent(GeminiTranslateEvent.Waiting(((left + 999) / 1000).toInt(), pick.key + 1, keyCount, pick.model,
-                busy = synchronized(lock) { (pick.key to pick.model) in busyLanes }))
+            val reason = synchronized(lock) {
+                val lane = pick.key to pick.model
+                when {
+                    (cooling[lane] ?: 0L) <= wallClock() -> TaskWait.PACING
+                    lane in busyLanes -> TaskWait.BUSY
+                    else -> TaskWait.LIMIT
+                }
+            }
+            onEvent(GeminiTranslateEvent.Waiting(((left + 999) / 1000).toInt(), pick.key + 1, keyCount, pick.model,
+                busy = reason == TaskWait.BUSY, reason = reason))
             sleep(left.coerceAtMost(1_000L))
         }
     }
@@ -377,9 +394,7 @@ internal fun geminiStatusText(ev: GeminiTranslateEvent?, done: Int, total: Int):
         null -> null
         is GeminiTranslateEvent.Using -> "جمناي · مفتاح ${ev.key} من ${ev.keyCount} · ${ev.model} · $lines"
         is GeminiTranslateEvent.Rotated -> "جمناي · اتبدّل لمفتاح ${ev.key} من ${ev.keyCount} · ${ev.model} · $lines"
-        is GeminiTranslateEvent.Waiting ->
-            (if (ev.busy) "جمناي مشغول، هستنى ${ev.seconds} ثانية وأكمّل من نفس المكان" else
-                "وصلنا لحد الدقيقة، هستنى ${ev.seconds} ثانية وأكمّل من نفس المكان") + " · مفتاح ${ev.key} من ${ev.keyCount} · $lines"
+        is GeminiTranslateEvent.Waiting -> ev.description(true) + " · $lines"
         is GeminiTranslateEvent.Failed -> "جمناي · ${ev.model} فشل (${ev.note}) · $lines"
         GeminiTranslateEvent.Exhausted -> "حصة جمناي خلصت على كل المفاتيح · التقدم محفوظ، استنى جمناي أو اختار «كمّل بـ Groq» · $lines"
     }

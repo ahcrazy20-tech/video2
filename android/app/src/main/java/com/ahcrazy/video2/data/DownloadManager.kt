@@ -89,6 +89,25 @@ class DownloadManager internal constructor(private val ctx: Context, private val
 
     init {
         loadJobs()
+        // Only final names are published by rename, never partial files.
+        val pending = _jobs.value.filter { it.state == DownloadState.PAUSED || it.state == DownloadState.FAILED }
+        if (pending.isNotEmpty()) scope.launch {
+            val finals = library.videosDir.listFiles()?.associateBy { it.nameWithoutExtension }.orEmpty()
+            for (job in pending) {
+                val final = finals[job.id] ?: continue
+                runCatching {
+                    val recovered = publishedVideo(job, final) ?: return@runCatching
+                    synchronized(this@DownloadManager) {
+                        if (_jobs.value.none { it === job } || running.containsKey(job.id)) return@runCatching
+                        if (library.byId(job.id) == null) library.add(recovered)
+                        patch(job.id) { it.copy(state = DownloadState.COMPLETED, progress = 1.0,
+                            bytesWritten = recovered.fileSize, destPath = recovered.localPath, errorMessage = null,
+                            problem = null, httpStatus = null, retryAtMs = null, rateLimitHost = null) }
+                    }
+                    workDir(job.id).deleteRecursively()
+                }.onFailure { DiagLog.log("download", "recovery failed", it) }
+            }
+        }
         for (job in _jobs.value) {
             val deadline = job.retryAtMs?.takeIf { it > System.currentTimeMillis() } ?: continue
             val owner = job.media.rateOwner()
@@ -228,7 +247,7 @@ class DownloadManager internal constructor(private val ctx: Context, private val
                             patch(id) { it.copy(state = DownloadState.COMPLETED, progress = 1.0, bytesWritten = video.fileSize, destPath = video.localPath) }
                         }
                     }
-                    workDir(id).deleteRecursively()
+                    if (library.byId(id) != null) workDir(id).deleteRecursively()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -275,7 +294,21 @@ class DownloadManager internal constructor(private val ctx: Context, private val
                                exactVariant: HlsVariant? = null): DetectedMedia =
         mediaProbe.check(media, media.authFor(auth), preferredHeight, automatic, exactVariant)
 
+    private fun publishedVideo(job: DownloadJob, final: File): SavedVideo? {
+        val hls = final.isDirectory && final.name == job.id
+        val kind: MediaKind = if (hls) MediaKind.HLS else MediaKind.values().firstOrNull {
+            it != MediaKind.HLS && final.name == "${job.id}.${it.ext}"
+        } ?: return null
+        val file = if (hls) File(final, "index.m3u8") else final
+        if (!file.isFile || file.length() <= 0) return null
+        val size = if (hls) final.walkTopDown().filter { it.isFile }.sumOf { it.length() } else file.length()
+        val thumb = File(library.thumbsDir, "${job.id}.jpg").takeIf { it.isFile }?.absolutePath
+        return saved(file, job, kind, size, job.media.durationSec, thumb)
+    }
+
     private suspend fun perform(job: DownloadJob, progress: (Double, Long) -> Unit): SavedVideo {
+        library.videosDir.listFiles()?.firstOrNull { it.nameWithoutExtension == job.id }
+            ?.let { publishedVideo(job, it) }?.let { return it }
         val media = job.media
         if (media.drm.isProtected) throw ProtectedMedia(media.drm)
         if (!media.canDownload) throw unsupported(media)
@@ -307,7 +340,10 @@ class DownloadManager internal constructor(private val ctx: Context, private val
         val metadata = File(work, track?.let { "${it.name}-resume.json" } ?: "resume.json")
         var restarted = false
         var forcePlain = false
-        repeat(128) {
+        val transferBuffer = ByteArray(64 * 1024)
+        var lastEnd = 0L
+        while (true) {
+            currentCoroutineContext().ensureActive()
             val resume = runCatching { JSONObject(metadata.readText()) }.getOrNull()
             val validator = resume?.text("validator")
             val savedKind = resume?.text("kind")?.let { runCatching { MediaKind.valueOf(it) }.getOrNull() }
@@ -356,7 +392,7 @@ class DownloadManager internal constructor(private val ctx: Context, private val
                     }
                 }
                 val start = if (append) from else 0L
-                val size = copyBody(body.byteStream(), part, append, range?.length ?: body.contentLength().takeIf { it >= 0 }) { count ->
+                val size = copyBody(body.byteStream(), part, append, transferBuffer, range?.length ?: body.contentLength().takeIf { it >= 0 }) { count ->
                     val written = start + count
                     progress(if (total != null) (written.toDouble() / total).coerceIn(0.0, 1.0) else 0.0, written)
                 }
@@ -367,19 +403,21 @@ class DownloadManager internal constructor(private val ctx: Context, private val
             }
             when (result) {
                 DirectResult.More -> {
+                    val end = part.length()
+                    if (end <= lastEnd || end <= from) throw MediaDownloadException("التحميل متوقف بدون تقدم.")
+                    lastEnd = end
                     forcePlain = false
-                    currentCoroutineContext().ensureActive()
                 }
                 DirectResult.Restart -> {
                     if (restarted) throw MediaDownloadException("تعذّر استئناف الملف من الخادم.")
                     // Keep any part until the plain GET is accepted. Don't delete it on a real denial.
+                    lastEnd = 0L
                     restarted = true
                     forcePlain = true
                 }
                 else -> return result
             }
         }
-        throw MediaDownloadException("الخادم قسّم الملف إلى عدد كبير جدًا من الأجزاء.")
     }
 
     private suspend fun downloadJoined(job: DownloadJob, videoUrl: HttpUrl, tracks: JoinedTracks, auth: DownloadAuth, work: File,
@@ -455,19 +493,21 @@ class DownloadManager internal constructor(private val ctx: Context, private val
         coroutineScope {
             repeat(minOf(resources.size, if (auth.externalHttpsOnly) 2 else 6)) {
                 launch {
+                    val transferBuffer = ByteArray(64 * 1024)
                     while (true) {
                         val item = resources.getOrNull(next.getAndIncrement()) ?: break
                         ensureActive()
                         val dest = File(folder, item.name)
-                        if (!dest.exists() || dest.length() <= 0L) {
+                        val requiredBytes = if (item.key) 16L else item.range?.length
+                        if (!reusableSegment(dest.length(), requiredBytes)) {
                             val tmp = File(folder, "${item.name}.part")
                             val r = http.request(item.url, auth)
                             item.range?.let { r.header("Range", it.header).header("Accept-Encoding", "identity") }
                             retryMediaRead { http.read(r.build()) { response ->
                                 response.requireHlsAsset(item)
                                 val body = response.body ?: throw MediaDownloadException("أحد أجزاء البث فاضي.")
-                                val expected = if (item.key) 16L else item.range?.length ?: body.contentLength().takeIf { it >= 0 }
-                                if (copyBody(body.byteStream(), tmp, false, expected) <= 0) throw MediaDownloadException("أحد أجزاء البث فاضي.")
+                                val expected = requiredBytes ?: body.contentLength().takeIf { it >= 0 }
+                                if (copyBody(body.byteStream(), tmp, false, transferBuffer, expected) <= 0) throw MediaDownloadException("أحد أجزاء البث فاضي.")
                             } }
                             ensureActive()
                             if (!tmp.renameTo(dest)) throw MediaDownloadException("تعذّر حفظ جزء HLS.")
@@ -490,10 +530,9 @@ class DownloadManager internal constructor(private val ctx: Context, private val
         return saved(File(final, "index.m3u8"), job, MediaKind.HLS, bytes.get(), video.duration)
     }
 
-    private suspend fun copyBody(input: InputStream, file: File, append: Boolean, expected: Long?, progress: (Long) -> Unit = {}): Long {
+    private suspend fun copyBody(input: InputStream, file: File, append: Boolean, buffer: ByteArray, expected: Long?, progress: (Long) -> Unit = {}): Long {
         var count = 0L
         input.use { source -> file.outputStream(append).use { output ->
-            val buffer = ByteArray(64 * 1024)
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val read = source.read(buffer)
@@ -667,3 +706,6 @@ class DownloadService : Service() {
 
     override fun onDestroy() { scope.coroutineContext[Job]?.cancel(); super.onDestroy() }
 }
+
+internal fun reusableSegment(size: Long, required: Long?): Boolean =
+    size > 0L && (required == null || size == required)

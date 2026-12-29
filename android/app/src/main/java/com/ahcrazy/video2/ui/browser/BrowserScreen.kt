@@ -92,13 +92,18 @@ internal fun BrowserScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var pasteUrl by remember { mutableStateOf("") }
     var pasteTitle by remember { mutableStateOf("") }
-    val extractor = remember { ctx.assets.open("extractor.js").bufferedReader().use { it.readText() } }
-    val cosmetics = remember { ctx.assets.open("adblock_strict.js").bufferedReader().use { it.readText() } }
-    val adRules = remember {
-        fun hosts(asset: String) = ctx.assets.open(asset).bufferedReader().use { it.readLines() }
-        BrowserAdRules(hosts("adblock_hosts.txt"), hosts("adblock_strict_hosts.txt"))
+    val assets = ctx.applicationContext.assets
+    val browserFiles by produceState<Triple<String, BrowserAdRules, String>?>(null, assets) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            fun read(name: String) = assets.open(name).bufferedReader().use { it.readText() }
+            fun hosts(name: String) = assets.open(name).bufferedReader().use { it.readLines() }
+            Triple(read("extractor.js"), BrowserAdRules(hosts("adblock_hosts.txt"), hosts("adblock_strict_hosts.txt")),
+                read("adblock_strict.js"))
+        }
     }
-    val detected = tab.detected.filter { !filterAds || !it.fromAd }.sortedByDescending(::mediaScore)
+    val detected by remember(tab, filterAds) {
+        derivedStateOf { rankSources(tab.detected.filter { !filterAds || !it.fromAd }) }
+    }
 
     val currentPlan = remember(tab.url, detected, tab.drm) {
         if (tab.drm.isProtected) null else captureSmartPlan(tab.url, detected)
@@ -171,8 +176,7 @@ internal fun BrowserScreen(
 
     fun verify(url: String?) {
         if (checkingUrls.isNotEmpty()) return
-        checkingUrls = if (url != null) listOf(url) else detected.filterNot { it.drm.isProtected || it.probeProblem?.needsNewLink == true }
-            .sortedBy { it.downloadChecked() }.take(6).map { it.url }
+        checkingUrls = if (url != null) listOf(url) else verificationQueue(detected)
     }
 
     fun queued() {
@@ -331,6 +335,7 @@ internal fun BrowserScreen(
                     BrowserHome(ar, library, onOpen = { focus.clearFocus(); tab.open(it) }, onDirect = { shown = "paste" },
                         onHistory = { shown = "history" }, onBookmarks = { shown = "bookmarks" })
                 } else {
+                    if (browserFiles == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
                     // The native view is clipped to the page; it never covers Compose's toolbars or tab buttons.
                     key(tab.id) {
                         AndroidView(
@@ -338,7 +343,7 @@ internal fun BrowserScreen(
                             modifier = Modifier.fillMaxSize().testTag("browser.viewport"),
                             onReset = null,
                             onRelease = tab::unmount,
-                            update = { tab.mount(it, extractor, adRules, cosmetics, adMode) }
+                            update = { box -> browserFiles?.let { (script, rules, css) -> tab.mount(box, script, rules, css, adMode) } }
                         )
                     }
                     tab.failure?.let { BrowserFailure(ar, it, onRetry = tab::reload, onHome = tab::goHome) }

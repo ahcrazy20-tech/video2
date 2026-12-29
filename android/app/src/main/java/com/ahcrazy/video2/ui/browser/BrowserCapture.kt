@@ -674,3 +674,16 @@ internal fun mediaScore(item: DetectedMedia): Int =
 internal data class BrowserStream(val media: DetectedMedia, val auth: DownloadAuth)
 
 private val STATIC_EXTENSIONS = setOf("css", "js", "mjs", "svg", "png", "jpg", "jpeg", "webp", "gif", "ico", "woff", "woff2", "ttf", "html")
+
+// Computing a score parses the URL, so calculate it once per source, not per comparison.
+internal fun rankSources(items: List<DetectedMedia>): List<DetectedMedia> =
+    items.map { it to mediaScore(it) }.sortedByDescending { it.second }.map { it.first }
+
+internal fun verificationQueue(items: List<DetectedMedia>, now: Long = System.currentTimeMillis()): List<String> =
+    items.filterNot { it.drm.isProtected || it.probeProblem?.needsNewLink == true ||
+        (it.probeRetryAtMs ?: 0L) > now }
+        .sortedBy { when {
+            it.downloadChecked(now) -> 2
+            it.probed -> 1
+            else -> 0
+        } }.take(6).map { it.url }

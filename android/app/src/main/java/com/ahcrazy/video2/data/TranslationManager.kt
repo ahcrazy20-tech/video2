@@ -131,7 +131,7 @@ class TranslationManager internal constructor(
     val jobs: StateFlow<List<TranslationJob>> = _jobs
     /** Cloud jobs that were running when the process died (swipe-away, OS kill, crash). */
     private val interruptedCloudIds = mutableListOf<String>()
-    init { loadJobs(); resumeInterruptedCloud() }
+
 
     /**
      * A long cloud job must not wait for the user to notice it stopped. Jobs whose process was killed mid-run
@@ -139,11 +139,26 @@ class TranslationManager internal constructor(
      */
     private fun resumeInterruptedCloud() {
         val ids = interruptedCloudIds.toList().also { interruptedCloudIds.clear() }
-        for (id in ids) {
-            val tries = choices.getInt("autoresume-$id", 0)
-            if (tries >= MAX_AUTO_RESUMES) continue
-            choices.edit().putInt("autoresume-$id", tries + 1).apply()
-            scope.launch { delay(2_000); resume(id) }
+        for (id in ids) scheduleRecovery(id)
+    }
+
+    // A stalled progress bar is not evidence of a dead worker. Never overlap two runs.
+    @Synchronized private fun scheduleRecovery(id: String) {
+        if (_jobs.value.none { it.id == id && it.phase == TranslationPhase.PAUSED }) return
+        val tries = choices.getInt("autoresume-$id", 0)
+        if (tries >= MAX_AUTO_RESUMES) {
+            patch(id) { it.copy(message = "توقفت الاستعادة بعد ٣ محاولات، راجع المهمة قبل الاستئناف") }
+            return
+        }
+        patch(id) { it.copy(phase = TranslationPhase.QUEUED, message = "استعادة من آخر حفظ · محاولة ${tries + 1}/$MAX_AUTO_RESUMES") }
+        val queued = _jobs.value.first { it.id == id }
+        scope.launch {
+            delay(2_000)
+            synchronized(this@TranslationManager) {
+                if (cloudWorkers.containsKey(id) || _jobs.value.none { it === queued }) return@synchronized
+                choices.edit().putInt("autoresume-$id", tries + 1).apply()
+                startCloud(queued)
+            }
         }
     }
 
@@ -270,8 +285,8 @@ class TranslationManager internal constructor(
         if (job.phase !in ACTIVE) return
         if (job.mode == TranslationMode.ON_DEVICE) offlineWork.cancel(OfflineWorkKind.SUBTITLES, id)
         else {
+            patch(id) { it.copy(phase = TranslationPhase.CANCELLED, message = null) }
             cloudWorkers[id]?.cancel()
-            patch(id) { it.copy(phase = TranslationPhase.CANCELLED) }
         }
     }
 
@@ -309,7 +324,13 @@ class TranslationManager internal constructor(
         val old = cloudWorkers[id]
         if (job.mode == TranslationMode.CLOUD && old != null) {
             patch(id, progressOnly = true) { it.copy(message = "بيوقف الشغل السابق وبعدها هيكمل…") }
-            scope.launch { old.join(); synchronized(this@TranslationManager) { cloudWorkers.remove(id, old) }; resume(id) }
+            val pending = _jobs.value.first { it.id == id }
+            scope.launch {
+                old.join()
+                synchronized(this@TranslationManager) {
+                    if (_jobs.value.any { it === pending } && !cloudWorkers.containsKey(id)) resume(id)
+                }
+            }
             return
         }
         when (job.mode) {
@@ -474,8 +495,10 @@ class TranslationManager internal constructor(
                 val target = SubLang.of(job.targetLang)
                 val checkpoint = File(dir, "cues-translated-${target.code}.json")
                 val done = ConcurrentHashMap<Int, SubCue>()
-                if (checkpoint.exists()) CueJson.read(checkpoint).filter { it.translated.isNotBlank() }
+                if (hasCheckpoint(checkpoint)) CueJson.read(checkpoint).filter { it.translated.isNotBlank() }
                     .forEach { done[it.index] = it }
+                val parts = TranslationParts(checkpoint)
+                parts.restore(cues, done)
                 fun snapshot() = cues.map { done[it.index] ?: it }
                 val usage = ModelUsage()
                 val batchLines = TranslationPrompts.batchLines(job.translatorProvider.let { it == "auto" || it == "gemini" } && settings.hasKey("gemini"))
@@ -525,11 +548,11 @@ class TranslationManager internal constructor(
                             if (refusedBatches.incrementAndGet() >= REFUSED_BATCHES_STOP && translatedBatches.get() == 0 && done.isEmpty()) throw e
                             kept
                         }
+                        parts.save(ready)
                         synchronized(lock) {
                             ready.forEach { done[it.index] = it }
-                            CueJson.write(checkpoint, snapshot())
                             patch(job.id, progressOnly = true) { it.copy(progress = 0.65 + 0.30 * done.size / cues.size.coerceAtLeast(1),
-                                message = status(lastGemini.get()) ?: it.message) }
+                                message = usage.last?.let { engine -> "${engine.first} · ${engine.second} · ${done.size}/${cues.size}" } ?: status(lastGemini.get()) ?: it.message) }
                         }
                     }
                     refusal.get()?.let { if (!leaveRefused || done.isEmpty()) throw it }
@@ -537,6 +560,7 @@ class TranslationManager internal constructor(
                 ensureActive()
                 CueJson.write(checkpoint, snapshot())
                 cues = CueJson.read(checkpoint)
+                parts.clear()
                 // The proofreading pass is optional and runs once: a finished (or given-up) pass is saved so a resume skips it.
                 val reviewMark = File(dir, "review-${target.code}.done")
                 if (!reviewMark.exists()) {
@@ -547,6 +571,7 @@ class TranslationManager internal constructor(
                     ensureActive()
                     CueJson.write(checkpoint, cues)
                     reviewMark.writeText("1")
+                    File(dir, "review-${target.code}.parts").deleteRecursively()
                 }
                 // Lines still left in the source language (or in Latin letters for an Arabic subtitle) are translated once more.
                 val repairMark = File(dir, "repair-${target.code}.done")
@@ -617,7 +642,15 @@ class TranslationManager internal constructor(
         cloudWorkers[job.id] = worker
         worker.invokeOnCompletion {
             KeepAlive.release(appContext, keepKey)
-            synchronized(this) { cloudWorkers.remove(job.id) }
+            synchronized(this) {
+                if (!cloudWorkers.remove(job.id, worker)) return@synchronized
+                val current = _jobs.value.firstOrNull { it.id == job.id } ?: return@synchronized
+                if (current.phase !in ACTIVE) return@synchronized
+                val retry = current.canRecover(false, choices.getInt("autoresume-${job.id}", 0))
+                patch(job.id) { it.copy(phase = TranslationPhase.PAUSED, message = if (retry)
+                    "انقطع التنفيذ، هكمل من آخر حفظ" else "انقطع التنفيذ، راجع المهمة قبل الاستئناف") }
+                if (retry) scheduleRecovery(job.id)
+            }
         }
         worker.start()
     }
@@ -665,12 +698,16 @@ class TranslationManager internal constructor(
                 TranslationContext(title = job.videoTitle, notes = notes, glossary = glossary,
                     style = if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else ""))
         }
+        val reviewDir = File(File(root, job.id), "review-${target.code}.parts")
         var gaveUp = false
         for ((n, batch) in batches.withIndex()) {
             check()
             onStep(n + 1, batches.size)
             // Lines the content filter refused (left untranslated by the user's choice) are not sent to it again here.
             if (batch.any { it.translated.isBlank() }) { out += batch; continue }
+            val savedReview = File(reviewDir, "$n.json")
+            val prior = restoredReview(savedReview, batch)
+            if (prior != null) { out += prior; continue }
             // Out of quota or Gemini unreachable: the rest of this optional pass is skipped, the translation is already complete.
             val alt = if (gaveUp || altId == null || altSystem == null) null else try {
                 alternativeTranslation(altId, altSystem, batch, check)
@@ -690,8 +727,14 @@ class TranslationManager internal constructor(
             } catch (e: GeminiUnavailableException) { gaveUp = true; null
             } catch (e: GeminiRefusedException) { null // only this batch stays as it was translated
             } catch (e: Exception) { null }
-            out += if (revised == null) batch else batch.mapIndexed { i, c ->
+            val accepted = if (revised == null) batch else batch.mapIndexed { i, c ->
                 if (TranslationReview.accept(c.original, c.translated, revised[i])) c.copy(translated = revised[i]) else c
+            }
+            out += accepted
+            if (revised != null) {
+                reviewDir.mkdirs()
+                runCatching { CueJson.write(savedReview, batch + accepted) }
+                    .onFailure { DiagLog.log("translate", "review checkpoint failed", it) }
             }
         }
         return out
@@ -1406,7 +1449,11 @@ class TranslationManager internal constructor(
         val job = _jobs.value.firstOrNull { it.id == jobId }
         val f = translatedCuesFile(dir, job)
         val src = if (hasCheckpoint(f)) f else File(dir, "cues-refined.json").takeIf { it.exists() } ?: File(dir, "cues-original.json")
-        return if (hasCheckpoint(src)) runCatching { CueJson.read(src) }.getOrDefault(emptyList()) else emptyList()
+        val rows = if (hasCheckpoint(src)) runCatching { CueJson.read(src) }.getOrDefault(emptyList()) else emptyList()
+        if (job?.mode != TranslationMode.CLOUD || job.phase == TranslationPhase.DONE) return rows
+        val done = rows.filter { it.translated.isNotBlank() }.associateByTo(mutableMapOf()) { it.index }
+        TranslationParts(f).restore(rows, done)
+        return rows.map { done[it.index] ?: it }
     }
 
     fun saveCues(jobId: String, cues: List<SubCue>) {
@@ -1427,7 +1474,10 @@ class TranslationManager internal constructor(
         var shouldPersist = !progressOnly
         var changed: TranslationJob? = null
         _jobs.value = _jobs.value.map {
-            if (it.id != id) it else f(it).also { updated ->
+            if (it.id != id) it else f(it).let { next ->
+                if (it.phase == TranslationPhase.CANCELLED && it.mode == TranslationMode.CLOUD &&
+                    next.phase in ACTIVE && cloudWorkers.containsKey(id)) it else next
+            }.also { updated ->
                 shouldPersist = shouldPersist || it.phase != updated.phase
                 if (it.phase != updated.phase) changed = updated
             }
@@ -1438,6 +1488,9 @@ class TranslationManager internal constructor(
 
     private val phaseStarted = HashMap<String, Pair<TranslationPhase, Long>>()
     private val jobStarted = HashMap<String, Long>()
+
+    // Recovery publishes a phase change immediately, after all tracking fields are ready.
+    init { loadJobs(); resumeInterruptedCloud() }
 
     /** Writes `time:` lines: how long the phase that just ended took (transcribing, translating...) and, when the job ends, the total. */
     private fun notePhase(job: TranslationJob) {
@@ -1488,7 +1541,7 @@ class TranslationManager internal constructor(
                     runCatching { TranslationPhase.valueOf(o.getString("phase")) }.getOrDefault(TranslationPhase.QUEUED)
                         .let { phase ->
                             if (phase in ACTIVE) {
-                                if (TranslationMode.fromStored(if (o.has("mode")) o.optString("mode", "unknown") else null) == TranslationMode.CLOUD)
+                                if (phase != TranslationPhase.SAVING && TranslationMode.fromStored(if (o.has("mode")) o.optString("mode", "unknown") else null) == TranslationMode.CLOUD)
                                     interruptedCloudIds += o.getString("id")
                                 TranslationPhase.PAUSED
                             } else phase

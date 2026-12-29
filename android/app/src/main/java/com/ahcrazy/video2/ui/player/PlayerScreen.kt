@@ -398,19 +398,20 @@ fun PlayerScreen(
             }
         }
     }
-    LaunchedEffect(player, playback.playing, playback.buffering) {
+    val spokenRanges = remember(video?.dubbedInfo, cues) { duckRanges(video?.dubbedInfo, cues)?.let(::SpeechIndex) }
+    LaunchedEffect(player, playback.playing, playback.buffering, spokenRanges, dubOn, rate) {
         if (!playback.playing && !playback.buffering) return@LaunchedEffect
         while (true) {
             position = player.currentPosition
             buffered = player.bufferedPosition
-            delay(250)
+            delay(if (dubOn && playback.playing) spokenRanges?.nextTick(position, rate) ?: 250L else 250L)
         }
     }
     val dubLength = dubPlayback?.duration ?: 0L
     val dubActive = dubOn && dub != null && dubPlayback?.error == null && (dubLength == 0L || position < dubLength)
     // A half-built dub only covers the lines finished so far: the original stays audible everywhere else.
-    val spokenRanges = remember(video?.dubbedInfo, cues) { duckRanges(video?.dubbedInfo, cues) }
-    val inSpoken = isDubSpeaking(spokenRanges, position)
+    val inSpoken = spokenRanges?.contains(position) ?: true
+    val captionTimes = remember(cues) { SpeechIndex(cues.map { (it.startSec * 1000).toLong()..(it.endSec * 1000).toLong() }) }
     val audibleDub = dubActive && playback.playing && dubPlayback?.playing == true && inSpoken
     val underDub by app.settings.originalUnderDub.collectAsStateWithLifecycle(12)
     val seriesKey = remember(video?.title) { video?.title?.let { com.ahcrazy.video2.core.dubbing.SeriesKey.of(it) } }
@@ -490,20 +491,26 @@ fun PlayerScreen(
     // With a separated music track under a finished dub, the original (voices included) is only needed where a caption is
     // on screen but no dubbed line covers it (a line the dub skipped). Otherwise smart ducking of the original is used.
     val musicMode = music != null && musicEnabled && musicPlayback?.error == null && dubActive && video?.dubbedInfo?.partial != true
-    val undubbed = musicMode && !inSpoken && cues.any { position >= (it.startSec * 1000).toLong() && position < (it.endSec * 1000).toLong() }
+    val undubbed = musicMode && !inSpoken && position in captionTimes
+    LaunchedEffect(narrator, muted) { narrator?.volume = if (muted) 0f else 1f }
     LaunchedEffect(player, dub, music, muted, audibleDub, underDub, musicMode, undubbed, effectiveProfile, dubGain, musicGain) {
         // If the dubbed file hasn't loaded, failed, or ended before the video, don't leave the original muted.
         // While the dub speaks the original can stay faintly audible (music and effects) at the chosen level.
         // Smooth ramp (about 0.25 s) so the music does not jump at every line boundary.
         music?.volume = if (muted || !musicMode) 0f else musicGain
         val target = if (muted) 0f else if (musicMode) (if (undubbed) 1f else 0f) else originalVolume(audibleDub, (underDub * effectiveProfile.underScale).toInt())
+        // Never make speech wait for the original track's fade.
+        dub?.volume = if (muted || !audibleDub) 0f else dubGain
+        if (muted) {
+            player.volume = 0f
+            return@LaunchedEffect
+        }
         val from = player.volume
         if (kotlin.math.abs(target - from) > 0.01f) for (step in 1..5) {
             player.volume = from + (target - from) * step / 5f
             delay(50)
         }
         player.volume = target
-        dub?.volume = if (muted || !audibleDub) 0f else dubGain
     }
     // For the log: which dub file this player uses and what it does a few seconds into playback (a silent dub shows up here).
     LaunchedEffect(dubPath, dubPlayback?.error, dubPlayback?.duration) {
