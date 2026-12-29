@@ -38,7 +38,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -110,7 +109,13 @@ internal fun MagicSearchScreen(
     fun runSearch() {
         val parsed = MagicQuery.parse(state.text)
         val q = if (parsed.sort == MagicQuery.Sort.RELEVANCE) parsed.copy(sort = state.sort) else parsed
-        if (q.directUrl != null) { onOpenInBrowser(q.directUrl); return }
+        if (q.directUrl != null) {
+            state.generation++
+            state.worker?.cancel()
+            state.searching = false
+            onOpenInBrowser(q.directUrl)
+            return
+        }
         if (q.isEmpty || (state.searching && q == state.submitted)) return
         val generation = ++state.generation
         state.worker?.cancel()
