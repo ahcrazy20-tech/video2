@@ -43,8 +43,9 @@ object DubBackground {
     }
 
     /** Starts [block] for [videoId]; the entry is removed when it ends, however it ends. */
-    fun start(videoId: String, block: suspend () -> Unit): Job {
-        val job = scope.launch { block() }
+    @Synchronized fun start(videoId: String, block: suspend () -> Unit): Job {
+        jobs[videoId]?.takeUnless { it.isCompleted }?.let { return it }
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { block() }
         jobs[videoId] = job
         running.update { it + videoId }
         val began = System.currentTimeMillis()
@@ -52,10 +53,14 @@ object DubBackground {
             // The whole dub, from the tap to the end: the sum of the `time:` lines of its steps plus what they do not cover.
             com.ahcrazy.video2.data.DiagLog.log("time", "dub of ${videoId.take(8)}: ${if (cause == null) "ended" else "stopped"} after " +
                 com.ahcrazy.video2.core.util.StageTime.format(System.currentTimeMillis() - began) + " in all")
-            jobs.remove(videoId, job)
-            progress.update { it - videoId }
-            running.update { it - videoId }
+            synchronized(this) {
+                if (jobs.remove(videoId, job)) {
+                    progress.update { it - videoId }
+                    running.update { it - videoId }
+                }
+            }
         }
+        job.start()
         return job
     }
 

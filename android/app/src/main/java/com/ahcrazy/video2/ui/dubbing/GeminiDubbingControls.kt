@@ -474,22 +474,34 @@ private fun SpeedControls(ar: Boolean, state: GeminiPanelState, options: GeminiO
 @Composable
 internal fun LaneStatusList(ar: Boolean, p: TtsProgress) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.testTag("dubbing.gemini.laneStatus")) {
+        val now by androidx.compose.runtime.produceState(System.currentTimeMillis(), p.lanes.any { it.state == com.ahcrazy.video2.data.dubbing.LaneState.COOLING }) {
+            while (p.lanes.any { it.state == com.ahcrazy.video2.data.dubbing.LaneState.COOLING }) {
+                value = System.currentTimeMillis()
+                kotlinx.coroutines.delay(1000)
+            }
+        }
+        com.ahcrazy.video2.ui.TaskUsage(com.ahcrazy.video2.core.net.UsageStage.TTS, ar)
+        Text(if (ar) "محاولات توليد الصوت في الجولة دي ${p.attempts}" else "Voice attempts this round ${p.attempts}",
+            style = MaterialTheme.typography.bodySmall, color = V2.Text)
         val rate = if (p.linesPerMin > 0) "%.1f".format(p.linesPerMin) else "…"
         val eta = p.etaSeconds?.let { s -> if (s >= 90) "${(s + 30) / 60} ${if (ar) "د" else "min"}" else "$s ${if (ar) "ث" else "s"}" } ?: "…"
         Text(if (ar) "${p.done} من ${p.total} · $rate سطر/دقيقة · الباقي تقريباً $eta"
             else "${p.done} of ${p.total} · $rate lines/min · about $eta left", style = MaterialTheme.typography.bodySmall, color = V2.Text)
         if (p.requests > 0 && p.total > 0) {
             val per = "%.1f".format(p.total.toDouble() / p.requests)
-            Text(if (ar) "التجميع: ${p.total} سطر في ${p.requests} طلب بس (حوالي $per سطر في الطلب)" +
+            Text(if (ar) "الخطة: ${p.total} سطر في ${p.requests} دفعة (حوالي $per سطر في الطلب)" +
                     (if (p.badBatches > 0) " · ${p.badBatches} تجميعة اتقسمت لسطور لوحدها" else "")
-                else "Batching: ${p.total} lines in ${p.requests} requests (about $per lines per request)" +
+                else "Plan: ${p.total} lines in ${p.requests} batches (about $per lines per request)" +
                     (if (p.badBatches > 0) " · ${p.badBatches} batches fell back to single lines" else ""),
                 style = MaterialTheme.typography.bodySmall, color = V2.Text, modifier = Modifier.testTag("dubbing.gemini.batching"))
         }
         p.lanes.forEach { l ->
             val state = when (l.state) {
                 com.ahcrazy.video2.data.dubbing.LaneState.ACTIVE -> if (l.busy) (if (ar) "شغال" else "working") else (if (ar) "جاهز" else "ready")
-                com.ahcrazy.video2.data.dubbing.LaneState.COOLING -> if (ar) "بيستنى حدّ الدقيقة" else "cooling (rate limit)"
+                com.ahcrazy.video2.data.dubbing.LaneState.COOLING -> {
+                    val left = com.ahcrazy.video2.data.taskTime((l.untilMs - now + 999L) / 1000L)
+                    if (ar) "إعادة المحاولة بعد $left" else "Retry in $left"
+                }
                 com.ahcrazy.video2.data.dubbing.LaneState.RETIRED -> if (ar) "وقف لحد التجديد" else "retired until reset"
             }
             Text("• ${if (ar) "مفتاح" else "key"} ${l.lane.key + 1} · \u2066${l.lane.model.id}\u2069 · $state · ${l.done}",
@@ -499,10 +511,10 @@ internal fun LaneStatusList(ar: Boolean, p: TtsProgress) {
             }
         }
         if (p.lanes.isNotEmpty() && p.lanes.all { it.state == com.ahcrazy.video2.data.dubbing.LaneState.RETIRED }) {
-            val reset = p.lanes.maxOf { it.untilMs }.takeIf { it > 0 }?.let {
+            val reset = p.lanes.map { it.untilMs }.filter { it > 0 }.minOrNull()?.let {
                 java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(it)) }
-            Text(if (ar) "كل مسارات Gemini للصوت وقفت (حصة اليوم خلصت أو الموديل مش متاح). التجديد التلقائي تقريباً ${reset ?: "بكرة"} بتوقيتك، وبنعيد المحاولة كل شوية." else
-                "Every Gemini speech lane has stopped (daily quota used up or the model is unavailable). Quotas reset around ${reset ?: "tomorrow"} your time; lanes are re-tried periodically.",
+            Text(if (ar) "كل مسارات Gemini للصوت وقفت (حصة اليوم خلصت أو الموديل مش متاح). أقرب موعد محتمل ${reset ?: "بكرة"} بتوقيتك." else
+                "Every Gemini speech lane has stopped (daily quota used up or the model is unavailable). Earliest possible return around ${reset ?: "tomorrow"} your time.",
                 style = MaterialTheme.typography.bodySmall, color = V2.Gold, modifier = Modifier.testTag("dubbing.gemini.allLanesStopped"))
         }
         if (p.otherModelLines > 0) Text(if (ar) "${p.otherModelLines} سطر اتولّد بموديل غير الأساسي للمتحدث."

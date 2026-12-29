@@ -139,11 +139,26 @@ class TranslationManager internal constructor(
      */
     private fun resumeInterruptedCloud() {
         val ids = interruptedCloudIds.toList().also { interruptedCloudIds.clear() }
-        for (id in ids) {
-            val tries = choices.getInt("autoresume-$id", 0)
-            if (tries >= MAX_AUTO_RESUMES) continue
-            choices.edit().putInt("autoresume-$id", tries + 1).apply()
-            scope.launch { delay(2_000); resume(id) }
+        for (id in ids) scheduleRecovery(id)
+    }
+
+    // A stalled progress bar is not evidence of a dead worker. Never overlap two runs.
+    @Synchronized private fun scheduleRecovery(id: String) {
+        if (_jobs.value.none { it.id == id && it.phase == TranslationPhase.PAUSED }) return
+        val tries = choices.getInt("autoresume-$id", 0)
+        if (tries >= MAX_AUTO_RESUMES) {
+            patch(id) { it.copy(message = "توقفت الاستعادة بعد ٣ محاولات، راجع المهمة قبل الاستئناف") }
+            return
+        }
+        patch(id) { it.copy(phase = TranslationPhase.QUEUED, message = "استعادة من آخر حفظ · محاولة ${tries + 1}/$MAX_AUTO_RESUMES") }
+        val queued = _jobs.value.first { it.id == id }
+        scope.launch {
+            delay(2_000)
+            synchronized(this@TranslationManager) {
+                if (cloudWorkers.containsKey(id) || _jobs.value.none { it === queued }) return@synchronized
+                choices.edit().putInt("autoresume-$id", tries + 1).apply()
+                startCloud(queued)
+            }
         }
     }
 
@@ -270,8 +285,8 @@ class TranslationManager internal constructor(
         if (job.phase !in ACTIVE) return
         if (job.mode == TranslationMode.ON_DEVICE) offlineWork.cancel(OfflineWorkKind.SUBTITLES, id)
         else {
+            patch(id) { it.copy(phase = TranslationPhase.CANCELLED, message = null) }
             cloudWorkers[id]?.cancel()
-            patch(id) { it.copy(phase = TranslationPhase.CANCELLED) }
         }
     }
 
@@ -309,7 +324,13 @@ class TranslationManager internal constructor(
         val old = cloudWorkers[id]
         if (job.mode == TranslationMode.CLOUD && old != null) {
             patch(id, progressOnly = true) { it.copy(message = "بيوقف الشغل السابق وبعدها هيكمل…") }
-            scope.launch { old.join(); synchronized(this@TranslationManager) { cloudWorkers.remove(id, old) }; resume(id) }
+            val pending = _jobs.value.first { it.id == id }
+            scope.launch {
+                old.join()
+                synchronized(this@TranslationManager) {
+                    if (_jobs.value.any { it === pending } && !cloudWorkers.containsKey(id)) resume(id)
+                }
+            }
             return
         }
         when (job.mode) {
@@ -531,7 +552,7 @@ class TranslationManager internal constructor(
                         synchronized(lock) {
                             ready.forEach { done[it.index] = it }
                             patch(job.id, progressOnly = true) { it.copy(progress = 0.65 + 0.30 * done.size / cues.size.coerceAtLeast(1),
-                                message = status(lastGemini.get()) ?: it.message) }
+                                message = usage.last?.let { engine -> "${engine.first} · ${engine.second} · ${done.size}/${cues.size}" } ?: status(lastGemini.get()) ?: it.message) }
                         }
                     }
                     refusal.get()?.let { if (!leaveRefused || done.isEmpty()) throw it }
@@ -621,7 +642,15 @@ class TranslationManager internal constructor(
         cloudWorkers[job.id] = worker
         worker.invokeOnCompletion {
             KeepAlive.release(appContext, keepKey)
-            synchronized(this) { cloudWorkers.remove(job.id, worker) }
+            synchronized(this) {
+                if (!cloudWorkers.remove(job.id, worker)) return@synchronized
+                val current = _jobs.value.firstOrNull { it.id == job.id } ?: return@synchronized
+                if (current.phase !in ACTIVE) return@synchronized
+                val retry = current.canRecover(false, choices.getInt("autoresume-${job.id}", 0))
+                patch(job.id) { it.copy(phase = TranslationPhase.PAUSED, message = if (retry)
+                    "انقطع التنفيذ، هكمل من آخر حفظ" else "انقطع التنفيذ، راجع المهمة قبل الاستئناف") }
+                if (retry) scheduleRecovery(job.id)
+            }
         }
         worker.start()
     }
@@ -1445,7 +1474,10 @@ class TranslationManager internal constructor(
         var shouldPersist = !progressOnly
         var changed: TranslationJob? = null
         _jobs.value = _jobs.value.map {
-            if (it.id != id) it else f(it).also { updated ->
+            if (it.id != id) it else f(it).let { next ->
+                if (it.phase == TranslationPhase.CANCELLED && it.mode == TranslationMode.CLOUD &&
+                    next.phase in ACTIVE && cloudWorkers.containsKey(id)) it else next
+            }.also { updated ->
                 shouldPersist = shouldPersist || it.phase != updated.phase
                 if (it.phase != updated.phase) changed = updated
             }
@@ -1506,7 +1538,7 @@ class TranslationManager internal constructor(
                     runCatching { TranslationPhase.valueOf(o.getString("phase")) }.getOrDefault(TranslationPhase.QUEUED)
                         .let { phase ->
                             if (phase in ACTIVE) {
-                                if (TranslationMode.fromStored(if (o.has("mode")) o.optString("mode", "unknown") else null) == TranslationMode.CLOUD)
+                                if (phase != TranslationPhase.SAVING && TranslationMode.fromStored(if (o.has("mode")) o.optString("mode", "unknown") else null) == TranslationMode.CLOUD)
                                     interruptedCloudIds += o.getString("id")
                                 TranslationPhase.PAUSED
                             } else phase

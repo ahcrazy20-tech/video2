@@ -76,6 +76,7 @@ import com.ahcrazy.video2.ui.components.SectionTitle
 import com.ahcrazy.video2.ui.theme.GlowProgress
 import com.ahcrazy.video2.ui.theme.ScreenTitle
 import com.ahcrazy.video2.ui.theme.V2
+import com.ahcrazy.video2.data.usageStage
 import com.ahcrazy.video2.ui.theme.appear
 import java.util.Locale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -158,7 +159,11 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
                             }
                             val gate = (if (ar) "Silero · تخطّي الصمت" else "Silero · skip quiet gaps").takeIf { job.offlineSilenceGate }
                             listOfNotNull(local, speech, (if (ar) "سريع" else "Fast").takeIf { job.offlineFastSpeech }, gate, model).joinToString(" · ")
-                        } else STTProvider.of(job.sttProvider).let { if (ar) it.titleAr else it.titleEn }
+                        } else when (job.phase) {
+                            TranslationPhase.TRANSLATING -> TranslatorProvider.of(job.translatorProvider).let { if (ar) it.titleAr else it.titleEn }
+                            TranslationPhase.REFINING -> RefinerProvider.of(job.refinerProvider).let { if (ar) it.titleAr else it.titleEn }
+                            else -> STTProvider.of(job.sttProvider).let { if (ar) it.titleAr else it.titleEn }
+                        }
                         Text("$engine → ${SubLang.of(job.targetLang).let { if (ar) it.nameAr else it.englishName }}",
                             fontSize = 11.sp, color = V2.TextDim, modifier = Modifier.padding(top = 4.dp))
                         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -173,6 +178,7 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
                         if (running && !stopping) remainingText(job, ar, android.os.SystemClock.elapsedRealtime())?.let {
                             Text(it, fontSize = 11.sp, color = V2.TextDim, modifier = Modifier.padding(top = 4.dp))
                         }
+                        if (running && !offline) job.usageStage()?.let { com.ahcrazy.video2.ui.TaskUsage(it, ar) }
                         val retryMoonshine = app.translations.moonshineRetryIssue(job)
                         val issue = retryMoonshine ?: if (retired && job.phase != TranslationPhase.DONE) OfflineIssue.RETIRED_TRANSLATOR
                             else OfflineIssue.entries.firstOrNull { it.name == job.offlineIssue }

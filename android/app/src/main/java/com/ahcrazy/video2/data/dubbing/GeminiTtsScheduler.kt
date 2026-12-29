@@ -36,7 +36,7 @@ internal data class LaneStatus(val lane: TtsLane, val state: LaneState, val done
 internal data class TtsProgress(val done: Int, val total: Int, val lanes: List<LaneStatus>, val linesPerMin: Double,
                                 val etaSeconds: Int?, val otherModelLines: Int,
                                 /** Requests this run needs (batches count once) and batches that could not be cut back into lines. */
-                                val requests: Int = 0, val badBatches: Int = 0)
+                                val requests: Int = 0, val badBatches: Int = 0, val attempts: Int = 0)
 
 internal data class TtsSettings(
     val models: List<GeminiDubModel> = listOf(GeminiDubModel.SPEAK, GeminiDubModel.SPEAK_LITE),
@@ -146,6 +146,7 @@ internal class TtsScheduler(
     private var batchesOk = 0
     private var batchesBad = 0
     private var jobCount = 0
+    private var attempts = 0
     private var startedAt = 0L
 
     private fun live(r: LaneRuntime) = r.state != LaneState.RETIRED
@@ -204,6 +205,7 @@ internal class TtsScheduler(
         val job = pending.firstOrNull { eligible(it, r) } ?: return null
         pending.remove(job)
         inFlight++
+        attempts++
         r.busy = true
         if (!settings.mixModels && initialModel[job.take.voice] != r.lane.model) otherModel++
         return job
@@ -216,7 +218,7 @@ internal class TtsScheduler(
         val eta = if (rate > 0.0 && remaining > 0) (remaining / rate * 60).toInt() else null
         return TtsProgress(doneLines.size, total, runtime.values.map {
             LaneStatus(it.lane, it.state, it.done, it.until, it.busy, it.error, it.probeAt)
-        }, rate, eta, otherModel, jobCount, batchesBad)
+        }, rate, eta, otherModel, jobCount, batchesBad, attempts)
     }
 
     /** "N of M lines done, K failed, J requests in flight; lanes: A active, C cooling, R retired (reasons)". */
@@ -246,6 +248,7 @@ internal class TtsScheduler(
             runtime.values.forEach { it.done = 0 }
             pending.clear(); pending.addAll(jobs.sortedBy { it.number })
             total = jobs.sumOf { it.numbers.size }
+            attempts = 0
             jobCount = jobs.size
             batchesOk = 0; batchesBad = 0
             startedAt = clock()
