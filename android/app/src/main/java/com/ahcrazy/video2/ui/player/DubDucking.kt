@@ -39,6 +39,15 @@ internal class SpeechIndex(ranges: List<LongRange>) {
             else if (r.last > prev.last) spans[spans.lastIndex] = prev.first..r.last
         }
     }
+    // Wake just before the next voice boundary, including at faster playback speeds.
+    fun nextTick(ms: Long, rate: Float): Long {
+        val i = spans.binarySearchBy(ms) { it.first }
+        val previous = if (i >= 0) i else -i - 2
+        val end = spans.getOrNull(previous)?.last
+        val boundary = if (end != null && end > ms) end else spans.getOrNull(previous + 1)?.first ?: return 250L
+        return ((boundary - ms) / rate.coerceAtLeast(0.1f)).toLong().coerceIn(16L, 250L)
+    }
+
     operator fun contains(ms: Long): Boolean {
         val i = spans.binarySearchBy(ms) { it.first }
         return i >= 0 || (i < -1 && ms < spans[-i - 2].last)

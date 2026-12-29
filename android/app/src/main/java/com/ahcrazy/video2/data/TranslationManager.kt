@@ -550,6 +550,7 @@ class TranslationManager internal constructor(
                     ensureActive()
                     CueJson.write(checkpoint, cues)
                     reviewMark.writeText("1")
+                    File(dir, "review-${target.code}.parts").deleteRecursively()
                 }
                 // Lines still left in the source language (or in Latin letters for an Arabic subtitle) are translated once more.
                 val repairMark = File(dir, "repair-${target.code}.done")
@@ -668,12 +669,16 @@ class TranslationManager internal constructor(
                 TranslationContext(title = job.videoTitle, notes = notes, glossary = glossary,
                     style = if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else ""))
         }
+        val reviewDir = File(File(root, job.id), "review-${target.code}.parts")
         var gaveUp = false
         for ((n, batch) in batches.withIndex()) {
             check()
             onStep(n + 1, batches.size)
             // Lines the content filter refused (left untranslated by the user's choice) are not sent to it again here.
             if (batch.any { it.translated.isBlank() }) { out += batch; continue }
+            val savedReview = File(reviewDir, "$n.json")
+            val prior = restoredReview(savedReview, batch)
+            if (prior != null) { out += prior; continue }
             // Out of quota or Gemini unreachable: the rest of this optional pass is skipped, the translation is already complete.
             val alt = if (gaveUp || altId == null || altSystem == null) null else try {
                 alternativeTranslation(altId, altSystem, batch, check)
@@ -693,8 +698,14 @@ class TranslationManager internal constructor(
             } catch (e: GeminiUnavailableException) { gaveUp = true; null
             } catch (e: GeminiRefusedException) { null // only this batch stays as it was translated
             } catch (e: Exception) { null }
-            out += if (revised == null) batch else batch.mapIndexed { i, c ->
+            val accepted = if (revised == null) batch else batch.mapIndexed { i, c ->
                 if (TranslationReview.accept(c.original, c.translated, revised[i])) c.copy(translated = revised[i]) else c
+            }
+            out += accepted
+            if (revised != null) {
+                reviewDir.mkdirs()
+                runCatching { CueJson.write(savedReview, batch + accepted) }
+                    .onFailure { DiagLog.log("translate", "review checkpoint failed", it) }
             }
         }
         return out

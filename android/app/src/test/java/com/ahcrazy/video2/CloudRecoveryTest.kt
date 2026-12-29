@@ -56,4 +56,24 @@ class CloudRecoveryTest {
             assertFalse(KeepAlive.active.containsKey("test"))
         } finally { KeepAlive.refreshService = null }
     }
+
+    @Test fun resumedReviewRequiresIdenticalInput() {
+        val file = File.createTempFile("review", ".json")
+        try {
+            val line = SubCue(1, 2.0, 3.0, "five", "خمسه")
+            val edit = line.copy(translated = "خمسة")
+            com.ahcrazy.video2.data.offline.CueJson.write(file, listOf(line, edit))
+            assertEquals(listOf(edit), com.ahcrazy.video2.data.restoredReview(file, listOf(line)))
+            assertNull(com.ahcrazy.video2.data.restoredReview(file, listOf(line.copy(startSec = 1.0))))
+            assertNull(com.ahcrazy.video2.data.restoredReview(file, listOf(edit)))
+        } finally { file.delete() }
+    }
+
+    @Test fun shortDubLinesWakeThePlayerAtBothBoundaries() {
+        val spans = SpeechIndex(listOf(100L..180L, 1000L..1500L))
+        assertEquals(50L, spans.nextTick(0L, 2f))
+        assertEquals(80L, spans.nextTick(100L, 1f))
+        assertEquals(16L, spans.nextTick(179L, 1f))
+        assertEquals(250L, spans.nextTick(180L, 1f))
+    }
 }

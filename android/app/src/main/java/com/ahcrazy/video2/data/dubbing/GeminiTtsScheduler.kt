@@ -192,11 +192,12 @@ internal class TtsScheduler(
     }
 
     private fun eligible(job: TtsJob, r: LaneRuntime): Boolean {
-        // A line that just failed on this lane goes to a different one, unless this is the only lane left.
-        if (r.lane in job.avoid && runtime.values.any { live(it) && it.lane !in job.avoid }) return false
-        if (settings.mixModels) return true
-        val model = modelFor(job.take.voice) ?: return false
-        return model == r.lane.model
+        // An alternative must actually be able to take this speaker. Otherwise all lanes can wait forever.
+        val pinned = if (settings.mixModels) null else modelFor(job.take.voice) ?: return false
+        if (pinned != null && r.lane.model != pinned) return false
+        return r.lane !in job.avoid || runtime.values.none {
+            live(it) && (pinned == null || it.lane.model == pinned) && it.lane !in job.avoid
+        }
     }
 
     private fun claim(r: LaneRuntime): TtsJob? {
@@ -238,6 +239,11 @@ internal class TtsScheduler(
                     onDone: suspend (TtsJob, ByteArray) -> Unit, onProgress: suspend (TtsProgress) -> Unit = {}): TtsOutcome {
         if (jobs.isEmpty() || lanes.isEmpty()) return TtsOutcome(emptySet(), emptyMap(), jobs.map { it.number })
         lock.withLock {
+            // Prefetch reuses the scheduler for missing lines. Keep rate limits but reset round results.
+            doneLines.clear()
+            failed.clear()
+            otherModel = 0
+            runtime.values.forEach { it.done = 0 }
             pending.clear(); pending.addAll(jobs.sortedBy { it.number })
             total = jobs.sumOf { it.numbers.size }
             jobCount = jobs.size

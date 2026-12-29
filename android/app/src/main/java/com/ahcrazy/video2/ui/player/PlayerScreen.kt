@@ -398,18 +398,18 @@ fun PlayerScreen(
             }
         }
     }
-    LaunchedEffect(player, playback.playing, playback.buffering) {
+    val spokenRanges = remember(video?.dubbedInfo, cues) { duckRanges(video?.dubbedInfo, cues)?.let(::SpeechIndex) }
+    LaunchedEffect(player, playback.playing, playback.buffering, spokenRanges, dubOn, rate) {
         if (!playback.playing && !playback.buffering) return@LaunchedEffect
         while (true) {
             position = player.currentPosition
             buffered = player.bufferedPosition
-            delay(250)
+            delay(if (dubOn && playback.playing) spokenRanges?.nextTick(position, rate) ?: 250L else 250L)
         }
     }
     val dubLength = dubPlayback?.duration ?: 0L
     val dubActive = dubOn && dub != null && dubPlayback?.error == null && (dubLength == 0L || position < dubLength)
     // A half-built dub only covers the lines finished so far: the original stays audible everywhere else.
-    val spokenRanges = remember(video?.dubbedInfo, cues) { duckRanges(video?.dubbedInfo, cues)?.let(::SpeechIndex) }
     val inSpoken = spokenRanges?.contains(position) ?: true
     val captionTimes = remember(cues) { SpeechIndex(cues.map { (it.startSec * 1000).toLong()..(it.endSec * 1000).toLong() }) }
     val audibleDub = dubActive && playback.playing && dubPlayback?.playing == true && inSpoken

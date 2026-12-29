@@ -33,3 +33,13 @@ internal class TranslationParts(snapshot: File) {
 
     fun clear() { dir.deleteRecursively() }
 }
+
+/** A restarted review must not apply edits to different source lines or a new translation. */
+internal fun restoredReview(file: File, input: List<SubCue>): List<SubCue>? {
+    if (!file.isFile || input.isEmpty()) return null
+    val rows = runCatching { CueJson.read(file) }.getOrNull() ?: return null
+    if (rows.size != input.size * 2 || rows.take(input.size) != input) return null
+    val result = rows.drop(input.size)
+    if (result.indices.any { result[it].copy(translated = input[it].translated) != input[it] }) return null
+    return result
+}
