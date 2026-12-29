@@ -340,6 +340,7 @@ class DownloadManager internal constructor(private val ctx: Context, private val
         val metadata = File(work, track?.let { "${it.name}-resume.json" } ?: "resume.json")
         var restarted = false
         var forcePlain = false
+        val transferBuffer = ByteArray(64 * 1024)
         var lastEnd = 0L
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -391,7 +392,7 @@ class DownloadManager internal constructor(private val ctx: Context, private val
                     }
                 }
                 val start = if (append) from else 0L
-                val size = copyBody(body.byteStream(), part, append, range?.length ?: body.contentLength().takeIf { it >= 0 }) { count ->
+                val size = copyBody(body.byteStream(), part, append, transferBuffer, range?.length ?: body.contentLength().takeIf { it >= 0 }) { count ->
                     val written = start + count
                     progress(if (total != null) (written.toDouble() / total).coerceIn(0.0, 1.0) else 0.0, written)
                 }
@@ -492,19 +493,21 @@ class DownloadManager internal constructor(private val ctx: Context, private val
         coroutineScope {
             repeat(minOf(resources.size, if (auth.externalHttpsOnly) 2 else 6)) {
                 launch {
+                    val transferBuffer = ByteArray(64 * 1024)
                     while (true) {
                         val item = resources.getOrNull(next.getAndIncrement()) ?: break
                         ensureActive()
                         val dest = File(folder, item.name)
-                        if (!dest.exists() || dest.length() <= 0L) {
+                        val requiredBytes = if (item.key) 16L else item.range?.length
+                        if (!reusableSegment(dest.length(), requiredBytes)) {
                             val tmp = File(folder, "${item.name}.part")
                             val r = http.request(item.url, auth)
                             item.range?.let { r.header("Range", it.header).header("Accept-Encoding", "identity") }
                             retryMediaRead { http.read(r.build()) { response ->
                                 response.requireHlsAsset(item)
                                 val body = response.body ?: throw MediaDownloadException("أحد أجزاء البث فاضي.")
-                                val expected = if (item.key) 16L else item.range?.length ?: body.contentLength().takeIf { it >= 0 }
-                                if (copyBody(body.byteStream(), tmp, false, expected) <= 0) throw MediaDownloadException("أحد أجزاء البث فاضي.")
+                                val expected = requiredBytes ?: body.contentLength().takeIf { it >= 0 }
+                                if (copyBody(body.byteStream(), tmp, false, transferBuffer, expected) <= 0) throw MediaDownloadException("أحد أجزاء البث فاضي.")
                             } }
                             ensureActive()
                             if (!tmp.renameTo(dest)) throw MediaDownloadException("تعذّر حفظ جزء HLS.")
@@ -527,10 +530,9 @@ class DownloadManager internal constructor(private val ctx: Context, private val
         return saved(File(final, "index.m3u8"), job, MediaKind.HLS, bytes.get(), video.duration)
     }
 
-    private suspend fun copyBody(input: InputStream, file: File, append: Boolean, expected: Long?, progress: (Long) -> Unit = {}): Long {
+    private suspend fun copyBody(input: InputStream, file: File, append: Boolean, buffer: ByteArray, expected: Long?, progress: (Long) -> Unit = {}): Long {
         var count = 0L
         input.use { source -> file.outputStream(append).use { output ->
-            val buffer = ByteArray(64 * 1024)
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val read = source.read(buffer)
@@ -704,3 +706,6 @@ class DownloadService : Service() {
 
     override fun onDestroy() { scope.coroutineContext[Job]?.cancel(); super.onDestroy() }
 }
+
+internal fun reusableSegment(size: Long, required: Long?): Boolean =
+    size > 0L && (required == null || size == required)

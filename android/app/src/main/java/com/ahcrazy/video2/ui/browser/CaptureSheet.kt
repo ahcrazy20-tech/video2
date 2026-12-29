@@ -51,7 +51,7 @@ internal fun captureMessage(ar: Boolean, page: String, hint: PlaybackHint?, prot
 internal data class CaptureGroup(val key: Pair<String, String>, val items: List<DetectedMedia>)
 
 /** Like the iOS radar, rank sources from the same page together instead of grouping by rotating CDN host. */
-internal fun captureGroups(sources: List<DetectedMedia>): List<CaptureGroup> = sources.sortedByDescending(::mediaScore)
+internal fun captureGroups(sources: List<DetectedMedia>): List<CaptureGroup> = rankSources(sources)
     .groupBy { (it.publicPageUrl ?: it.pageUrl ?: it.requestReferer ?: it.url) to it.title.trim().replace(Regex("\\s+"), " ").lowercase() }
     .map { (key, rows) -> CaptureGroup(key, rows) }
 
