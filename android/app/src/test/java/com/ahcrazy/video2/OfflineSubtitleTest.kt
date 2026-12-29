@@ -501,6 +501,25 @@ class OfflineSubtitleTest {
         assertEquals(0L, models.retiredBytes())
     }
 
+    @Test fun restartQueuesOnlyInterruptedCloudWorkAndHonorsStopBeforeRetry() {
+        val app: Application = RuntimeEnvironment.getApplication()
+        val work = OfflineWork(app)
+        val dir = File(app.filesDir, "Translations").apply { mkdirs() }
+        File(dir, "jobs.json").writeText("""
+            [{"id":"recover","videoId":"v","videoTitle":"test","mode":"CLOUD","phase":"TRANSLATING"},
+             {"id":"saving","videoId":"v","videoTitle":"test","mode":"CLOUD","phase":"SAVING"},
+             {"id":"stopped","videoId":"v","videoTitle":"test","mode":"CLOUD","phase":"CANCELLED"}]
+        """.trimIndent())
+        val manager = TranslationManager(app, LibraryStore(app), AppSettings(app), OfflineModels(app, work), work)
+        fun phase(id: String) = manager.jobs.value.single { it.id == id }.phase
+        assertEquals(TranslationPhase.QUEUED, phase("recover"))
+        manager.cancel("recover")
+        Thread.sleep(2200)
+        assertEquals(TranslationPhase.CANCELLED, phase("recover"))
+        assertEquals(TranslationPhase.PAUSED, phase("saving"))
+        assertEquals(TranslationPhase.CANCELLED, phase("stopped"))
+    }
+
     @Test fun persistedLocalWorkNeverResumesAsCloudAndSubtitleRegistrationSurvivesPlaybackUpdates() {
         val app: Application = RuntimeEnvironment.getApplication()
         val library = LibraryStore(app)

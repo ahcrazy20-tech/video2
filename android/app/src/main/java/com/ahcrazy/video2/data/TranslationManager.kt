@@ -131,7 +131,7 @@ class TranslationManager internal constructor(
     val jobs: StateFlow<List<TranslationJob>> = _jobs
     /** Cloud jobs that were running when the process died (swipe-away, OS kill, crash). */
     private val interruptedCloudIds = mutableListOf<String>()
-    init { loadJobs(); resumeInterruptedCloud() }
+
 
     /**
      * A long cloud job must not wait for the user to notice it stopped. Jobs whose process was killed mid-run
@@ -1488,6 +1488,9 @@ class TranslationManager internal constructor(
 
     private val phaseStarted = HashMap<String, Pair<TranslationPhase, Long>>()
     private val jobStarted = HashMap<String, Long>()
+
+    // Recovery publishes a phase change immediately, after all tracking fields are ready.
+    init { loadJobs(); resumeInterruptedCloud() }
 
     /** Writes `time:` lines: how long the phase that just ended took (transcribing, translating...) and, when the job ends, the total. */
     private fun notePhase(job: TranslationJob) {
