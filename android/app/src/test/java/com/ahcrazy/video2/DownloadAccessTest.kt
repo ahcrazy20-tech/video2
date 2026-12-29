@@ -23,6 +23,42 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Video2Application::class)
 class DownloadAccessTest {
+    @Test fun restartRecoversPublishedVideoButLeavesPartialDownloadPaused() = runBlocking<Unit> {
+        val app = RuntimeEnvironment.getApplication() as Video2Application
+        val ids = List(2) { java.util.UUID.randomUUID().toString() }
+        val rows = ids.joinToString(",", "[", "]") { id ->
+            """{"id":"$id","state":"RUNNING","media":{"url":"https://example.org/$id.mp4","kind":"MP4","title":"clip"}}"""
+        }
+        File(app.filesDir, "download-jobs.json").writeText(rows)
+        val finalFile = File(app.library.videosDir, "${ids[0]}.mp4").apply { writeText("published") }
+        val part = File(app.filesDir, "DownloadParts/${ids[1]}/file.part").apply { parentFile!!.mkdirs(); writeText("partial") }
+        val manager = DownloadManager(app, app.library)
+        val jobs = withTimeout(5000) { manager.jobs.first { list -> list.any { it.id == ids[0] && it.state == DownloadState.COMPLETED } } }
+        assertEquals(finalFile.absolutePath, app.library.byId(ids[0])?.localPath)
+        assertEquals(DownloadState.PAUSED, jobs.single { it.id == ids[1] }.state)
+        assertNull(app.library.byId(ids[1]))
+        assertTrue(part.exists())
+    }
+
+    @Test fun moreThan128GrowingRangesFinishWithoutTruncation() = runBlocking<Unit> {
+        val app = RuntimeEnvironment.getApplication() as Video2Application
+        MockWebServer().use { server ->
+            val bytes = byteArrayOf(0, 0, 0, 24) + "ftypisom00000000".toByteArray() + ByteArray(16 * 129)
+            for (start in bytes.indices step 16) {
+                val end = minOf(start + 16, bytes.size)
+                server.enqueue(MockResponse().setResponseCode(206)
+                    .setHeader("Content-Range", "bytes $start-${end - 1}/${bytes.size}")
+                    .setHeader("Content-Type", "video/mp4").setHeader("ETag", "\"stable\"")
+                    .setBody(Buffer().write(bytes, start, end - start)))
+            }
+            val job = app.downloads.enqueue(DetectedMedia(server.url("/long.mp4").toString(), "long", MediaKind.MP4))
+            val jobs = withTimeout(30000) { app.downloads.jobs.first { list -> list.any { it.id == job.id && !it.state.isBusy } } }
+            val finished = jobs.single { it.id == job.id }
+            assertEquals(finished.errorMessage, DownloadState.COMPLETED, finished.state)
+            assertArrayEquals(bytes, File(requireNotNull(finished.destPath)).readBytes())
+        }
+    }
+
     @Test fun aServerThatRejectsResumeCanStillServeTheSameFileInOneFullRequest() = runBlocking<Unit> {
         val app = RuntimeEnvironment.getApplication() as Video2Application
         MockWebServer().use { server ->
