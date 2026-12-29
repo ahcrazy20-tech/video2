@@ -44,7 +44,7 @@ object TranslationReview {
 
     // Keep number boundaries and decimal points while accepting Arabic and Western digits.
     private val number = Regex("""[0-9٠-٩۰-۹]+(?:[.٫][0-9٠-٩۰-۹]+)?""")
-    private fun digits(s: String) = number.findAll(s).map { match ->
+    internal fun digits(s: String) = number.findAll(s).map { match ->
         match.value.map { it.digitToIntOrNull()?.digitToChar() ?: '.' }.joinToString("")
     }.toList()
 

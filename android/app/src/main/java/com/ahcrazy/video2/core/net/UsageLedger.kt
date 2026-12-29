@@ -141,9 +141,30 @@ class UsageLedger(private val prefs: SharedPreferences?, private val now: () -> 
     fun laneLimit(stage: UsageStage): Int = limit("limit.lane.${stage.name}")
     fun setLaneLimit(stage: UsageStage, n: Int) = setLimit("limit.lane.${stage.name}", n)
 
-    fun stageAtLimit(stage: UsageStage): Boolean = stageLimit(stage).let { it > 0 && stageTotal(stage) >= it }
-    fun laneAtLimit(stage: UsageStage, key: String, model: String): Boolean =
-        laneLimit(stage).let { it > 0 && laneCount(stage, key, model) >= it }
+    // Admission and accounting share one lock. Do not hold it during the network call.
+    private val pending = mutableMapOf<Triple<UsageStage, String, String>, Int>()
+    fun stageAtLimit(stage: UsageStage): Boolean = synchronized(lock) {
+        val limit = stageLimit(stage)
+        limit > 0 && stageTotal(stage) + pending.entries.sumOf { if (it.key.first == stage) it.value else 0 } >= limit
+    }
+    fun laneAtLimit(stage: UsageStage, key: String, model: String): Boolean = synchronized(lock) {
+        val limit = laneLimit(stage)
+        limit > 0 && laneCount(stage, key, model) + (pending[Triple(stage, key, model)] ?: 0) >= limit
+    }
+
+    internal fun reserve(stage: UsageStage, key: String, model: String): Boolean = synchronized(lock) {
+        if (stageAtLimit(stage) || laneAtLimit(stage, key, model) || isModelParked(key, model)) return false
+        val lane = Triple(stage, key, model)
+        pending[lane] = (pending[lane] ?: 0) + 1
+        true
+    }
+
+    internal fun settle(stage: UsageStage, key: String, model: String, outcome: UsageOutcome?) = synchronized(lock) {
+        val lane = Triple(stage, key, model)
+        val count = pending[lane] ?: return@synchronized
+        if (count == 1) pending.remove(lane) else pending[lane] = count - 1
+        if (outcome != null) record(stage, key, model, outcome)
+    }
 
     // ---- shared knowledge of exhausted key+model pairs ----
     /** Parks [model] on [key] and on every key of the same project, for every stage. */

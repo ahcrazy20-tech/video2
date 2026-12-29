@@ -48,7 +48,7 @@ object TranslationRepair {
         return positions.toList().chunked(perRequest.coerceAtLeast(1)).take(maxRequests.coerceAtLeast(0))
     }
 
-    private fun digits(s: String) = s.filter { it.isDigit() }
+    private fun digits(s: String) = TranslationReview.digits(s)
 
     /** Whether [repaired] may replace [old]: it is a translation now, and it keeps the numbers of the source (or of the old line). */
     fun accept(source: String, old: String, repaired: String, targetLang: String): Boolean {

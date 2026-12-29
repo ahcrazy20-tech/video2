@@ -216,14 +216,23 @@ class GeminiTranslateRouter internal constructor(
             lastUsed = lane
             onEvent(if (!first && changed) GeminiTranslateEvent.Rotated(pick.key + 1, keyCount, pick.model)
                 else GeminiTranslateEvent.Using(pick.key + 1, keyCount, pick.model))
-            val reply = call(secrets[pick.key], pick.model)
+            check()
+            val budget = ledger()
+            val slot = slotKey(pick.key)
+            if (budget != null && !budget.reserve(stage, slot, pick.model)) continue
+            var outcome: UsageOutcome? = null
+            val reply = try {
+                call(secrets[pick.key], pick.model).also { result ->
+                    outcome = when {
+                        result is GeminiAttempt.Text || (result as? GeminiAttempt.Error)?.blocked == true -> UsageOutcome.OK
+                        (result as? GeminiAttempt.Error)?.status == 429 -> UsageOutcome.LIMITED
+                        else -> UsageOutcome.ERROR
+                    }
+                }
+            } finally {
+                budget?.settle(stage, slot, pick.model, outcome)
+            }
             val refused = (reply as? GeminiAttempt.Error)?.blocked == true
-            ledger()?.record(stage, slotKey(pick.key), pick.model, when {
-                // A refusal is an answer: it is a spent request but not a failure that should push the model to the end of the line.
-                reply is GeminiAttempt.Text || refused -> UsageOutcome.OK
-                (reply as GeminiAttempt.Error).status == 429 -> UsageOutcome.LIMITED
-                else -> UsageOutcome.ERROR
-            })
             (reply as? GeminiAttempt.Error)?.let { ledger()?.noteError(stage, slotKey(pick.key), pick.model, errorNote(it)) }
             when (val r = reply) {
                 is GeminiAttempt.Text -> {

@@ -14,6 +14,34 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class UsageLedgerTest {
+    @Test fun oneRemainingRequestCanOnlyBeReservedOnce() {
+        val l = ledger()
+        val stage = UsageStage.TRANSLATE
+        l.setStageLimit(stage, 1)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+        try {
+            val calls = (0..15).map { i -> pool.submit<Boolean> { l.reserve(stage, "key$i", "m") } }
+            val winner = calls.indices.single { calls[it].get() }
+            assertTrue(l.stageAtLimit(stage))
+            assertEquals(0, l.stageTotal(stage))
+            l.settle(stage, "key$winner", "m", null)
+            assertTrue(l.reserve(stage, "other", "m"))
+            l.settle(stage, "other", "m", UsageOutcome.OK)
+            assertFalse(l.reserve(stage, "last", "m"))
+            assertEquals(1, l.stageTotal(stage))
+        } finally { pool.shutdownNow() }
+    }
+
+    @Test fun laneBudgetDoesNotBlockOtherModels() {
+        val l = ledger()
+        l.setLaneLimit(UsageStage.TTS, 1)
+        assertTrue(l.reserve(UsageStage.TTS, "a", "m"))
+        assertFalse(l.reserve(UsageStage.TTS, "a", "m"))
+        assertTrue(l.reserve(UsageStage.TTS, "a", "n"))
+        l.settle(UsageStage.TTS, "a", "m", UsageOutcome.LIMITED)
+        assertTrue(l.laneAtLimit(UsageStage.TTS, "a", "m"))
+    }
+
     private var now = 1_800_000_000_000L
     private fun ledger() = UsageLedger(null) { now }
 
