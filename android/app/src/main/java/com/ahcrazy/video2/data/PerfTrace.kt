@@ -60,21 +60,37 @@ object PerfTrace {
     // ---- frames ----
     private var frameThread: HandlerThread? = null
 
+    private var currentWindow: java.lang.ref.WeakReference<Window>? = null
+    private var frameListener: Window.OnFrameMetricsAvailableListener? = null
+
+    fun detach(window: Window) {
+        if (currentWindow?.get() !== window) return
+        frameListener?.let { runCatching { window.removeOnFrameMetricsAvailableListener(it) } }
+        frameListener = null
+        currentWindow = null
+        frameThread?.quitSafely()
+        frameThread = null
+    }
+
     /** Starts counting the frames of [window] (once per process; the callback runs on its own thread, never the main one). */
     fun trackFrames(window: Window) {
-        if (frameThread != null) return
+        if (currentWindow?.get() === window) return
+        currentWindow?.get()?.let(::detach)
+        currentWindow = java.lang.ref.WeakReference(window)
         val thread = HandlerThread("frame-stats").also { it.start() }
         frameThread = thread
         lastReport = SystemClock.elapsedRealtime()
         runCatching {
-            window.addOnFrameMetricsAvailableListener({ _, metrics, _ ->
+            val callback = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
                 // The metrics object is reused by the system: read it here and keep only the number.
                 val total = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
                 val late = if (Build.VERSION.SDK_INT >= 31) total > metrics.getMetric(FrameMetrics.DEADLINE) else null
                 tally.add(screen, total / 1_000_000.0, late) { phaseText(metrics) }
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastReport > REPORT_EVERY_MS) { lastReport = now; write(tally.report()) }
-            }, Handler(thread.looper))
+            }
+            frameListener = callback
+            window.addOnFrameMetricsAvailableListener(callback, Handler(thread.looper))
         }.onFailure { DiagLog.log("perf", "frame statistics unavailable", it) }
     }
 

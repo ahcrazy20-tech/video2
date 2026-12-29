@@ -27,6 +27,25 @@ import java.io.RandomAccessFile
  */
 @RunWith(AndroidJUnit4::class)
 class AppSmokeTest {
+    @Test fun repeatedActivityRecreationWhileSampling() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val monitor = com.ahcrazy.video2.data.DeviceSession
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            monitor.start(ctx)
+            try {
+                repeat(5) {
+                    scenario.recreate()
+                    Thread.sleep(1500)
+                    assertNotEquals(Lifecycle.State.DESTROYED, scenario.state)
+                }
+                Thread.sleep(4000)
+                assertTrue(monitor.state.value.samples >= 2)
+                assertTrue(monitor.state.value.peakMb > 0L)
+                println("Kadr device test " + monitor.state.value)
+            } finally { monitor.stop() }
+        }
+    }
+
     @Test fun appStartsAndStaysUp() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             Thread.sleep(8_000)

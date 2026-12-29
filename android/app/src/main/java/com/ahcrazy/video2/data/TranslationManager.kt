@@ -705,6 +705,9 @@ class TranslationManager internal constructor(
             onStep(n + 1, batches.size)
             // Lines the content filter refused (left untranslated by the user's choice) are not sent to it again here.
             if (batch.any { it.translated.isBlank() }) { out += batch; continue }
+            val guidance = TranslationReview.guidance(
+                if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else "",
+                cues, n * (if (id == "gemini") TranslationReview.GEMINI_BATCH else TranslationReview.BATCH), batch.size)
             val savedReview = File(reviewDir, "$n.json")
             val prior = restoredReview(savedReview, batch)
             if (prior != null) { out += prior; continue }
@@ -717,9 +720,9 @@ class TranslationManager internal constructor(
             val revised = if (gaveUp) null else try {
                 SubtitleText.parseNumbered(
                     if (alt != null) chatVia(id, key, TranslationReview.compareSystem(target.englishName, notes, glossary,
-                            TranslationPrompts.speakerNote(batch)),
+                            TranslationPrompts.speakerNote(batch)) + guidance,
                         TranslationReview.compareUser(batch.map { it.original }, batch.map { it.translated }, alt), router)
-                    else chatVia(id, key, system,
+                    else chatVia(id, key, system + guidance,
                         TranslationReview.user(batch.map { it.original }, batch.map { it.translated }), router), batch.size)
             } catch (e: CancellationException) { throw e
             } catch (e: android.os.OperationCanceledException) { throw e

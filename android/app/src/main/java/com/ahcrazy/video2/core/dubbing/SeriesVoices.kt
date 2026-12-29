@@ -12,7 +12,7 @@ internal object SeriesKey {
     private val separators = Regex("""[\s._\-–—:|/]+""")
 
     fun of(title: String): String? {
-        val cleaned = title.lowercase().replace(brackets, " ").replace(episode, " ").replace(tags, " ").replace(digits, " ")
+        val cleaned = com.ahcrazy.video2.core.util.MagicQuery.normalizeDigits(title).lowercase().replace(brackets, " ").replace(episode, " ").replace(tags, " ").replace(digits, " ")
             .replace(separators, " ").trim()
         return cleaned.takeIf { it.length >= 4 }
     }
@@ -57,14 +57,28 @@ internal class SeriesVoices(private val file: File) {
 /** Gives speakers the voice remembered for their kind, when it is free and of the same gender. Never marks it as a manual choice. */
 internal fun GeminiDirection.withSeriesVoices(learned: Map<Pair<GeminiRegister, GeminiTrait>, String>): GeminiDirection {
     if (learned.isEmpty()) return this
-    val taken = cast.map { it.preset.name }.toMutableSet()
-    val updated = cast.map { c ->
-        if (c.overridden || c.register == GeminiRegister.UNKNOWN) return@map c
-        val name = learned[c.register to c.trait] ?: return@map c
-        val preset = geminiPresets.firstOrNull { it.name == name && it.register == c.register } ?: return@map c
-        if (preset.name == c.preset.name || preset.name in taken) return@map c
-        taken.remove(c.preset.name); taken.add(preset.name)
-        c.copy(preset = preset)
+    // Assign learned voices together, including swaps. Manual and unknown voices stay reserved.
+    val fixed = cast.filter { it.overridden || it.register == GeminiRegister.UNKNOWN }
+    val used = fixed.map { it.preset.name }.toMutableSet()
+    val movable = cast.filterNot { it in fixed }
+    val chosen = mutableMapOf<Int, GeminiPreset>()
+    fun desired(c: GeminiCharacter) = geminiPresets.firstOrNull {
+        it.register == c.register && it.name == learned[c.register to c.trait]
     }
-    return copy(cast = updated)
+    for (c in movable.sortedByDescending { desired(it) == it.preset }) {
+        val preset = desired(c) ?: continue
+        if (used.add(preset.name)) chosen[c.id] = preset
+    }
+    for (c in movable) {
+        if (c.id !in chosen && used.add(c.preset.name)) chosen[c.id] = c.preset
+    }
+    return copy(cast = cast.map { c ->
+        if (c in fixed) c else {
+            val voice = chosen[c.id] ?: cast.firstOrNull {
+                it.preset.register == c.register && it.preset.name !in used
+            }?.preset ?: presetsFor(c.register, c.trait).firstOrNull { it.name !in used } ?: c.preset
+            used.add(voice.name)
+            c.copy(preset = voice)
+        }
+    })
 }

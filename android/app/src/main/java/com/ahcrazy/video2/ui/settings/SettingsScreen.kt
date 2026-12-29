@@ -486,6 +486,7 @@ fun SettingsScreen(ar: Boolean, onLangChange: (String) -> Unit, onLockNow: () ->
             }
 
             SectionTitle("🩺 " + if (ar) "سجل التشخيص" else "Diagnostics")
+            GlassCard(Modifier.fillMaxWidth()) { Column { DevicePanel(ar) } }
             GlassCard(Modifier.fillMaxWidth()) {
                 Column {
                     Text(if (ar) "سجل صغير على جهازك بس (مش بيتبعت لأي حد) بيحفظ سبب الأعطال والتوقفات من غير المفاتيح. لو حاجة فشلت، اضغط «شارك السجل» وابعته."

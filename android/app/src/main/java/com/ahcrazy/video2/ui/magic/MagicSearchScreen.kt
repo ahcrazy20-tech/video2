@@ -1,6 +1,8 @@
 package com.ahcrazy.video2.ui.magic
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,10 +83,13 @@ val sourceLabels = mapOf(
 
 internal class MagicSearchState {
     var text by mutableStateOf("")
+    var submitted by mutableStateOf(MagicQuery(""))
+    var worker: kotlinx.coroutines.Job? = null
+    var unavailable by mutableStateOf(emptySet<String>())
     var searching by mutableStateOf(false)
     var ranOnce by mutableStateOf(false)
-    var deepHunt by mutableStateOf(true)
-    var autoPrepare by mutableStateOf(true)
+    var generation = 0L
+    var sort by mutableStateOf(MagicQuery.Sort.RELEVANCE)
     var activeSource by mutableStateOf<String?>(null)
     var toast by mutableStateOf<String?>(null)
     val results = mutableStateMapOf<String, List<MagicResult>>()
@@ -103,13 +108,24 @@ internal fun MagicSearchScreen(
     val preferredHeight by app.settings.downloadMaxHeight.collectAsStateWithLifecycle(initialValue = 0)
 
     fun runSearch() {
-        val q = MagicQuery.parse(state.text)
+        val parsed = MagicQuery.parse(state.text)
+        val q = if (parsed.sort == MagicQuery.Sort.RELEVANCE) parsed.copy(sort = state.sort) else parsed
         if (q.directUrl != null) { onOpenInBrowser(q.directUrl); return }
-        if (q.isEmpty || state.searching) return
+        if (q.isEmpty || (state.searching && q == state.submitted)) return
+        val generation = ++state.generation
+        state.worker?.cancel()
+        state.activeSource = null
+        state.toast = null
+        state.submitted = q
+        state.sort = q.sort
+        state.unavailable = q.sources.orEmpty().intersect(setOf("vimeo", "web"))
         state.results.clear(); state.searching = true; state.ranOnce = true
-        scope.launch {
-            try { app.magic.searchAll(q) { src, list -> state.results[src] = list } }
-            finally { state.searching = false }
+        state.worker = scope.launch {
+            try {
+                app.magic.searchAll(q, onFailure = { if (state.generation == generation) state.unavailable += it }) { src, list ->
+                    if (state.generation == generation) state.results[src] = if (state.sort == q.sort) list else com.ahcrazy.video2.data.rankMagic(list, q.copy(sort = state.sort))
+                }
+            } finally { if (state.generation == generation) state.searching = false }
         }
     }
 
@@ -122,7 +138,7 @@ internal fun MagicSearchScreen(
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Text(if (ar) "البحث السحري" else "Magic Search", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text(if (ar) "6 مصادر في نفس الوقت — تشغيل وتحميل من هنا على طول" else "6 sources at once — play & download right here", fontSize = 11.sp, color = V2.TextDim)
+                Text(if (ar) "بحث متوازٍ في ٤ مصادر · ترتيب داخل كل مصدر" else "4 sources · sorted within each source", fontSize = 11.sp, color = V2.TextDim)
             }
             IconButton(onClick = { showSyntax = true }) { Icon(Icons.Filled.HelpOutline, null, tint = V2.Gold) }
         }
@@ -132,7 +148,9 @@ internal fun MagicSearchScreen(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { runSearch() }),
             modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
-        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Button(onClick = { runSearch() }, enabled = state.text.isNotBlank()) { Text(if (ar) "ابحث" else "Search", fontSize = 12.sp) }
+            if (state.searching) TextButton(onClick = { state.generation++; state.worker?.cancel(); state.searching = false }) { Text(if (ar) "إيقاف" else "Stop") }
             listOf("+5د min:5", "+20د min:20", "+60د min:60", "HD جودة:1080").forEach { chip ->
                 Box(Modifier.clip(RoundedCornerShape(50)).background(V2.Card).clickable {
                     state.text = (state.text.trim() + " " + chip.substringAfter(" ")).trim(); runSearch()
@@ -140,27 +158,32 @@ internal fun MagicSearchScreen(
                     Text(chip, fontSize = 11.sp, color = V2.Gold, fontWeight = FontWeight.Bold)
                 }
             }
-            Spacer(Modifier.weight(1f))
-            Button(onClick = { runSearch() }, enabled = state.text.isNotBlank()) { Text(if (ar) "ابحث" else "Search", fontSize = 12.sp) }
         }
         Text(if (ar) "أوامر: مدة:1:36:00 · جودة:1080 · موقع:site.com · استبعد:trailer · سنة:1995 · مصدر:archive · ترتيب:views" else "Commands: duration:1:36:00 · quality:1080 · site:site.com · exclude:trailer · year:1995 · source:archive · sort:views",
             fontSize = 10.sp, color = V2.TextDim, modifier = Modifier.padding(top = 6.dp))
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(if (ar) "الصيد العميق" else "Deep Hunt", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Text(if (ar) "بيفتح الصفحة في متصفح خفي ويدوس Play لحد ما الرابط يظهر" else "Hidden browser taps Play until the stream appears", fontSize = 10.sp, color = V2.TextDim)
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            MagicQuery.Sort.entries.forEach { mode ->
+                val label = when (mode) {
+                    MagicQuery.Sort.RELEVANCE -> if (ar) "الأقرب" else "Best match"
+                    MagicQuery.Sort.VIEWS -> if (ar) "الأكثر مشاهدة" else "Most viewed"
+                    MagicQuery.Sort.DURATION -> if (ar) "الأطول" else "Longest"
+                }
+                SourceChip(label, total, state.sort == mode) {
+                    state.sort = mode
+                    state.results.toMap().forEach { (src, rows) ->
+                        state.results[src] = com.ahcrazy.video2.data.rankMagic(rows, state.submitted.copy(sort = mode))
+                    }
+                }
             }
-            Switch(state.deepHunt, { state.deepHunt = it })
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(if (ar) "تحضير مبكر" else "Auto-prepare", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Text(if (ar) "تحميل العناصر الكسولة فورًا" else "Eager-load lazy media", fontSize = 10.sp, color = V2.TextDim)
-            }
-            Switch(state.autoPrepare, { state.autoPrepare = it })
         }
         // Source filter chips with live counts
+        if (state.unavailable.isNotEmpty()) {
+            val names = state.unavailable.joinToString { if (ar) sourceLabels[it]?.first ?: it else it }
+            Text((if (ar) "مصادر غير متاحة حاليًا · " else "Unavailable sources · ") + names, fontSize = 11.sp, color = V2.Gold)
+        }
         if (state.results.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SourceChip(if (ar) "الكل" else "All", total, state.activeSource == null) { state.activeSource = null }
                 state.results.forEach { (src, list) ->
                     SourceChip("${sourceLabels[src]?.second ?: ""} ${list.size}", list.size, state.activeSource == src) {
@@ -173,8 +196,8 @@ internal fun MagicSearchScreen(
         state.toast?.let { Text(it, color = V2.Mint, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)) }
 
         if (!state.ranOnce) EmptyState(Icons.Filled.AutoAwesome, if (ar) "دور في كل حتة مرة واحدة" else "Search everywhere at once",
-            if (ar) "أرشيف الإنترنت (أفلام ملكية عامة) · يوتيوب · داليموشن · PeerTube · فيميو · الويب كله" else "Internet Archive · YouTube · Dailymotion · PeerTube · Vimeo · the whole web")
-        else if (!state.searching && total == 0) EmptyState(Icons.Filled.Search, if (ar) "مفيش نتائج" else "No results",
+            if (ar) "أرشيف الإنترنت (أفلام ملكية عامة) · يوتيوب · داليموشن · PeerTube" else "Internet Archive · YouTube · Dailymotion · PeerTube")
+        else if (!state.searching && (total == 0 || visible.values.all { it.isEmpty() })) EmptyState(Icons.Filled.Search, if (ar) "مفيش نتائج" else "No results",
             if (ar) "جرب اسم تاني أو شيل فلاتر المدة/السنة" else "Try another name or drop duration/year filters")
 
         LazyColumn(Modifier.weight(1f)) {
@@ -184,10 +207,10 @@ internal fun MagicSearchScreen(
                     Text("${sourceLabels[src]?.second} ${if (ar) sourceLabels[src]?.first else src} · ${list.size}",
                         fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(top = 14.dp, bottom = 8.dp))
                 }
-                items(list) { r ->
+                items(list, key = { "$src|${it.pageUrl}" }) { r ->
                     val watch = YouTubeVideo.parse(r.pageUrl)
                     val peerTube = if (r.source == "peertube") PeerTubeVideo.parse(r.pageUrl) else null
-                    ResultCard(r, ar, MagicQuery.parse(state.text),
+                    ResultCard(r, ar, state.submitted,
                         externalDownload = watch != null || peerTube != null,
                         downloadProgress = jobs.firstOrNull { it.media.pageUrl == r.pageUrl || it.media.url == r.pageUrl ||
                             watch != null && YouTubeVideo.fromMedia(it.media) == watch },
@@ -196,10 +219,7 @@ internal fun MagicSearchScreen(
                             if (r.source == "archive" && direct != null) {
                                 state.toast = if (ar) "جارٍ جلب جودات الأرشيف…" else "Fetching archive qualities…"
                                 onOpenInBrowser(direct)
-                            } else if (state.deepHunt || true) {
-                                state.toast = if (ar) "🕵️ الصيد العميق بيفتح الصفحة في المتصفح…" else "🕵️ Deep Hunt is opening the page…"
-                                onOpenInBrowser(r.pageUrl)
-                            }
+                            } else onOpenInBrowser(r.pageUrl)
                         },
                         onOpen = { onOpenInBrowser(r.pageUrl) },
                         onDownload = {
@@ -213,13 +233,13 @@ internal fun MagicSearchScreen(
     }
 
     smart?.let { request ->
-        val height = MagicQuery.parse(state.text).preferredHeight ?: preferredHeight
+        val height = state.submitted.preferredHeight ?: preferredHeight
         SmartDownloadDialog(ar, request, height, onClose = { smart = null }, onQueued = { smart = null; onOpenDownloads() },
             onManual = request.video?.let { video -> { smart = null; external = ExternalVideoChoice(video, request.title) } })
     }
 
     external?.let { choice ->
-        val height = MagicQuery.parse(state.text).preferredHeight ?: preferredHeight
+        val height = state.submitted.preferredHeight ?: preferredHeight
         ExternalDownloadSheet(ar, choice, height, onClose = { external = null }, onDownload = { media ->
             app.downloads.enqueue(media, maxHeight = height.takeIf { it > 0 })
             state.toast = if (ar) "اتضاف لقائمة التحميلات" else "Added to Downloads"

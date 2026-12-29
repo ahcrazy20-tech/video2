@@ -14,7 +14,7 @@ data class MagicQuery(
     val directUrl: String? = null, val directUrlIsMedia: Boolean = false
 ) {
     enum class Sort { RELEVANCE, DURATION, VIEWS }
-    val isEmpty: Boolean get() = terms.isBlank() && directUrl == null
+    val isEmpty: Boolean get() = terms.isBlank() && mustContain.none { it.isNotBlank() } && directUrl == null
     val webTerms: String get() = (terms + if (hosts.isEmpty()) "" else " " + hosts.joinToString(" OR ") { "site:$it" }).trim()
 
     companion object {

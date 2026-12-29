@@ -22,6 +22,11 @@ import com.ahcrazy.video2.ui.Video2Root
 import java.io.File
 
 class MainActivity : ComponentActivity() {
+    override fun onDestroy() {
+        PerfTrace.detach(window)
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         PerfTrace.mark(StartReport.OPENING)
         super.onCreate(savedInstanceState)
