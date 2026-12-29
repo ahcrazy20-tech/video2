@@ -474,8 +474,10 @@ class TranslationManager internal constructor(
                 val target = SubLang.of(job.targetLang)
                 val checkpoint = File(dir, "cues-translated-${target.code}.json")
                 val done = ConcurrentHashMap<Int, SubCue>()
-                if (checkpoint.exists()) CueJson.read(checkpoint).filter { it.translated.isNotBlank() }
+                if (hasCheckpoint(checkpoint)) CueJson.read(checkpoint).filter { it.translated.isNotBlank() }
                     .forEach { done[it.index] = it }
+                val parts = TranslationParts(checkpoint)
+                parts.restore(cues, done)
                 fun snapshot() = cues.map { done[it.index] ?: it }
                 val usage = ModelUsage()
                 val batchLines = TranslationPrompts.batchLines(job.translatorProvider.let { it == "auto" || it == "gemini" } && settings.hasKey("gemini"))
@@ -525,9 +527,9 @@ class TranslationManager internal constructor(
                             if (refusedBatches.incrementAndGet() >= REFUSED_BATCHES_STOP && translatedBatches.get() == 0 && done.isEmpty()) throw e
                             kept
                         }
+                        parts.save(ready)
                         synchronized(lock) {
                             ready.forEach { done[it.index] = it }
-                            CueJson.write(checkpoint, snapshot())
                             patch(job.id, progressOnly = true) { it.copy(progress = 0.65 + 0.30 * done.size / cues.size.coerceAtLeast(1),
                                 message = status(lastGemini.get()) ?: it.message) }
                         }
@@ -537,6 +539,7 @@ class TranslationManager internal constructor(
                 ensureActive()
                 CueJson.write(checkpoint, snapshot())
                 cues = CueJson.read(checkpoint)
+                parts.clear()
                 // The proofreading pass is optional and runs once: a finished (or given-up) pass is saved so a resume skips it.
                 val reviewMark = File(dir, "review-${target.code}.done")
                 if (!reviewMark.exists()) {
@@ -617,7 +620,7 @@ class TranslationManager internal constructor(
         cloudWorkers[job.id] = worker
         worker.invokeOnCompletion {
             KeepAlive.release(appContext, keepKey)
-            synchronized(this) { cloudWorkers.remove(job.id) }
+            synchronized(this) { cloudWorkers.remove(job.id, worker) }
         }
         worker.start()
     }
@@ -1406,7 +1409,11 @@ class TranslationManager internal constructor(
         val job = _jobs.value.firstOrNull { it.id == jobId }
         val f = translatedCuesFile(dir, job)
         val src = if (hasCheckpoint(f)) f else File(dir, "cues-refined.json").takeIf { it.exists() } ?: File(dir, "cues-original.json")
-        return if (hasCheckpoint(src)) runCatching { CueJson.read(src) }.getOrDefault(emptyList()) else emptyList()
+        val rows = if (hasCheckpoint(src)) runCatching { CueJson.read(src) }.getOrDefault(emptyList()) else emptyList()
+        if (job?.mode != TranslationMode.CLOUD || job.phase == TranslationPhase.DONE) return rows
+        val done = rows.filter { it.translated.isNotBlank() }.associateByTo(mutableMapOf()) { it.index }
+        TranslationParts(f).restore(rows, done)
+        return rows.map { done[it.index] ?: it }
     }
 
     fun saveCues(jobId: String, cues: List<SubCue>) {

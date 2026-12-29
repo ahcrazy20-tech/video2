@@ -409,8 +409,9 @@ fun PlayerScreen(
     val dubLength = dubPlayback?.duration ?: 0L
     val dubActive = dubOn && dub != null && dubPlayback?.error == null && (dubLength == 0L || position < dubLength)
     // A half-built dub only covers the lines finished so far: the original stays audible everywhere else.
-    val spokenRanges = remember(video?.dubbedInfo, cues) { duckRanges(video?.dubbedInfo, cues) }
-    val inSpoken = isDubSpeaking(spokenRanges, position)
+    val spokenRanges = remember(video?.dubbedInfo, cues) { duckRanges(video?.dubbedInfo, cues)?.let(::SpeechIndex) }
+    val inSpoken = spokenRanges?.contains(position) ?: true
+    val captionTimes = remember(cues) { SpeechIndex(cues.map { (it.startSec * 1000).toLong()..(it.endSec * 1000).toLong() }) }
     val audibleDub = dubActive && playback.playing && dubPlayback?.playing == true && inSpoken
     val underDub by app.settings.originalUnderDub.collectAsStateWithLifecycle(12)
     val seriesKey = remember(video?.title) { video?.title?.let { com.ahcrazy.video2.core.dubbing.SeriesKey.of(it) } }
@@ -490,7 +491,7 @@ fun PlayerScreen(
     // With a separated music track under a finished dub, the original (voices included) is only needed where a caption is
     // on screen but no dubbed line covers it (a line the dub skipped). Otherwise smart ducking of the original is used.
     val musicMode = music != null && musicEnabled && musicPlayback?.error == null && dubActive && video?.dubbedInfo?.partial != true
-    val undubbed = musicMode && !inSpoken && cues.any { position >= (it.startSec * 1000).toLong() && position < (it.endSec * 1000).toLong() }
+    val undubbed = musicMode && !inSpoken && position in captionTimes
     LaunchedEffect(narrator, muted) { narrator?.volume = if (muted) 0f else 1f }
     LaunchedEffect(player, dub, music, muted, audibleDub, underDub, musicMode, undubbed, effectiveProfile, dubGain, musicGain) {
         // If the dubbed file hasn't loaded, failed, or ended before the video, don't leave the original muted.
