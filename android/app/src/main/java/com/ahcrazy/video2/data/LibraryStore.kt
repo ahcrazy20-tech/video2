@@ -28,26 +28,42 @@ class LibraryStore(ctx: Context) {
     private val _folders = MutableStateFlow<List<LibraryFolder>>(emptyList())
     val folders: StateFlow<List<LibraryFolder>> = _folders
 
+    private var damagedIndex: String? = null
+
     init { load() }
 
     @Synchronized fun load() {
-        runCatching {
-            val root = JSONObject(indexFile.openRead().bufferedReader().use { it.readText() })
-            val va = root.optJSONArray("videos") ?: JSONArray()
-            val videos = (0 until va.length()).map { videoFromJson(va.getJSONObject(it)) }
-                .sortedByDescending { it.createdAt }
-            val fa = root.optJSONArray("folders") ?: JSONArray()
-            val folders = (0 until fa.length()).map {
-                val o = fa.getJSONObject(it)
-                LibraryFolder(o.getString("id"), o.getString("name"), o.optLong("createdAt"))
-            }
-            _videos.value = videos
-            _folders.value = folders
+        val raw = try {
+            indexFile.openRead().bufferedReader().use { it.readText() }
+        } catch (_: IOException) { return }
+        val root = try { JSONObject(raw) } catch (_: org.json.JSONException) {
+            damagedIndex = raw
+            return
         }
+        val va = root.optJSONArray("videos") ?: JSONArray()
+        val videos = (0 until va.length()).mapNotNull { i ->
+            runCatching { videoFromJson(va.getJSONObject(i)) }.getOrNull()
+        }.sortedByDescending { it.createdAt }
+        val fa = root.optJSONArray("folders") ?: JSONArray()
+        val folders = (0 until fa.length()).mapNotNull { i ->
+            runCatching {
+                val o = fa.getJSONObject(i)
+                LibraryFolder(o.getString("id"), o.getString("name"), o.optLong("createdAt"))
+            }.getOrNull()
+        }
+        damagedIndex = raw.takeIf { videos.size != va.length() || folders.size != fa.length() ||
+            root.optJSONArray("videos") == null || (root.has("folders") && root.optJSONArray("folders") == null) }
+        _videos.value = videos
+        _folders.value = folders
     }
 
     // Call only while holding the store lock; publish the new state after the complete index is written.
     private fun commit(videos: List<SavedVideo>, folders: List<LibraryFolder> = _folders.value, verifyWrite: Boolean = false) {
+        // Preserve the original before the first write after a partial recovery.
+        damagedIndex?.let { raw ->
+            File.createTempFile("library-recovery-", ".json", filesRoot).writeText(raw)
+            damagedIndex = null
+        }
         val root = JSONObject()
         root.put("videos", JSONArray().apply { videos.forEach { put(videoToJson(it)) } })
         root.put("folders", JSONArray().apply {
@@ -224,8 +240,8 @@ class LibraryStore(ctx: Context) {
         pageUrl = o.optStringOrNull("pageUrl"), localPath = o.getString("localPath"),
         thumbnailPath = o.optStringOrNull("thumbnailPath"),
         kind = runCatching { MediaKind.valueOf(o.getString("kind")) }.getOrDefault(MediaKind.OTHER),
-        createdAt = o.optLong("createdAt"), durationSec = if (o.isNull("durationSec")) null else o.optDouble("durationSec"),
-        fileSize = o.optLong("fileSize"), lastPositionSec = o.optDouble("lastPositionSec"),
+        createdAt = o.optLong("createdAt"), durationSec = if (o.isNull("durationSec")) null else o.optDouble("durationSec").takeIf { it.isFinite() },
+        fileSize = o.optLong("fileSize"), lastPositionSec = o.optDouble("lastPositionSec", 0.0).takeIf { it.isFinite() } ?: 0.0,
         extractionMethod = o.optString("extractionMethod"), folderId = o.optStringOrNull("folderId"),
         subtitleFiles = o.optJSONObject("subtitleFiles")?.let { j ->
             buildMap { j.keys().forEach { k -> put(k, j.getString(k)) } }
