@@ -76,4 +76,19 @@ class LocalDubTakesTest {
         assertTrue(out.length() > 1)
         assertTrue(dir.listFiles().orEmpty().isEmpty())
     }
+    @Test fun changingOnlyOneSpeakersVoiceRegeneratesOnlyTheirTakes() = runBlocking {
+        val dir = temp.newFolder("cast")
+        val out = temp.newFile("cast-cue.wav")
+        val one = DubLine(1, 0, 24_000, "one")
+        val two = DubLine(2, 24_000, 48_000, "two")
+        var calls = 0
+        val synth: suspend (DubLine, File) -> SpeechPcmHint = { _, target -> calls++; speech(target); SpeechPcmHint.HEADER }
+        val cache = LocalDubTakes(dir, "cast-ar")
+        cache.get(one, out, "M1", synth)
+        cache.get(two, out, "F1", synth)
+        val resumed = LocalDubTakes(dir, "cast-ar")
+        resumed.get(one, out, "M2", synth)
+        resumed.get(two, out, "F1", synth)
+        assertEquals(3, calls)
+    }
 }

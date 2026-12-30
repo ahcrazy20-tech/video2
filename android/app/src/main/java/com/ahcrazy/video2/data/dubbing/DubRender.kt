@@ -13,6 +13,7 @@ import com.ahcrazy.video2.core.dubbing.DubLevel
 import com.ahcrazy.video2.core.dubbing.FitPolicy
 import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.dubbing.DubLine
+import com.ahcrazy.video2.core.dubbing.LocalNeuralCast
 import com.ahcrazy.video2.core.dubbing.DubPlan
 import kotlinx.coroutines.CancellationException
 import com.ahcrazy.video2.core.dubbing.DubProvider
@@ -262,7 +263,7 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
 internal sealed interface DubSelection {
     class Device(val voice: DubVoice, val preferredEngine: String?) : DubSelection
     class Azure(val voice: DubVoice, val config: AzureDubConfig) : DubSelection
-    class NeuralLocal(val voice: DubVoice) : DubSelection
+    class NeuralLocal(val voice: DubVoice, val cast: LocalNeuralCast? = null, val previewSpeaker: Int? = null) : DubSelection
     class Gemini(val session: GeminiDubSession, val api: GeminiDubApi, val options: GeminiOptions,
                  val fallback: GeminiSpeechFallback? = null,
                  /** The phone's own offline voice: the last engine tried for a line when Groq and Edge both fail. */
@@ -281,24 +282,29 @@ private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection:
         return renderDub(plan, output, scratch, synthesize, preferNaturalPacing = selection !is DubSelection.Device,
             cinematic = cinematic, onUnfittable = onUnfittable, progress = progress)
     }
-    suspend fun local(voice: DubVoice, engineId: String?, synthesize: suspend (DubLine, File) -> SpeechPcmHint): DubRenderReport {
+    suspend fun local(voice: DubVoice, engineId: String?, variant: ((DubLine) -> String)? = null,
+                      synthesize: suspend (DubLine, File) -> SpeechPcmHint): DubRenderReport {
         val takes = videoId?.takeUnless { voice.network }?.let { LocalDubTakes.forVideo(context.cacheDir, it, voice, engineId) }
-        return render { line, scratch -> takes?.get(line, scratch, synthesize) ?: synthesize(line, scratch) }
+        return render { line, scratch -> takes?.get(line, scratch, variant?.invoke(line).orEmpty(), synthesize) ?: synthesize(line, scratch) }
     }
     when (selection) {
         is DubSelection.Device -> AndroidDubEngine.use(context) { engine ->
             engine.select(selection.voice, selection.preferredEngine)
-            local(selection.voice, selection.preferredEngine, engine::synthesize)
+            local(selection.voice, selection.preferredEngine, synthesize = engine::synthesize)
         }
         is DubSelection.NeuralLocal -> {
             val voice = selection.voice
             if (!SupertonicModel.isReady(context)) throw DubFailure(DubIssue.NEEDS_DOWNLOAD)
             if (SupertonicText.catalog(true).resolve(voice.tag, voice.id, false) == null) throw DubFailure(DubIssue.VOICE_CHANGED)
+            val cast = selection.cast
+            if (cast != null && !cast.covers(plan)) throw DubFailure(DubIssue.SOURCE_CHANGED)
+            val identity = if (cast == null) voice else voice.copy(id = "multi-cast")
+            val variant: ((DubLine) -> String)? = cast?.let { assigned -> { line -> assigned.voiceFor(line.number) } }
             SupertonicRemote(context).use { engine ->
-                local(voice, "supertonic-3") { line, scratch ->
+                local(identity, "supertonic-3", variant) { line, scratch ->
                     val job = currentCoroutineContext()
                     try {
-                        engine.speak(SupertonicText.prepare(line.text, voice.language), voice.id, scratch,
+                        engine.speak(SupertonicText.prepare(line.text, voice.language), cast?.voiceFor(line.number) ?: voice.id, scratch,
                             check = { job.ensureActive() }, slotSeconds = line.frames.toDouble() / DUB_SAMPLE_RATE)
                     } catch (e: CancellationException) { throw e }
                     catch (e: SupertonicProcessDied) { throw DubFailure(DubIssue.OFFLINE_CRASH, line.number) }
@@ -341,6 +347,8 @@ private suspend fun auditionDubOnce(context: Context, source: DubSource, selecti
         val plan = if (selection is DubSelection.Gemini) {
             selection.session.checkSource(source)
             selection.session.plan(selection.options, preview = true)
+        } else if (selection is DubSelection.NeuralLocal && selection.cast != null) {
+            selection.cast.preview(source.plan, selection.previewSpeaker)
         } else source.plan.preview()
         renderWithEngine(context, plan, selection, output)
         if (selection is DubSelection.Gemini) selection.session.checkSource(source)
@@ -360,7 +368,7 @@ private suspend fun saveDubOnce(context: Context, library: LibraryStore, video: 
     val metadata = when (selection) {
         is DubSelection.Device -> info(selection.voice)
         is DubSelection.Azure -> info(selection.voice)
-        is DubSelection.NeuralLocal -> info(selection.voice)
+        is DubSelection.NeuralLocal -> info(if (selection.cast == null) selection.voice else selection.voice.copy(id = "multi-cast"))
         is DubSelection.Gemini -> DubbedInfo(DubProvider.GEMINI.id, "scene-cast", selection.options.language ?: source.language ?: "auto",
             System.currentTimeMillis(), duration)
     }

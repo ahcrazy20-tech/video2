@@ -29,15 +29,18 @@ internal object SpeakerDiarizer {
     private const val MAX_CLIPS = 2_500
 
     /** Writes the notes when the model is on the phone and the subtitles have none yet. Returns true when notes were written. */
-    suspend fun ensureNotes(context: Context, source: DubSource, media: GeminiDubMedia): Boolean = withContext(Dispatchers.IO) {
+    suspend fun ensureNotes(context: Context, source: DubSource, media: GeminiDubMedia,
+                            notes: File = StoredAnalysisFile.forSubtitle(source.file),
+                            progress: suspend (Int, Int) -> Unit = { _, _ -> },
+                            onUncertain: (Set<Int>) -> Unit = {}): Boolean = withContext(Dispatchers.IO) {
         val ctx = context.applicationContext
         if (!SpeakerModel.isReady(ctx)) return@withContext false
-        val notes = StoredAnalysisFile.forSubtitle(source.file)
         if (storedDirection(source.plan, StoredAnalysisFile.read(notes)) != null) return@withContext false
         val job = currentCoroutineContext()
         val pcm = File.createTempFile("kadr-spk-", ".pcm", ctx.cacheDir)
         var embedder: SupertonicRemoteEmbedder? = null
         try {
+            progress(0, source.plan.lines.size)
             decodeLocalPcmBounded(media.file, pcm, MAX_DUB_SECONDS, job::ensureActive)
             // The model runs in the voice process: a crash in the native runtime must not end the app.
             val remote = SupertonicRemoteEmbedder(ctx).also { embedder = it }
@@ -50,11 +53,13 @@ internal object SpeakerDiarizer {
                 val seconds = ((line.end - line.start).toDouble() / DUB_SAMPLE_RATE)
                 weights.add(seconds)
                 val count = (seconds * Fbank.RATE).toInt().coerceAtMost(MAX_SECONDS * Fbank.RATE)
-                embeddings.add(if (i >= MAX_CLIPS || count < MIN_SAMPLES) null else remote.embed(readPcm16(pcm, from, count)))
+                embeddings.add(if (i >= MAX_CLIPS || count < MIN_SAMPLES) null else remote.embed(readPcm16(pcm, from, count), job::ensureActive))
+                if (i == 0 || (i + 1) % 10 == 0 || i + 1 == lines.size) progress(i + 1, lines.size)
             }
             val who = SpeakerCluster.assign(embeddings, weights)
             if (who.all { it < 0 }) return@withContext false
-            val genders = genders(pcm, lines, who)
+            onUncertain(lines.indices.filter { embeddings[it] == null }.map { lines[it].number }.toSet())
+            val genders = genders(pcm, lines, who, job::ensureActive)
             val cues = lines.mapIndexed { i, line ->
                 val s = who[i].coerceAtLeast(0)
                 SubCue(i, line.start.toDouble() / DUB_SAMPLE_RATE, line.end.toDouble() / DUB_SAMPLE_RATE, original = line.text,
@@ -69,11 +74,12 @@ internal object SpeakerDiarizer {
     }
 
     /** "male" or "female" for each speaker from the median pitch of its longest lines; null when the pitch does not say. */
-    private fun genders(pcm: File, lines: List<DubLine>, who: IntArray): Map<Int, String?> {
+    private fun genders(pcm: File, lines: List<DubLine>, who: IntArray, check: () -> Unit): Map<Int, String?> {
         val out = HashMap<Int, String?>()
         for (s in who.filter { it >= 0 }.toSet()) {
             val mine = who.indices.filter { who[it] == s }.sortedByDescending { lines[it].end - lines[it].start }.take(8)
             val pitches = mine.mapNotNull { i ->
+                check()
                 val from = lines[i].start * Fbank.RATE / DUB_SAMPLE_RATE
                 val count = ((lines[i].end - lines[i].start) * Fbank.RATE / DUB_SAMPLE_RATE).toInt().coerceAtMost(8 * Fbank.RATE)
                 if (count < Fbank.RATE) null else PitchGender.medianPitchHz(readPcm16(pcm, from, count))
