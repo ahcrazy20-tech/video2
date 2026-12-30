@@ -369,19 +369,39 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
         val idx = configs.indexOf(cfg).coerceAtLeast(0)
         val slot = usageKey(slots.getOrElse(idx) { if (idx == 0) "gemini" else "gemini${idx + 1}" })
         val stage = if (model in SPEECH_MODELS) UsageStage.TTS else UsageStage.DUB_ANALYSIS
-        if (!l.reserve(stage, slot, model.id))
-            throw GeminiHttpFailure(DubIssue.GEMINI_LIMIT, line, model, 429, GeminiQuota(GeminiQuotaKind.DAILY, false, null, null))
+        // Only real app calls share the gate; injected test ledgers retain their deterministic timing.
+        val gate = com.ahcrazy.video2.core.tasks.GeminiRequests.shared.takeIf { l === UsageLedgers.shared }
+        val peers = (l.peers(slot) + slot).toSet()
+        var ticket: com.ahcrazy.video2.core.tasks.GeminiRequestGate.Ticket? = null
+        var reserved = false
+        var cooldown = 0L
         var outcome: UsageOutcome? = null
+        fun quotaFailure() = GeminiHttpFailure(DubIssue.GEMINI_LIMIT, line, model, 429, GeminiQuota(GeminiQuotaKind.DAILY, false, null, null))
         try {
+            if (gate != null) {
+                while (ticket == null) {
+                    currentCoroutineContext().ensureActive()
+                    if (l.stageAtLimit(stage) || l.laneAtLimit(stage, slot, model.id) || l.isModelParked(slot, model.id)) throw quotaFailure()
+                    ticket = gate.tryEnter(peers, model.id, voice = stage == UsageStage.TTS,
+                        spacingMs = if (stage == UsageStage.TTS) 4_500L else 6_500L)
+                    if (ticket == null) delay(250)
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            if (!l.reserve(stage, slot, model.id)) throw quotaFailure()
+            reserved = true
             return call().also { outcome = UsageOutcome.OK }
         } catch (e: GeminiHttpFailure) {
+            // Local admission failures did not send a request and must not retire any other lane.
+            if (!reserved) throw e
             outcome = if (e.status == 429) UsageOutcome.LIMITED else UsageOutcome.ERROR
             l.noteError(stage, slot, model.id, "HTTP ${e.status} ${e.issue.name}")
             val q = e.quota
             if (e.status == 429 && q != null) {
                 val reset = nextGeminiDailyReset(System.currentTimeMillis())
                 when {
-                    q.kind == GeminiQuotaKind.PROJECT || q.projectWide -> GeminiDubModel.entries.forEach { l.parkModel(slot, it.id, reset, "project") }
+                    q.kind == GeminiQuotaKind.SHORT -> cooldown = (q.waitMs ?: 60_000L) + 500L
+                    q.kind == GeminiQuotaKind.PROJECT || (q.projectWide && q.kind != GeminiQuotaKind.UNKNOWN) -> GeminiDubModel.entries.forEach { l.parkModel(slot, it.id, reset, "project") }
                     q.kind == GeminiQuotaKind.DAILY || q.kind == GeminiQuotaKind.ZERO -> l.parkModel(slot, model.id, reset, if (q.kind == GeminiQuotaKind.ZERO) "zero" else "daily")
                 }
             }
@@ -391,7 +411,8 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
             l.noteError(stage, slot, model.id, e.issue.name)
             throw e
         } finally {
-            l.settle(stage, slot, model.id, outcome)
+            try { if (reserved) l.settle(stage, slot, model.id, outcome) }
+            finally { ticket?.let { gate?.leave(it, cooldown) } }
         }
     }
 

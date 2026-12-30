@@ -40,22 +40,24 @@ internal class GeminiKeyPool(
     private fun laneTag(index: Int, lane: String) = "${slots[index]}:$lane"
 
     /** Lane variants (a lane is any label, such as a model id) so other features share the same parking logic. */
-    fun isLaneAvailable(index: Int, lane: String): Boolean = (until[laneTag(index, lane)] ?: 0L) <= wallClock()
+    fun isLaneAvailable(index: Int, lane: String): Boolean = synchronized(until) { (until[laneTag(index, lane)] ?: 0L) <= wallClock() }
 
-    fun parkLane(index: Int, lane: String, untilMs: Long) {
-        until[laneTag(index, lane)] = untilMs
+    fun parkLane(index: Int, lane: String, untilMs: Long) = parkTag(laneTag(index, lane), untilMs)
+
+    private fun parkTag(tag: String, untilMs: Long) = synchronized(until) {
+        until[tag] = maxOf(until[tag] ?: 0L, untilMs)
         val now = wallClock()
         until.entries.removeAll { it.value <= now }
         persist(until.toMap())
     }
 
     /** Milliseconds until the soonest parked lane of any key is usable again (null if none is parked). */
-    fun soonestLaneRetryMs(lanes: List<String>): Long? {
+    fun soonestLaneRetryMs(lanes: List<String>): Long? = synchronized(until) {
         val now = wallClock()
-        return slots.indices.flatMap { i -> lanes.mapNotNull { until[laneTag(i, it)]?.minus(now)?.takeIf { ms -> ms > 0 } } }.minOrNull()
+        slots.indices.flatMap { i -> lanes.mapNotNull { until[laneTag(i, it)]?.minus(now)?.takeIf { ms -> ms > 0 } } }.minOrNull()
     }
 
-    fun isAvailable(index: Int, task: GeminiTask): Boolean = (until[tag(index, task)] ?: 0L) <= wallClock()
+    fun isAvailable(index: Int, task: GeminiTask): Boolean = synchronized(until) { (until[tag(index, task)] ?: 0L) <= wallClock() }
 
     /** The first usable key at or after [preferred] (wrapping), or null when every key is parked for this task. */
     fun pick(task: GeminiTask, preferred: Int = 0): Int? {
@@ -69,17 +71,12 @@ internal class GeminiKeyPool(
 
     fun hasOther(index: Int, task: GeminiTask): Boolean = slots.indices.any { it != index && isAvailable(it, task) }
 
-    fun park(index: Int, task: GeminiTask, untilMs: Long) {
-        until[tag(index, task)] = untilMs
-        val now = wallClock()
-        until.entries.removeAll { it.value <= now }
-        persist(until.toMap())
-    }
+    fun park(index: Int, task: GeminiTask, untilMs: Long) = parkTag(tag(index, task), untilMs)
 
     /** Milliseconds until the soonest parked key is usable again for this task (null if none is parked). */
-    fun soonestRetryMs(task: GeminiTask): Long? {
+    fun soonestRetryMs(task: GeminiTask): Long? = synchronized(until) {
         val now = wallClock()
-        return slots.indices.mapNotNull { until[tag(it, task)]?.minus(now)?.takeIf { ms -> ms > 0 } }.minOrNull()
+        slots.indices.mapNotNull { until[tag(it, task)]?.minus(now)?.takeIf { ms -> ms > 0 } }.minOrNull()
     }
 
     companion object {
@@ -87,7 +84,7 @@ internal class GeminiKeyPool(
         private var appState: java.util.concurrent.ConcurrentHashMap<String, Long>? = null
 
         /** Forgets every parked lane held in memory (the "reset and unpark all" button), so it takes effect without a restart. */
-        @Synchronized fun forgetAppState() { appState?.clear() }
+        @Synchronized fun forgetAppState() { appState?.let { synchronized(it) { it.clear() } } }
 
         /** The label a key goes by in the pool: its slot and a short one-way digest (never the key). Same for every stage. */
         fun label(slot: String, key: String): String = "$slot-" + java.security.MessageDigest.getInstance("SHA-256")

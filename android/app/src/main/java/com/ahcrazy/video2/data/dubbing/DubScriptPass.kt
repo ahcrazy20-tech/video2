@@ -7,6 +7,7 @@ import com.ahcrazy.video2.core.model.SubLang
 import com.ahcrazy.video2.core.net.TextStage
 import com.ahcrazy.video2.core.util.SrtCodec
 import com.ahcrazy.video2.data.DiagLog
+import com.ahcrazy.video2.data.TextAskNotes
 import com.ahcrazy.video2.data.TranslationManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -38,9 +39,9 @@ internal object DubScriptPass {
             videoId, source, plan, originalTrack, adapt, check, cacheOnly, background,
             glossary = runCatching { com.ahcrazy.video2.core.util.Glossary.parse(translations.glossaryText).map { it.source to it.target } }.getOrDefault(emptyList()),
             // The meaning check is a judge: a model of another family than the one that wrote the line (when one has a key). The family
-            // is read from this batch's own notes, because batches run side by side (see TranslationManager.AskNotes).
+            // is read from this batch's own notes, because batches run side by side (see TextAskNotes).
             judgeModel = { system, user ->
-                translations.askAnyChat(system, user, TextStage.CHECK, avoidFamily = currentCoroutineContext()[TranslationManager.AskNotes]?.family)
+                translations.askAnyChat(system, user, TextStage.CHECK, avoidFamily = currentCoroutineContext()[TextAskNotes]?.family)
             })
 
     /** The same pass with the model call and the dialect handed in, so it can run in a unit test without a phone or a key. */
@@ -83,8 +84,8 @@ internal object DubScriptPass {
             var healthy = false
             suspend fun processBatch(batch: List<DubScript.Item>, isHalf: Boolean) {
                 // This batch's own notes: which model family answered, whether a provider was skipped for size.
-                withContext(TranslationManager.AskNotes()) {
-                    val notes = currentCoroutineContext()[TranslationManager.AskNotes]
+                withContext(TextAskNotes()) {
+                    val notes = currentCoroutineContext()[TextAskNotes]
                     ctx.ensureActive()
                     val adapted = linkedMapOf<Int, String>()
                     // With the rewrite switched off the meaning check is the only thing a batch asks, and it must be answered to count.

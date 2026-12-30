@@ -16,13 +16,9 @@ import com.ahcrazy.video2.core.model.TranslatorProvider
 import com.ahcrazy.video2.core.net.AlignmentException
 import com.ahcrazy.video2.core.net.ChatClient
 import com.ahcrazy.video2.core.net.GeminiRefusal
-import com.ahcrazy.video2.core.net.GeminiThinking
 import com.ahcrazy.video2.core.net.ModelFamily
 import com.ahcrazy.video2.core.net.ProviderAnswer
-import com.ahcrazy.video2.core.net.ProviderProfiles
-import com.ahcrazy.video2.core.net.TextRouting
 import com.ahcrazy.video2.core.net.TextStage
-import com.ahcrazy.video2.core.net.TextTrace
 import com.ahcrazy.video2.data.dubbing.GeminiKeyPool
 import com.ahcrazy.video2.core.net.UsageStage
 import com.ahcrazy.video2.core.net.ModelUsage
@@ -55,10 +51,8 @@ import com.ahcrazy.video2.data.offline.detectedSourceCode
 import com.ahcrazy.video2.data.offline.hasCheckpoint
 import com.ahcrazy.video2.data.offline.hymtSourceLanguages
 import com.ahcrazy.video2.data.offline.readCheckpoint
-import com.ahcrazy.video2.data.offline.readOfflinePerformance
 import com.ahcrazy.video2.data.offline.supportsLocalPair
 import com.ahcrazy.video2.data.offline.supportsSilenceGate
-import com.ahcrazy.video2.data.offline.toJson
 import com.ahcrazy.video2.core.util.TranscriptGaps
 import com.ahcrazy.video2.core.util.ChunkSeams
 import kotlinx.coroutines.CancellationException
@@ -77,8 +71,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -111,7 +103,7 @@ class TranslationManager internal constructor(
         val i = changed.single()
         com.ahcrazy.video2.core.util.LearnedEdits.diff(before[i].translated, after[i].translated)?.let(learnedEdits::learn)
     }
-    private val jobsFile = File(root, "jobs.json")
+    private val jobStore = TranslationJobStore(File(root, "jobs.json"))
     private val chat by lazy { ChatClient() }
     private val translator by lazy { TranslateClient(settings, chat, com.ahcrazy.video2.core.net.TranslationCache(File(appContext.cacheDir, "translation-cache"))) }
     private val stt by lazy { SttClient(settings) }
@@ -119,9 +111,11 @@ class TranslationManager internal constructor(
         vulkanSupported = offlineModels::supportsVulkan, vulkanHeadroom = offlineModels::canUseVulkan,
         overlapSupported = offlineModels::supportsOverlap, overlapHeadroom = offlineModels::overlapHasHeadroom)
     private val cloudWorkers = mutableMapOf<String, Job>()
+    private val cloudQueue = com.ahcrazy.video2.core.tasks.TaskQueue(2)
 
     private val choices = ctx.getSharedPreferences("translate-choices", Context.MODE_PRIVATE)
     private val geminiHealth = ctx.getSharedPreferences(GeminiKeyPool.HEALTH_PREFS, Context.MODE_PRIVATE)
+    private val textService by lazy { TranslationTextService(settings, chat, translator, geminiHealth) }
     /** The user's names and terms, used by every cloud translation. */
     var glossaryText: String
         get() = choices.getString("glossary", "").orEmpty()
@@ -157,7 +151,7 @@ class TranslationManager internal constructor(
             synchronized(this@TranslationManager) {
                 if (cloudWorkers.containsKey(id) || _jobs.value.none { it === queued }) return@synchronized
                 choices.edit().putInt("autoresume-$id", tries + 1).apply()
-                startCloud(queued)
+                startCloud(queued, background = true)
             }
         }
     }
@@ -165,15 +159,16 @@ class TranslationManager internal constructor(
     @Synchronized internal fun start(videoId: String, source: SubLang, target: SubLang,
               sttP: STTProvider, refiner: RefinerProvider, translatorP: TranslatorProvider,
               style: ArabicStyle = ArabicStyle.MSA, localSpeech: OfflineModel? = null, localFast: Boolean = false,
-              localPreset: OfflinePreset = OfflinePreset.CPU): TranslationJob {
+              localPreset: OfflinePreset = OfflinePreset.CPU, background: Boolean = false): TranslationJob {
         val video = library.byId(videoId) ?: throw IllegalStateException("الفيديو مش موجود")
         val local = sttP == STTProvider.LOCAL && localSpeech != null
         val job = TranslationJob(UUID.randomUUID().toString(), videoId, video.title,
             source.code, target.code, sttP.id, refiner.id, translatorP.id, arabicStyle = style.id,
             offlineSpeechModel = localSpeech?.id.takeIf { local }, offlineFastSpeech = local && localFast && localSpeech!!.supportsFastSpeech,
             offlinePreset = if (local) localPreset else OfflinePreset.CPU)
+        _jobs.value.firstOrNull { it.phase in ACTIVE && it.sameCloudRequest(job) }?.let { return it }
         add(job)
-        startCloud(job)
+        startCloud(job, background)
         return job
     }
 
@@ -435,209 +430,18 @@ class TranslationManager internal constructor(
         it.copy(phase = TranslationPhase.FAILED, offlineIssue = issue.name, message = null)
     }
 
-    private fun startCloud(job: TranslationJob) {
+    private fun startCloud(job: TranslationJob, background: Boolean = false) {
         check(job.mode == TranslationMode.CLOUD)
         if (cloudWorkers.containsKey(job.id)) return
-        patch(job.id) { it.copy(phase = TranslationPhase.PREPARING, message = null) }
+        if (_jobs.value.any { it.id != job.id && it.phase in ACTIVE && it.sameCloudRequest(job) }) {
+            patch(job.id) { it.copy(phase = TranslationPhase.PAUSED, message = "مهمة مطابقة موجودة بالفعل في الطابور أو قيد التنفيذ") }
+            return
+        }
+        patch(job.id) { it.copy(phase = TranslationPhase.QUEUED, message = "في قائمة الانتظار · ترجمتان في نفس الوقت") }
         val keepKey = "translate:${job.id}"
         KeepAlive.acquire(appContext, keepKey, "جارٍ ترجمة الترجمات في الخلفية")
         val worker = scope.launch(start = CoroutineStart.LAZY) {
-            val dir = File(root, job.id).apply { mkdirs() }
-            // Lines Google's content filter refused and no other provider translated, in this run.
-            val refusedLines = AtomicInteger()
-            try {
-                val video = library.byId(job.videoId) ?: throw IllegalStateException("الفيديو اتحذف")
-                // 1) Transcript reuse or STT
-                var cues: List<SubCue>
-                val transcriptFile = File(dir, "cues-original.json")
-                if (transcriptFile.exists()) {
-                    cues = CueJson.read(transcriptFile)
-                    patch(job.id) { it.copy(phase = TranslationPhase.REFINING, progress = 0.45, cueCount = cues.size) }
-                } else {
-                    // Subtitles stored inside the film (a full dialogue track in the video's language) are a better transcript than
-                    // any speech model; only the automatic engine uses them, a provider the user picked is always asked.
-                    val embedded = embeddedTranscript(job, video)
-                    cues = embedded?.cues ?: if (STTProvider.of(job.sttProvider) == STTProvider.LOCAL) transcribeLocal(job, File(video.localPath), dir)
-                    else transcribeCloud(job, File(video.localPath), dir)
-                    ensureActive()
-                    // Text a speech model invented over silence or music is taken out before anything is translated or dubbed.
-                    if (embedded == null) cues = cleanTranscript(cues)
-                    CueJson.write(transcriptFile, cues)
-                    if (embedded != null) File(dir, "embedded-source.txt").writeText(embedded.language)
-                    File(dir, "audio").deleteRecursively()
-                }
-                // Optional: emotion per line from the sound (SenseVoice), only with a SiliconFlow key. Never fails the job.
-                val emotionMark = File(dir, "emotion.done")
-                if (!emotionMark.exists() && settings.hasKey(EmotionTagger.KEY_ID)) {
-                    patch(job.id, progressOnly = true) { it.copy(message = "بحلّل نبرة المشاعر من الصوت") }
-                    val tagged = runCatching {
-                        EmotionTagger.annotate(HlsAudioJoin.resolve(File(video.localPath), dir) { }, cues, settings.getKeys(EmotionTagger.KEY_ID), appContext.cacheDir) { done, total ->
-                            patch(job.id, progressOnly = true) { it.copy(message = "بحلّل نبرة المشاعر ($done/$total)") }
-                        }
-                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-                    if (tagged != null) {
-                        cues = tagged.cues
-                        if (tagged.tagged > 0) CueJson.write(transcriptFile, cues)
-                        if (tagged.completed) emotionMark.writeText("1")
-                    }
-                }
-                // 2) AI refinement (proofreading) — skippable
-                val refinedFile = File(dir, "cues-refined.json")
-                if (RefinerProvider.of(job.refinerProvider) != RefinerProvider.OFF && !File(dir, "embedded-source.txt").exists()) {
-                    // A resumed job must continue from the proofread text, not the raw transcript.
-                    cues = if (refinedFile.exists()) CueJson.read(refinedFile) else {
-                        patch(job.id) { it.copy(phase = TranslationPhase.REFINING, progress = 0.55, cueCount = cues.size) }
-                        refine(cues, job).also { ensureActive(); CueJson.write(refinedFile, it) }
-                    }
-                }
-                // 3) Contextual batch translation with failover, a few batches at a time, checkpoint per batch
-                patch(job.id) { it.copy(phase = TranslationPhase.TRANSLATING, progress = 0.65, cueCount = cues.size) }
-                val target = SubLang.of(job.targetLang)
-                val checkpoint = File(dir, "cues-translated-${target.code}.json")
-                val done = ConcurrentHashMap<Int, SubCue>()
-                if (hasCheckpoint(checkpoint)) CueJson.read(checkpoint).filter { it.translated.isNotBlank() }
-                    .forEach { done[it.index] = it }
-                val parts = TranslationParts(checkpoint)
-                parts.restore(cues, done)
-                fun snapshot() = cues.map { done[it.index] ?: it }
-                val usage = ModelUsage()
-                val batchLines = TranslationPrompts.batchLines(job.translatorProvider.let { it == "auto" || it == "gemini" } && settings.hasKey("gemini"))
-                val batches = cues.indices.chunked(batchLines).filter { range -> range.any { !done.containsKey(cues[it].index) } }
-                val leaveRefused = choices.getBoolean("leave-refused-${job.id}", false)
-                if (batches.isNotEmpty()) {
-                    val base = TranslationContext(title = job.videoTitle,
-                        notes = translationNotes(job, cues, target, File(dir, "notes-${target.code}.txt"), sceneBrief(job, video, dir)),
-                        style = if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else "",
-                        glossary = Glossary.forPrompt(glossaryText, target.code))
-                    ensureActive()
-                    val lock = Any()
-                    // Every saved Gemini key shares one router: rotation, per-minute waits and daily parking, with live status.
-                    val lastGemini = java.util.concurrent.atomic.AtomicReference<GeminiTranslateEvent?>(null)
-                    fun status(ev: GeminiTranslateEvent?) = geminiStatusText(ev, done.size, cues.size)
-                    // Every failed or slow try is written to the diagnostics log (`text:` lines) with Google's own reason, and the
-                    // router waits with a countdown after three failures in a row instead of using all its tries in a minute.
-                    val router = translator.geminiRouter(geminiHealth,
-                        check = { ensureActive() }, patient = true, attemptTimeoutMs = TRANSLATE_ATTEMPT_TIMEOUT_MS,
-                        trace = { line -> DiagLog.log("text", "translate: $line") }) { ev ->
-                        if (ev !is GeminiTranslateEvent.Waiting) lastGemini.set(ev)
-                        patch(job.id, progressOnly = true) { it.copy(message = status(ev)) }
-                    }
-                    val pastLines = com.ahcrazy.video2.core.util.SeriesLines(File(root, "series-lines")).recall(job.videoTitle)
-                    // A batch Google's content filter refuses does not stop the others: they finish first, then the user is asked once.
-                    // When the first few are all refused (it is the whole video, not a scene) the rest is not sent at all.
-                    val refusal = java.util.concurrent.atomic.AtomicReference<GeminiRefusedException?>(null)
-                    val refusedBatches = AtomicInteger()
-                    val translatedBatches = AtomicInteger()
-                    CloudSpeed.mapParallel(batches, limit = if (router.hasKeys) (router.projectCount * 2).coerceIn(CloudSpeed.PARALLEL, 12) else CloudSpeed.PARALLEL) { _, range ->
-                        // Copies: other batches are being saved while this one is still being filled.
-                        val pending = range.map { cues[it] }.filter { !done.containsKey(it.index) }.map { it.copy() }
-                        val ready = try {
-                            translateCloud(pending, SubLang.of(job.sourceLang), target, TranslatorProvider.of(job.translatorProvider),
-                                TranslationPrompts.around(cues, range.first(), range.last(), base)
-                                    .let { it.copy(similar = TranslationPrompts.similarNote(pastLines, pending.map { c -> c.original })) },
-                                usage = usage, gemini = router,
-                                fallbackAfterGemini = choices.getBoolean("fallback-${job.id}", false))
-                            translatedBatches.incrementAndGet()
-                            pending
-                        } catch (e: GeminiRefusedException) {
-                            refusal.set(e)
-                            val kept = pending.filter { it.translated.isNotBlank() }
-                            refusedLines.addAndGet(pending.size - kept.size)
-                            DiagLog.log("translate", "content filter: Google refused a batch of ${pending.size} lines (${e.code})" +
-                                (e.other?.let { ", the other providers did not take it either: ${it.take(120)}" } ?: ""))
-                            if (refusedBatches.incrementAndGet() >= REFUSED_BATCHES_STOP && translatedBatches.get() == 0 && done.isEmpty()) throw e
-                            kept
-                        }
-                        parts.save(ready)
-                        synchronized(lock) {
-                            ready.forEach { done[it.index] = it }
-                            patch(job.id, progressOnly = true) { it.copy(progress = 0.65 + 0.30 * done.size / cues.size.coerceAtLeast(1),
-                                message = usage.last?.let { engine -> "${engine.first} · ${engine.second} · ${done.size}/${cues.size}" } ?: status(lastGemini.get()) ?: it.message) }
-                        }
-                    }
-                    refusal.get()?.let { if (!leaveRefused || done.isEmpty()) throw it }
-                }
-                ensureActive()
-                CueJson.write(checkpoint, snapshot())
-                cues = CueJson.read(checkpoint)
-                parts.clear()
-                // The proofreading pass is optional and runs once: a finished (or given-up) pass is saved so a resume skips it.
-                val reviewMark = File(dir, "review-${target.code}.done")
-                if (!reviewMark.exists()) {
-                    cues = reviewTranslation(job, cues, target, check = { ensureActive() }) { n, total ->
-                        patch(job.id, progressOnly = true) { it.copy(phase = TranslationPhase.TRANSLATING, progress = 0.95 + 0.02 * n / total.coerceAtLeast(1),
-                            message = "براجع الترجمة ($n/$total) — اختياري، ممكن توقفه وتاخد النتيجة") }
-                    }
-                    ensureActive()
-                    CueJson.write(checkpoint, cues)
-                    reviewMark.writeText("1")
-                    File(dir, "review-${target.code}.parts").deleteRecursively()
-                }
-                // Lines still left in the source language (or in Latin letters for an Arabic subtitle) are translated once more.
-                val repairMark = File(dir, "repair-${target.code}.done")
-                if (!repairMark.exists()) {
-                    if (TranslationRepair.defects(cues, target.code).isNotEmpty()) {
-                        patch(job.id, progressOnly = true) { it.copy(phase = TranslationPhase.TRANSLATING, progress = 0.97, message = "بصلّح السطور اللي فضلت من غير ترجمة") }
-                        cues = repairTranslation(job, cues, target) { ensureActive() }
-                        ensureActive()
-                        CueJson.write(checkpoint, cues)
-                    }
-                    repairMark.writeText("1")
-                }
-                // The speech was not heard by Gemini (a text-only engine, or Gemini ran out): estimate the notes from the dialogue.
-                if (cues.none { it.speaker.isNotBlank() }) {
-                    patch(job.id, progressOnly = true) { it.copy(message = "بحلّل المتحدثين والنبرة من النص") }
-                    cues = analyseFromText(job, cues)
-                }
-                // 4) Three SRT outputs registered on the video.
-                ensureActive()
-                synchronized(this@TranslationManager) {
-                    ensureActive()
-                    patch(job.id) { it.copy(phase = TranslationPhase.SAVING, progress = 0.97) }
-                    exportSubtitles(job, video.localPath, cues, target)
-                    com.ahcrazy.video2.core.util.SeriesLines(File(root, "series-lines")).remember(job.videoTitle, cues)
-                    dir.listFiles { f -> f.name.startsWith("hls-audio.") }?.forEach { it.delete() }
-                    patch(job.id) { it.copy(phase = TranslationPhase.DONE, progress = 1.0, cueCount = cues.size,
-                        message = listOfNotNull(usage.summary(), refusedLines.get().takeIf { n -> n > 0 }?.let(GeminiRefusal::leftNote)).joinToString(" · ").ifBlank { null }) }
-                    choices.edit().remove("autoresume-${job.id}").apply()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: OfflineFailure) {
-                DiagLog.log("translate", "local transcription failed", e)
-                synchronized(this@TranslationManager) {
-                    ensureActive()
-                    patch(job.id) { it.copy(phase = TranslationPhase.FAILED, offlineIssue = e.issue.name, message = e.issue.ar) }
-                }
-            } catch (e: GeminiExhaustedException) {
-                // Quota gone: keep every finished batch (checkpoint) and wait; pressing resume continues from the same line.
-                DiagLog.log("translate", "gemini quota exhausted, paused", e)
-                synchronized(this@TranslationManager) {
-                    ensureActive()
-                    patch(job.id) { it.copy(phase = TranslationPhase.PAUSED, message = (e.message ?: "حصة جمناي خلصت") + " — التقدم محفوظ، اضغط استئناف بعد ما الحصة ترجع") }
-                }
-            } catch (e: GeminiRefusedException) {
-                // Google's content filter refused some lines: everything else is translated and saved, and the user decides about these.
-                DiagLog.log("translate", "content filter refused some lines, paused for the user's choice", e)
-                synchronized(this@TranslationManager) {
-                    ensureActive()
-                    patch(job.id) { it.copy(phase = TranslationPhase.PAUSED, message = GeminiRefusal.pausedMessage(refusedLines.get(), it.cueCount, e.code, e.other)) }
-                }
-            } catch (e: GeminiUnavailableException) {
-                // Gemini kept failing (overloaded or unreachable) after the patient waits: the finished batches stay
-                // saved and the card offers the same choice as after a spent quota: wait for Gemini, or go on with Groq/other keys.
-                DiagLog.log("translate", "gemini unavailable, paused", e)
-                synchronized(this@TranslationManager) {
-                    ensureActive()
-                    patch(job.id) { it.copy(phase = TranslationPhase.PAUSED, message = (e.message ?: "جمناي مش بيرد") + " — اضغط استئناف أو «كمّل بـ Groq»") }
-                }
-            } catch (e: Exception) {
-                DiagLog.log("translate", "cloud job failed", e)
-                synchronized(this@TranslationManager) {
-                    ensureActive()
-                    patch(job.id) { it.copy(phase = TranslationPhase.FAILED, message = e.message ?: "فشلت المهمة") }
-                }
-            }
+            cloudQueue.run(job.id, background) { runCloud(job) }
         }
         cloudWorkers[job.id] = worker
         worker.invokeOnCompletion {
@@ -653,6 +457,208 @@ class TranslationManager internal constructor(
             }
         }
         worker.start()
+    }
+
+    /** Runs an admitted job; queue ownership and lifecycle stay in startCloud. */
+    private suspend fun CoroutineScope.runCloud(job: TranslationJob) {
+        ensureActive()
+        patch(job.id) { it.copy(phase = TranslationPhase.PREPARING, message = null) }
+        val dir = File(root, job.id).apply { mkdirs() }
+        // Lines Google's content filter refused and no other provider translated, in this run.
+        val refusedLines = AtomicInteger()
+        try {
+            val video = library.byId(job.videoId) ?: throw IllegalStateException("الفيديو اتحذف")
+            // 1) Transcript reuse or STT
+            var cues: List<SubCue>
+            val transcriptFile = File(dir, "cues-original.json")
+            if (transcriptFile.exists()) {
+                cues = CueJson.read(transcriptFile)
+                patch(job.id) { it.copy(phase = TranslationPhase.REFINING, progress = 0.45, cueCount = cues.size) }
+            } else {
+                // Subtitles stored inside the film (a full dialogue track in the video's language) are a better transcript than
+                // any speech model; only the automatic engine uses them, a provider the user picked is always asked.
+                val embedded = embeddedTranscript(job, video)
+                cues = embedded?.cues ?: if (STTProvider.of(job.sttProvider) == STTProvider.LOCAL) transcribeLocal(job, File(video.localPath), dir)
+                else transcribeCloud(job, File(video.localPath), dir)
+                ensureActive()
+                // Text a speech model invented over silence or music is taken out before anything is translated or dubbed.
+                if (embedded == null) cues = cleanTranscript(cues)
+                CueJson.write(transcriptFile, cues)
+                if (embedded != null) File(dir, "embedded-source.txt").writeText(embedded.language)
+                File(dir, "audio").deleteRecursively()
+            }
+            // Optional: emotion per line from the sound (SenseVoice), only with a SiliconFlow key. Never fails the job.
+            val emotionMark = File(dir, "emotion.done")
+            if (!emotionMark.exists() && settings.hasKey(EmotionTagger.KEY_ID)) {
+                patch(job.id, progressOnly = true) { it.copy(message = "بحلّل نبرة المشاعر من الصوت") }
+                val tagged = runCatching {
+                    EmotionTagger.annotate(HlsAudioJoin.resolve(File(video.localPath), dir) { }, cues, settings.getKeys(EmotionTagger.KEY_ID), appContext.cacheDir) { done, total ->
+                        patch(job.id, progressOnly = true) { it.copy(message = "بحلّل نبرة المشاعر ($done/$total)") }
+                    }
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                if (tagged != null) {
+                    cues = tagged.cues
+                    if (tagged.tagged > 0) CueJson.write(transcriptFile, cues)
+                    if (tagged.completed) emotionMark.writeText("1")
+                }
+            }
+            // 2) AI refinement (proofreading) — skippable
+            val refinedFile = File(dir, "cues-refined.json")
+            if (RefinerProvider.of(job.refinerProvider) != RefinerProvider.OFF && !File(dir, "embedded-source.txt").exists()) {
+                // A resumed job must continue from the proofread text, not the raw transcript.
+                cues = if (refinedFile.exists()) CueJson.read(refinedFile) else {
+                    patch(job.id) { it.copy(phase = TranslationPhase.REFINING, progress = 0.55, cueCount = cues.size) }
+                    refine(cues, job).also { ensureActive(); CueJson.write(refinedFile, it) }
+                }
+            }
+            // 3) Contextual batch translation with failover, a few batches at a time, checkpoint per batch
+            patch(job.id) { it.copy(phase = TranslationPhase.TRANSLATING, progress = 0.65, cueCount = cues.size) }
+            val target = SubLang.of(job.targetLang)
+            val checkpoint = File(dir, "cues-translated-${target.code}.json")
+            val done = ConcurrentHashMap<Int, SubCue>()
+            if (hasCheckpoint(checkpoint)) CueJson.read(checkpoint).filter { it.translated.isNotBlank() }
+                .forEach { done[it.index] = it }
+            val parts = TranslationParts(checkpoint)
+            parts.restore(cues, done)
+            fun snapshot() = cues.map { done[it.index] ?: it }
+            val usage = ModelUsage()
+            val batchLines = TranslationPrompts.batchLines(job.translatorProvider.let { it == "auto" || it == "gemini" } && settings.hasKey("gemini"))
+            val batches = cues.indices.chunked(batchLines).filter { range -> range.any { !done.containsKey(cues[it].index) } }
+            val leaveRefused = choices.getBoolean("leave-refused-${job.id}", false)
+            if (batches.isNotEmpty()) {
+                val base = TranslationContext(title = job.videoTitle,
+                    notes = translationNotes(job, cues, target, File(dir, "notes-${target.code}.txt"), sceneBrief(job, video, dir)),
+                    style = if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else "",
+                    glossary = Glossary.forPrompt(glossaryText, target.code))
+                ensureActive()
+                val lock = Any()
+                // Every saved Gemini key shares one router: rotation, per-minute waits and daily parking, with live status.
+                val lastGemini = java.util.concurrent.atomic.AtomicReference<GeminiTranslateEvent?>(null)
+                fun status(ev: GeminiTranslateEvent?) = geminiStatusText(ev, done.size, cues.size)
+                // Every failed or slow try is written to the diagnostics log (`text:` lines) with Google's own reason, and the
+                // router waits with a countdown after three failures in a row instead of using all its tries in a minute.
+                val router = translator.geminiRouter(geminiHealth,
+                    check = { ensureActive() }, patient = true, attemptTimeoutMs = TRANSLATE_ATTEMPT_TIMEOUT_MS,
+                    trace = { line -> DiagLog.log("text", "translate: $line") }) { ev ->
+                    if (ev !is GeminiTranslateEvent.Waiting) lastGemini.set(ev)
+                    patch(job.id, progressOnly = true) { it.copy(message = status(ev)) }
+                }
+                val pastLines = com.ahcrazy.video2.core.util.SeriesLines(File(root, "series-lines")).recall(job.videoTitle)
+                // A batch Google's content filter refuses does not stop the others: they finish first, then the user is asked once.
+                // When the first few are all refused (it is the whole video, not a scene) the rest is not sent at all.
+                val refusal = java.util.concurrent.atomic.AtomicReference<GeminiRefusedException?>(null)
+                val refusedBatches = AtomicInteger()
+                val translatedBatches = AtomicInteger()
+                CloudSpeed.mapParallel(batches, limit = if (router.hasKeys) (router.projectCount * 2).coerceIn(CloudSpeed.PARALLEL, 12) else CloudSpeed.PARALLEL) { _, range ->
+                    // Copies: other batches are being saved while this one is still being filled.
+                    val pending = range.map { cues[it] }.filter { !done.containsKey(it.index) }.map { it.copy() }
+                    val ready = try {
+                        translateCloud(pending, SubLang.of(job.sourceLang), target, TranslatorProvider.of(job.translatorProvider),
+                            TranslationPrompts.around(cues, range.first(), range.last(), base)
+                                .let { it.copy(similar = TranslationPrompts.similarNote(pastLines, pending.map { c -> c.original })) },
+                            usage = usage, gemini = router,
+                            fallbackAfterGemini = choices.getBoolean("fallback-${job.id}", false))
+                        translatedBatches.incrementAndGet()
+                        pending
+                    } catch (e: GeminiRefusedException) {
+                        refusal.set(e)
+                        val kept = pending.filter { it.translated.isNotBlank() }
+                        refusedLines.addAndGet(pending.size - kept.size)
+                        DiagLog.log("translate", "content filter: Google refused a batch of ${pending.size} lines (${e.code})" +
+                            (e.other?.let { ", the other providers did not take it either: ${it.take(120)}" } ?: ""))
+                        if (refusedBatches.incrementAndGet() >= REFUSED_BATCHES_STOP && translatedBatches.get() == 0 && done.isEmpty()) throw e
+                        kept
+                    }
+                    parts.save(ready)
+                    synchronized(lock) {
+                        ready.forEach { done[it.index] = it }
+                        patch(job.id, progressOnly = true) { it.copy(progress = 0.65 + 0.30 * done.size / cues.size.coerceAtLeast(1),
+                            message = usage.last?.let { engine -> "${engine.first} · ${engine.second} · ${done.size}/${cues.size}" } ?: status(lastGemini.get()) ?: it.message) }
+                    }
+                }
+                refusal.get()?.let { if (!leaveRefused || done.isEmpty()) throw it }
+            }
+            ensureActive()
+            CueJson.write(checkpoint, snapshot())
+            cues = CueJson.read(checkpoint)
+            parts.clear()
+            // The proofreading pass is optional and runs once: a finished (or given-up) pass is saved so a resume skips it.
+            val reviewMark = File(dir, "review-${target.code}.done")
+            if (!reviewMark.exists()) {
+                cues = reviewTranslation(job, cues, target, check = { ensureActive() }) { n, total ->
+                    patch(job.id, progressOnly = true) { it.copy(phase = TranslationPhase.TRANSLATING, progress = 0.95 + 0.02 * n / total.coerceAtLeast(1),
+                        message = "براجع الترجمة ($n/$total) — اختياري، ممكن توقفه وتاخد النتيجة") }
+                }
+                ensureActive()
+                CueJson.write(checkpoint, cues)
+                reviewMark.writeText("1")
+                File(dir, "review-${target.code}.parts").deleteRecursively()
+            }
+            // Lines still left in the source language (or in Latin letters for an Arabic subtitle) are translated once more.
+            val repairMark = File(dir, "repair-${target.code}.done")
+            if (!repairMark.exists()) {
+                if (TranslationRepair.defects(cues, target.code).isNotEmpty()) {
+                    patch(job.id, progressOnly = true) { it.copy(phase = TranslationPhase.TRANSLATING, progress = 0.97, message = "بصلّح السطور اللي فضلت من غير ترجمة") }
+                    cues = repairTranslation(job, cues, target) { ensureActive() }
+                    ensureActive()
+                    CueJson.write(checkpoint, cues)
+                }
+                repairMark.writeText("1")
+            }
+            // The speech was not heard by Gemini (a text-only engine, or Gemini ran out): estimate the notes from the dialogue.
+            if (cues.none { it.speaker.isNotBlank() }) {
+                patch(job.id, progressOnly = true) { it.copy(message = "بحلّل المتحدثين والنبرة من النص") }
+                cues = analyseFromText(job, cues)
+            }
+            // 4) Three SRT outputs registered on the video.
+            ensureActive()
+            synchronized(this@TranslationManager) {
+                ensureActive()
+                patch(job.id) { it.copy(phase = TranslationPhase.SAVING, progress = 0.97) }
+                exportSubtitles(job, video.localPath, cues, target)
+                com.ahcrazy.video2.core.util.SeriesLines(File(root, "series-lines")).remember(job.videoTitle, cues)
+                dir.listFiles { f -> f.name.startsWith("hls-audio.") }?.forEach { it.delete() }
+                patch(job.id) { it.copy(phase = TranslationPhase.DONE, progress = 1.0, cueCount = cues.size,
+                    message = listOfNotNull(usage.summary(), refusedLines.get().takeIf { n -> n > 0 }?.let(GeminiRefusal::leftNote)).joinToString(" · ").ifBlank { null }) }
+                choices.edit().remove("autoresume-${job.id}").apply()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: OfflineFailure) {
+            DiagLog.log("translate", "local transcription failed", e)
+            synchronized(this@TranslationManager) {
+                ensureActive()
+                patch(job.id) { it.copy(phase = TranslationPhase.FAILED, offlineIssue = e.issue.name, message = e.issue.ar) }
+            }
+        } catch (e: GeminiExhaustedException) {
+            // Quota gone: keep every finished batch (checkpoint) and wait; pressing resume continues from the same line.
+            DiagLog.log("translate", "gemini quota exhausted, paused", e)
+            synchronized(this@TranslationManager) {
+                ensureActive()
+                patch(job.id) { it.copy(phase = TranslationPhase.PAUSED, message = (e.message ?: "حصة جمناي خلصت") + " — التقدم محفوظ، اضغط استئناف بعد ما الحصة ترجع") }
+            }
+        } catch (e: GeminiRefusedException) {
+            // Google's content filter refused some lines: everything else is translated and saved, and the user decides about these.
+            DiagLog.log("translate", "content filter refused some lines, paused for the user's choice", e)
+            synchronized(this@TranslationManager) {
+                ensureActive()
+                patch(job.id) { it.copy(phase = TranslationPhase.PAUSED, message = GeminiRefusal.pausedMessage(refusedLines.get(), it.cueCount, e.code, e.other)) }
+            }
+        } catch (e: GeminiUnavailableException) {
+            // Gemini kept failing (overloaded or unreachable) after the patient waits: the finished batches stay
+            // saved and the card offers the same choice as after a spent quota: wait for Gemini, or go on with Groq/other keys.
+            DiagLog.log("translate", "gemini unavailable, paused", e)
+            synchronized(this@TranslationManager) {
+                ensureActive()
+                patch(job.id) { it.copy(phase = TranslationPhase.PAUSED, message = (e.message ?: "جمناي مش بيرد") + " — اضغط استئناف أو «كمّل بـ Groq»") }
+            }
+        } catch (e: Exception) {
+            DiagLog.log("translate", "cloud job failed", e)
+            synchronized(this@TranslationManager) {
+                ensureActive()
+                patch(job.id) { it.copy(phase = TranslationPhase.FAILED, message = e.message ?: "فشلت المهمة") }
+            }
+        }
     }
 
     private val subtitleModes = mapOf("orig" to "original", "target" to "translated", "bilingual" to "bilingual")
@@ -1241,120 +1247,16 @@ class TranslationManager internal constructor(
             OnScreenText.cues(seen, duration) to OnScreenText.placements(seen, duration)
         }
 
-    /** Gemini goes through the key-rotating router (when it has keys); every other provider uses the plain chat client. [usage] learns which model answered. */
     private fun chatVia(id: String, key: String, system: String, user: String,
-                        router: GeminiTranslateRouter? = null, usage: ModelUsage? = null): String {
-        val r = router ?: if (id == "gemini") translator.geminiRouter(geminiHealth, stage = UsageStage.REVIEW) else null
-        if (r != null && r.hasKeys) return r.run(system, user).also { usage?.used("gemini", it.model) }.text
-        return chat.chatKeys(id, settings.getKeys(id).ifEmpty { listOf(key) }, system, user, usage = usage)
-    }
+                        router: GeminiTranslateRouter? = null, usage: ModelUsage? = null): String =
+        textService.chatVia(id, key, system, user, router, usage)
 
-    /**
-     * One text request to the first language model that answers, in the order of [TextRouting] for the [stage] (a meaning check
-     * prefers a provider whose model family is not [avoidFamily], the family of the model that wrote what it judges).
-     * Null when no key is saved or every provider failed, so callers can simply keep their original text.
-     */
     internal suspend fun askAnyChat(system: String, user: String, stage: TextStage = TextStage.WORDING,
-                                    avoidFamily: String? = null): String? = withContext(Dispatchers.IO) {
-        val ctx = currentCoroutineContext()
-        val keyed = ChatClient.endpoints.keys.filter { settings.hasKey(it) }
-        logTextProviders(keyed)
-        // Batches asked at the same time each carry their own notes (see AskNotes); the two fields below are for the callers that ask one at a time.
-        val notes = ctx[AskNotes]
-        sizeSkip = false
-        answerFamily = null
-        notes?.reset()
-        for (id in TextRouting.order(keyed, stage, avoidFamily)) {
-            ctx.ensureActive()
-            // A request over a provider's per-request limit (Groq's free minute budget) can never work there: skip it and say so.
-            if (ProviderProfiles.tooLarge(id, system, user)) {
-                sizeSkip = true
-                notes?.sizeSkipped = true
-                com.ahcrazy.video2.data.DiagLog.log("text", "$id skipped: this request is about ${ProviderProfiles.estimateTokens(system, user)} tokens, " +
-                    "over its ${ProviderProfiles.maxRequestTokens(id)} token limit")
-                continue
-            }
-            // Gemini's router waits (up to 35 min) when every key rests; a dub's text steps must not sit there, so a resting
-            // Gemini is skipped for a few minutes and every request goes straight to the other providers.
-            if (id == "gemini" && System.currentTimeMillis() < geminiTextSkipUntil) continue
-            val key = settings.getKey(id) ?: continue
-            val r = askOne(id, key, system, user, ASK_ANY_TIMEOUT_MS, GeminiThinking.LOW)
-            if (r.text != null) {
-                answerFamily = ModelFamily.of(id, r.model)
-                notes?.family = answerFamily
-                com.ahcrazy.video2.data.DiagLog.log("text", "${stage.name.lowercase()}: ${id}${r.model?.let { "/$it" }.orEmpty()} answered in ${r.ms / 1000} s")
-                return@withContext r.text
-            }
-            com.ahcrazy.video2.data.DiagLog.log("text", TextTrace.noAnswer(id, r.ms, ASK_ANY_TIMEOUT_MS, r.failure, r.emptyReply))
-            // A refusal by the content filter is about this text only: the next request may go to Gemini as usual.
-            if (id == "gemini" && !r.refused) geminiTextSkipUntil = System.currentTimeMillis() + GEMINI_TEXT_SKIP_MS
-        }
-        null
-    }
+                                    avoidFamily: String? = null): String? =
+        textService.askAnyChat(system, user, stage, avoidFamily)
 
-    /**
-     * One request to one provider, with the dub text steps' settings: the limit interrupts the blocking request chain (see
-     * BlockingDeadline; a plain withTimeoutOrNull only returned after it ended), Gemini thinks as little as [effort] says and a
-     * hanging Gemini attempt is cut after 45 s so the next model or key runs. A reasoning model's `<think>` block is not part of the answer.
-     */
-    private suspend fun askOne(id: String, key: String, system: String, user: String, limitMs: Long, effort: String): ProviderAnswer {
-        var failure: String? = null
-        var refused = false
-        val usage = ModelUsage()
-        val started = System.nanoTime()
-        val reply = com.ahcrazy.video2.core.util.BlockingDeadline.run(limitMs) { inner ->
-            val router = if (id == "gemini") translator.geminiRouter(geminiHealth, check = { inner.ensureActive() }, stage = UsageStage.REVIEW,
-                effort = effort, attemptTimeoutMs = TEXT_ATTEMPT_TIMEOUT_MS,
-                trace = { line -> com.ahcrazy.video2.data.DiagLog.log("text", line) }) else null
-            runCatching { chatVia(id, key, system, user, router, usage) }
-                .onFailure {
-                    if (it is kotlin.coroutines.cancellation.CancellationException || it is InterruptedException) throw it
-                    refused = it is GeminiRefusedException
-                    failure = it.message?.takeIf { m -> m.isNotBlank() } ?: it.javaClass.simpleName
-                }.getOrNull()
-        }
-        val answer = reply?.let { SubtitleText.stripReasoning(it) }?.takeIf { it.isNotBlank() }
-        return ProviderAnswer(answer, usage.last?.second, (System.nanoTime() - started) / 1_000_000L, failure, emptyReply = reply != null && answer == null, refused = refused)
-    }
-
-    /** Asks ONE provider (no fallback, no size skip, thinking as in a real translation): for the side-by-side model comparison. */
-    internal suspend fun askProvider(id: String, system: String, user: String, limitMs: Long = 120_000L): ProviderAnswer = withContext(Dispatchers.IO) {
-        val key = settings.getKey(id) ?: return@withContext ProviderAnswer(null, null, 0L, "no key saved")
-        askOne(id, key, system, user, limitMs, GeminiThinking.MEDIUM)
-    }
-
-    /** The model family of the latest answer of [askAnyChat] (null before one, or after a call nobody answered). */
-    internal fun lastAnswerFamily(): String? = answerFamily
-    @Volatile private var answerFamily: String? = null
-
-    /** True when the last [askAnyChat] left a provider out only because the request was too big for it: the caller may ask again in smaller pieces. */
-    internal fun lastAskSkippedForSize(): Boolean = sizeSkip
-    @Volatile private var sizeSkip = false
-
-    /**
-     * What the latest [askAnyChat] of ONE batch learned (the family of the model that answered, a provider skipped for size). A batch
-     * of a dub text step runs inside `withContext(AskNotes())`, so batches asked side by side do not read each other's answers
-     * through the two shared fields above (the meaning check must avoid the family of the model that wrote ITS batch).
-     */
-    internal class AskNotes : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
-        @Volatile var family: String? = null
-        @Volatile var sizeSkipped = false
-        fun reset() { family = null; sizeSkipped = false }
-        companion object Key : kotlin.coroutines.CoroutineContext.Key<AskNotes>
-    }
-
-    /** At most every 10 minutes: which providers have how many keys, so a provider with no key is visible in the log. */
-    private fun logTextProviders(ids: List<String>) {
-        val now = System.currentTimeMillis()
-        if (now < textProvidersLoggedUntil) return
-        textProvidersLoggedUntil = now + 10 * 60_000L
-        com.ahcrazy.video2.data.DiagLog.log("text", "providers with a key: " +
-            TextTrace.providers(ids.associateWith { settings.getKeys(it).size }))
-    }
-    @Volatile private var textProvidersLoggedUntil = 0L
-
-    /** Until when [askAnyChat] does not try Gemini (it just failed or timed out). */
-    @Volatile private var geminiTextSkipUntil = 0L
+    internal suspend fun askProvider(id: String, system: String, user: String, limitMs: Long = 120_000L): ProviderAnswer =
+        textService.askProvider(id, system, user, limitMs)
 
     private suspend fun refine(cues: List<SubCue>, job: TranslationJob): List<SubCue> {
         val p = RefinerProvider.of(job.refinerProvider)
@@ -1512,69 +1414,28 @@ class TranslationManager internal constructor(
         }
     }
     @Synchronized private fun persistJobs() {
-        runCatching {
-            val arr = JSONArray()
-            _jobs.value.forEach { j -> arr.put(JSONObject().apply {
-                put("id", j.id); put("videoId", j.videoId); put("videoTitle", j.videoTitle)
-                put("sourceLang", j.sourceLang); put("targetLang", j.targetLang)
-                put("stt", j.sttProvider); put("refiner", j.refinerProvider); put("translator", j.translatorProvider)
-                put("phase", j.phase.name); put("progress", j.progress); put("cueCount", j.cueCount)
-                put("createdAt", j.createdAt); put("message", j.message ?: JSONObject.NULL)
-                put("mode", j.mode.name); put("offlineModel", j.offlineModel ?: JSONObject.NULL)
-                put("offlineIssue", j.offlineIssue ?: JSONObject.NULL)
-                put("offlineSpeechModel", j.offlineSpeechModel ?: JSONObject.NULL)
-                put("offlineFastSpeech", j.offlineFastSpeech)
-                put("offlineSilenceGate", j.offlineSilenceGate)
-                put("arabicStyle", j.arabicStyle)
-                put("offlineTranscriptFrom", j.offlineTranscriptFrom ?: JSONObject.NULL)
-                put("offlinePreset", j.offlinePreset.name)
-                put("offlinePerformance", j.offlinePerformance?.toJson() ?: JSONObject.NULL)
-            }) }
-            atomicText(jobsFile, arr.toString())
-        }
+        runCatching { jobStore.save(_jobs.value) }
+            .onFailure { DiagLog.log("translate", "failed to persist jobs", it) }
     }
+
     private fun loadJobs() {
-        if (!hasCheckpoint(jobsFile)) return
         runCatching {
-            val arr = JSONArray(readCheckpoint(jobsFile))
-            _jobs.value = (0 until arr.length()).map { val o = arr.getJSONObject(it)
-                TranslationJob(o.getString("id"), o.getString("videoId"), o.getString("videoTitle"),
-                    o.optString("sourceLang", "auto"), o.optString("targetLang", "ar"),
-                    o.optString("stt", "auto"), o.optString("refiner", "auto"), o.optString("translator", "auto"),
-                    runCatching { TranslationPhase.valueOf(o.getString("phase")) }.getOrDefault(TranslationPhase.QUEUED)
-                        .let { phase ->
-                            if (phase in ACTIVE) {
-                                if (phase != TranslationPhase.SAVING && TranslationMode.fromStored(if (o.has("mode")) o.optString("mode", "unknown") else null) == TranslationMode.CLOUD)
-                                    interruptedCloudIds += o.getString("id")
-                                TranslationPhase.PAUSED
-                            } else phase
-                        },
-                    o.optDouble("progress", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0, o.optInt("cueCount"),
-                    if (o.isNull("message")) null else o.getString("message"), o.optLong("createdAt"),
-                    mode = TranslationMode.fromStored(if (o.has("mode")) o.optString("mode", "unknown") else null),
-                    offlineModel = o.optString("offlineModel", "").takeIf { !o.isNull("offlineModel") && it.isNotBlank() },
-                    offlineIssue = o.optString("offlineIssue", "").takeIf { !o.isNull("offlineIssue") && it.isNotBlank() },
-                    offlineSpeechModel = o.optString("offlineSpeechModel", "").takeUnless { o.isNull("offlineSpeechModel") },
-                    offlineFastSpeech = o.optBoolean("offlineFastSpeech"),
-                    offlineTranscriptFrom = o.optString("offlineTranscriptFrom").takeUnless { o.isNull("offlineTranscriptFrom") },
-                    offlinePreset = OfflinePreset.fromStored(o.optString("offlinePreset")),
-                    offlinePerformance = readOfflinePerformance(o.optJSONObject("offlinePerformance")),
-                    offlineSilenceGate = o.optBoolean("offlineSilenceGate"),
-                    arabicStyle = o.optString("arabicStyle", "msa"))
+            _jobs.value = jobStore.load().map { job ->
+                if (job.phase !in ACTIVE) job else {
+                    if (job.canRecover(false, 0)) interruptedCloudIds += job.id
+                    job.copy(phase = TranslationPhase.PAUSED)
+                }
             }
-        }
+        }.onFailure { DiagLog.log("translate", "failed to load jobs", it) }
     }
+
 }
 
-private const val ASK_ANY_TIMEOUT_MS = 100_000L
-/** One Gemini request of a dub text step: longer than this is a model that thinks too long or hangs; the next model or key is tried. */
-private const val TEXT_ATTEMPT_TIMEOUT_MS = 45_000L
 /**
  * One Gemini request of a translation batch (up to 50 lines): a real key took 12 s for such a batch on `gemini-3.6-flash` and sat silent for
  * 60-90 s on a model that Google had overloaded, so the call timeout of 120 s only kept the whole batch waiting. A request that is silent
  * for this long counts as a failed try (the next key or model runs, three in a row bench the model); nothing is dropped from the chain.
  */
 private const val TRANSLATE_ATTEMPT_TIMEOUT_MS = 75_000L
-private const val GEMINI_TEXT_SKIP_MS = 10 * 60_000L
 /** This many batches refused by Google's content filter before any was translated: the rest of the video is not sent. */
 private const val REFUSED_BATCHES_STOP = 3

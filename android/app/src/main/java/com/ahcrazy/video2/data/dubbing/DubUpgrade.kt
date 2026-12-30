@@ -83,6 +83,8 @@ class DubUpgradeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 try {
                     // No quota left tonight: the next video would find the same, so stop and try again at the next run.
                     if (HeadlessDub.run(ctx, id, upgrade = true) == HeadlessDub.UPGRADE_NOTHING) break
+                } catch (_: DubAlreadyRunning) {
+                    // A normal dub owns these files: do not overwrite its takes or progress.
                 } catch (e: CancellationException) {
                     DiagLog.log("dub", "dub upgrade of $id stopped by Android (${KeepAlive.stopReasonText(this)})")
                     throw e

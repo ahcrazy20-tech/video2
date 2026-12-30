@@ -180,7 +180,10 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     var offlineEngine by remember { mutableStateOf<com.ahcrazy.video2.data.dubbing.SupertonicVoice?>(null) }
     // A dub started earlier (sheet closed, app in the background) is still running: show its progress here.
     val backgroundProgress by com.ahcrazy.video2.data.dubbing.DubBackground.progress.collectAsState()
+    val runningDubs by com.ahcrazy.video2.data.dubbing.DubBackground.running.collectAsState()
+    val queuedDubs by com.ahcrazy.video2.data.dubbing.DubBackground.queued.collectAsState()
     val shownProgress = progress ?: backgroundProgress[video.id]?.let { DubProgress(it.done, it.total) }
+        ?: if (video.id in runningDubs) DubProgress(0, source?.plan?.lines?.size ?: 1) else null
 
     fun resetGeminiRouting() {
         geminiApi = null
@@ -477,7 +480,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
 
     fun startPreview(pick: suspend (DubSource) -> DubSelection) {
         val sampleSource = source ?: return
-        if (loading || preview != DubPreview.IDLE || progress != null) return
+        if (loading || preview != DubPreview.IDLE || progress != null || com.ahcrazy.video2.data.dubbing.DubBackground.isRunning(video.id)) return
         notice = null
         preview = DubPreview.PREPARING
         previewJob = scope.launch {
@@ -495,7 +498,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     /** Resume / "retry skipped scenes": runs only the analysis (finished parts and scenes are reused) and shows what happened. */
     fun startGeminiAnalysis(options: GeminiOptions, retrySkipped: Boolean) {
         val captions = source ?: return
-        if (loading || preview != DubPreview.IDLE || progress != null) return
+        if (loading || preview != DubPreview.IDLE || progress != null || com.ahcrazy.video2.data.dubbing.DubBackground.isRunning(video.id)) return
         notice = null
         lastRun = if (retrySkipped) GeminiRunKind.RETRY_SKIPPED else GeminiRunKind.RESUME
         attempts = emptyList()
@@ -531,11 +534,12 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         geminiRendering = gemini
         val log = if (gemini) DubResume.forVideo(ctx, video.id) else null
         val keepKey = "dub:${video.id}"
-        KeepAlive.acquire(ctx, keepKey, if (ar) "جارٍ توليد الدبلجة في الخلفية" else "Generating the dub in the background")
-        // If Android kills the app mid-dub, this alarm wakes a fresh process that offers to carry on.
-        com.ahcrazy.video2.data.dubbing.DubWatchdog.arm(ctx, video.id, video.title)
-        renderJob = com.ahcrazy.video2.data.dubbing.DubBackground.start(video.id) {
+        renderJob = com.ahcrazy.video2.data.dubbing.DubBackground.start(video.id, onNotStarted = {
+            progress = null; geminiRendering = false; geminiStage = null
+        }) {
             try {
+                KeepAlive.acquire(ctx, keepKey, if (ar) "جارٍ توليد الدبلجة في الخلفية" else "Generating the dub in the background")
+                com.ahcrazy.video2.data.dubbing.DubWatchdog.arm(ctx, video.id, video.title)
                 pending?.join()
                 // Lines that cannot be spoken in their slot are reworded shorter first (the subtitles are untouched).
                 val localOnly = gemini && com.ahcrazy.video2.data.dubbing.OfflineNow.isFor(video.id) && com.ahcrazy.video2.data.dubbing.SupertonicModel.isReady(ctx)
@@ -652,7 +656,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     }
 
     // Review studio: hear or redo a single line (costs one speech request only when that line isn't saved yet).
-    val studio = geminiSession?.let { session ->
+    val studio = geminiSession?.takeUnless { video.id in runningDubs }?.let { session ->
         LineStudio(
             saved = { options, line -> session.speechSaved(options, line) },
             canRegenerate = session::canRegenerate,
@@ -673,7 +677,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = V2.Card,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         DubbingPanel(video.title, ar, DubbingPanelState(source, catalog, loading, listOfNotNull(sourceError),
-            preview, shownProgress, notice, azureConfigured, androidError,
+            preview, shownProgress, if (video.id in queuedDubs) DubNotice(if (ar) "في طابور الدبلجة، هتبدأ لما المهمة الحالية تخلص." else "Queued until the current dub finishes.") else notice, azureConfigured, androidError,
             GeminiPanelState(geminiConfigured, geminiInputError, geminiSession?.direction, geminiStage, geminiKeyError, alternates, waiting,
                 route, keyNote, usingGroq, groqWait, resumed, analysisRestored, geminiKeyCount, groqReady, savedSteps, overloaded,
                 attempts, lastRun != null && notice?.failed == true, lanePanel, keyInfos, studio)),

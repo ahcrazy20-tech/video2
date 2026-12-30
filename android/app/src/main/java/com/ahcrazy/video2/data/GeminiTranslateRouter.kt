@@ -12,6 +12,7 @@ import com.ahcrazy.video2.data.dubbing.GeminiRest
 import com.ahcrazy.video2.data.dubbing.GeminiQuotaKind
 import com.ahcrazy.video2.data.dubbing.geminiQuota
 import com.ahcrazy.video2.data.dubbing.nextGeminiDailyReset
+import com.ahcrazy.video2.core.tasks.GeminiRequestGate
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -108,6 +109,7 @@ class GeminiTranslateRouter internal constructor(
     private val patient: Boolean = false,
     /** Models that keep failing wait at the end of the line instead of costing a try on every key (see [ModelBench]). */
     private val bench: ModelBench = ModelBench(),
+    private val requestGate: GeminiRequestGate? = null,
 ) {
     private val lock = Any()
     private val cooling = HashMap<Pair<Int, String>, Long>()
@@ -220,18 +222,53 @@ class GeminiTranslateRouter internal constructor(
             check()
             val budget = ledger()
             val slot = slotKey(pick.key)
-            if (budget != null && !budget.reserve(stage, slot, pick.model)) continue
+            val gate = requestGate
+            var ticket: GeminiRequestGate.Ticket? = null
+            var reserved = false
+            var cooldown = 0L
             var outcome: UsageOutcome? = null
             val reply = try {
+                if (gate != null) {
+                    val peers = (budget?.peers?.invoke(slot).orEmpty() + slot).toSet()
+                    val start = System.nanoTime()
+                    var shown = false
+                    while (ticket == null) {
+                        check()
+                        if (!usable(pick.key, pick.model)) break
+                        ticket = gate.tryEnter(peers, pick.model, voice = false, spacingMs = paceMs)
+                        if (ticket == null) {
+                            if ((System.nanoTime() - start) / 1_000_000 >= maxWaitMs) throw GeminiUnavailableException("shared request queue")
+                            if (!shown) {
+                                onEvent(GeminiTranslateEvent.Waiting(1, pick.key + 1, keyCount, pick.model, busy = false, reason = TaskWait.PACING))
+                                shown = true
+                            }
+                            sleep(250L)
+                        }
+                    }
+                    if (ticket == null) continue
+                    if (shown) onEvent(GeminiTranslateEvent.Using(pick.key + 1, keyCount, pick.model))
+                }
+                check()
+                if (gate != null && !usable(pick.key, pick.model)) continue
+                if (budget != null) {
+                    if (!budget.reserve(stage, slot, pick.model)) continue
+                    reserved = true
+                }
                 call(secrets[pick.key], pick.model).also { result ->
                     outcome = when {
                         result is GeminiAttempt.Text || (result as? GeminiAttempt.Error)?.blocked == true -> UsageOutcome.OK
                         (result as? GeminiAttempt.Error)?.status == 429 -> UsageOutcome.LIMITED
                         else -> UsageOutcome.ERROR
                     }
+                    if (result is GeminiAttempt.Error && result.status == 429 && gate != null) {
+                        val quota = geminiQuota(errorDetails(result.body), result.retryAfterMs)
+                        if (quota.kind == GeminiQuotaKind.SHORT)
+                            cooldown = (quota.waitMs ?: result.retryAfterMs ?: 60_000L) + MARGIN_MS
+                    }
                 }
             } finally {
-                budget?.settle(stage, slot, pick.model, outcome)
+                try { if (reserved) budget?.settle(stage, slot, pick.model, outcome) }
+                finally { ticket?.let { gate?.leave(it, cooldown) } }
             }
             val refused = (reply as? GeminiAttempt.Error)?.blocked == true
             (reply as? GeminiAttempt.Error)?.let { ledger()?.noteError(stage, slotKey(pick.key), pick.model, errorNote(it)) }

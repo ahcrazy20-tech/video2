@@ -45,13 +45,13 @@ internal object OneTapDub {
         if (DubBackground.isRunning(videoId)) return OneTapResult.ALREADY_RUNNING
         val options = HeadlessOptions.load(ctx) ?: return OneTapResult.NEEDS_FIRST_DUB
         val key = "dub:$videoId"
-        KeepAlive.acquire(ctx, key, "جارٍ دبلجة «${video.title}» في الخلفية")
-        DubWatchdog.arm(ctx, videoId, video.title)
         DubBackground.start(videoId) {
             try {
+                KeepAlive.acquire(ctx, key, "جارٍ دبلجة «${video.title}» في الخلفية")
+                DubWatchdog.arm(ctx, videoId, video.title)
                 DiagLog.log("dub", "one-tap dub of $videoId started (captions ${if (OneTapPlan.needsTranslation(video.subtitleFiles) { File(it).isFile }) "needed" else "ready"})")
                 ensureCaptions(app, video, options.egyptianArabic)
-                HeadlessDub.run(ctx, videoId)
+                HeadlessDub.runOwned(ctx, videoId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CaptionsStopped) {
@@ -72,7 +72,7 @@ internal object OneTapDub {
     private suspend fun ensureCaptions(app: Video2Application, video: SavedVideo, egyptian: Boolean) {
         if (!OneTapPlan.needsTranslation(video.subtitleFiles) { File(it).isFile }) return
         val target = SubLang.of(video.subtitleTargetLang).takeIf { it != SubLang.AUTO } ?: SubLang.AR
-        val existing = app.translations.jobs.value.firstOrNull { it.videoId == video.id && it.phase !in finished }
+        val existing = app.translations.jobs.value.firstOrNull { it.videoId == video.id && it.targetLang == target.code && it.phase !in finished }
         val job = existing ?: withContext(Dispatchers.IO) {
             app.translations.start(video.id, SubLang.AUTO, target, STTProvider.AUTO, RefinerProvider.AUTO, TranslatorProvider.AUTO,
                 style = ArabicStyle.of(OneTapPlan.arabicStyleId(egyptian)))

@@ -33,3 +33,12 @@ internal fun GeminiTranslateEvent.Waiting.description(ar: Boolean): String {
     val engine = if (reason == TaskWait.PARKED) "Gemini" else model
     return "$engine · $why · " + if (ar) "$seconds ثانية" else "${seconds}s"
 }
+
+/** Matching active requests are the same work, not a second paid transcription/translation. */
+internal fun TranslationJob.sameCloudRequest(other: TranslationJob): Boolean =
+    mode == TranslationMode.CLOUD && other.mode == TranslationMode.CLOUD &&
+        videoId == other.videoId && sourceLang == other.sourceLang && targetLang == other.targetLang &&
+        sttProvider == other.sttProvider && refinerProvider == other.refinerProvider &&
+        translatorProvider == other.translatorProvider && arabicStyle == other.arabicStyle &&
+        offlineSpeechModel == other.offlineSpeechModel && offlineFastSpeech == other.offlineFastSpeech &&
+        offlinePreset == other.offlinePreset
