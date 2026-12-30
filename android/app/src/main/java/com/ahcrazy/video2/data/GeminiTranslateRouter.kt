@@ -267,8 +267,8 @@ class GeminiTranslateRouter internal constructor(
                     }
                 }
             } finally {
-                if (reserved) budget?.settle(stage, slot, pick.model, outcome)
-                ticket?.let { gate?.leave(it, cooldown) }
+                try { if (reserved) budget?.settle(stage, slot, pick.model, outcome) }
+                finally { ticket?.let { gate?.leave(it, cooldown) } }
             }
             val refused = (reply as? GeminiAttempt.Error)?.blocked == true
             (reply as? GeminiAttempt.Error)?.let { ledger()?.noteError(stage, slotKey(pick.key), pick.model, errorNote(it)) }

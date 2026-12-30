@@ -35,7 +35,7 @@ android {
         targetSdk = 34
         // CI passes VERSION_CODE (its run number) so every published build is newer than the last; the in-app updater compares it
         versionCode = (System.getenv("VERSION_CODE")?.toIntOrNull() ?: 29)
-        versionName = "2.12.0"
+        versionName = "2.11.0"
         // The commit this APK was built from, shown in Settings.
         buildConfigField("String", "BUILD_REF", "\"${System.getenv("GITHUB_SHA")?.take(7) ?: "local"}\"")
         // Keep the same ABI as the existing offline APK. The Moonshine AAR also

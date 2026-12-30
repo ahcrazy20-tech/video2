@@ -411,8 +411,8 @@ internal class GeminiDubApi(private val config: GeminiDubConfig, private val htt
             l.noteError(stage, slot, model.id, e.issue.name)
             throw e
         } finally {
-            if (reserved) l.settle(stage, slot, model.id, outcome)
-            ticket?.let { gate?.leave(it, cooldown) }
+            try { if (reserved) l.settle(stage, slot, model.id, outcome) }
+            finally { ticket?.let { gate?.leave(it, cooldown) } }
         }
     }
 
