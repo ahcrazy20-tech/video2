@@ -352,6 +352,7 @@ private fun providerName(provider: String?) = when (provider) {
     DubProvider.GEMINI.id -> "Gemini"
     DubProvider.AZURE.id -> "Azure"
     DubProvider.ANDROID.id -> "Android"
+    DubProvider.SUPERTONIC.id -> "Supertonic 3"
     null, "" -> "—"
     else -> provider
 }

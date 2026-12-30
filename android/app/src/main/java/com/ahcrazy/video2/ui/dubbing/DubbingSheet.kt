@@ -181,6 +181,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     // A dub started earlier (sheet closed, app in the background) is still running: show its progress here.
     val backgroundProgress by com.ahcrazy.video2.data.dubbing.DubBackground.progress.collectAsState()
     val runningDubs by com.ahcrazy.video2.data.dubbing.DubBackground.running.collectAsState()
+    val runningProviders by com.ahcrazy.video2.data.dubbing.DubBackground.providers.collectAsState()
     val queuedDubs by com.ahcrazy.video2.data.dubbing.DubBackground.queued.collectAsState()
     val shownProgress = progress ?: backgroundProgress[video.id]?.let { DubProgress(it.done, it.total) }
         ?: if (video.id in runningDubs) DubProgress(0, source?.plan?.lines?.size ?: 1) else null
@@ -240,6 +241,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     suspend fun selection(voice: DubVoice, engine: String?): DubSelection = when (voice.provider) {
         DubProvider.ANDROID -> DubSelection.Device(voice, engine)
         DubProvider.AZURE -> DubSelection.Azure(voice, loadAzureDubConfig(app.settings))
+        DubProvider.SUPERTONIC -> DubSelection.NeuralLocal(voice)
         DubProvider.GEMINI -> throw DubFailure(DubIssue.GEMINI_SETUP)
     }
     suspend fun geminiAnalysis(captions: DubSource, options: GeminiOptions, api: GeminiDubApi): GeminiDubSession {
@@ -523,7 +525,9 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         }
     }
 
-    fun startSave(gemini: Boolean = false, extraPick: (suspend (DubSource, String) -> DubSelection)? = null, pick: suspend (DubSource) -> DubSelection) {
+    fun startSave(gemini: Boolean = false, extraPick: (suspend (DubSource, String) -> DubSelection)? = null,
+                  speechProvider: DubProvider = if (gemini) DubProvider.GEMINI else DubProvider.ANDROID,
+                  localVoice: Boolean = false, pick: suspend (DubSource) -> DubSelection) {
         val snapshot = sourceVideo ?: return
         val loadedCaptions = source ?: return
         if (loading || progress != null || com.ahcrazy.video2.data.dubbing.DubBackground.isRunning(video.id) || (gemini && preview != DubPreview.IDLE)) return
@@ -538,11 +542,12 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             progress = null; geminiRendering = false; geminiStage = null
         }) {
             try {
+                com.ahcrazy.video2.data.dubbing.DubBackground.reportProvider(video.id, speechProvider)
                 KeepAlive.acquire(ctx, keepKey, if (ar) "جارٍ توليد الدبلجة في الخلفية" else "Generating the dub in the background")
                 com.ahcrazy.video2.data.dubbing.DubWatchdog.arm(ctx, video.id, video.title)
                 pending?.join()
                 // Lines that cannot be spoken in their slot are reworded shorter first (the subtitles are untouched).
-                val localOnly = gemini && com.ahcrazy.video2.data.dubbing.OfflineNow.isFor(video.id) && com.ahcrazy.video2.data.dubbing.SupertonicModel.isReady(ctx)
+                val localOnly = localVoice || (gemini && com.ahcrazy.video2.data.dubbing.OfflineNow.isFor(video.id) && com.ahcrazy.video2.data.dubbing.SupertonicModel.isReady(ctx))
                 // A language model that never answers (all keys resting, no internet) must not hold the dub: after a few minutes the saved
                 // wording is used. A fully local dub has no model to write numbers out, so the shared step does it (lengths = spoken lengths).
                 val captions = com.ahcrazy.video2.data.dubbing.DubSteps.wording(ctx, app, video, loadedCaptions, online = !localOnly, spellNumbers = localOnly) { step ->
@@ -637,11 +642,13 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 if (gemini) com.ahcrazy.video2.data.dubbing.DubAutoResume.advance(ctx)
             } catch (e: CancellationException) {
                 withContext(NonCancellable + Dispatchers.IO) { log?.recordState(DubRunState.PAUSED) }
-                notice = DubNotice(if (ar) "توليد الدبلجة اتوقف." else "Dubbing stopped.")
+                notice = DubNotice(if (localVoice) {
+                    if (ar) "الدبلجة اتوقفت. ابدأ بنفس الصوت لاستعادة المقاطع المحفوظة." else "Dubbing stopped. Start with the same voice to reuse saved takes."
+                } else if (ar) "توليد الدبلجة اتوقف." else "Dubbing stopped.")
                 throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.IO) { log?.recordState(DubRunState.FAILED, (e as? DubFailure)?.issue?.name) }
-                notice = errorNotice(e)
+                notice = errorNotice(e).let { if (localVoice) it.copy(text = it.text + if (ar) "\nابدأ بنفس الصوت لاستعادة المقاطع المحلية المحفوظة." else "\nStart with the same voice to reuse saved local takes.") else it }
                 // Nobody may be looking at the sheet: say it in a notification too (shown only when the app is not on screen).
                 com.ahcrazy.video2.data.JobNotifier.dubStopped(ctx, snapshot, notice?.text.orEmpty())
             }
@@ -680,7 +687,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             preview, shownProgress, if (video.id in queuedDubs) DubNotice(if (ar) "في طابور الدبلجة، هتبدأ لما المهمة الحالية تخلص." else "Queued until the current dub finishes.") else notice, azureConfigured, androidError,
             GeminiPanelState(geminiConfigured, geminiInputError, geminiSession?.direction, geminiStage, geminiKeyError, alternates, waiting,
                 route, keyNote, usingGroq, groqWait, resumed, analysisRestored, geminiKeyCount, groqReady, savedSteps, overloaded,
-                attempts, lastRun != null && notice?.failed == true, lanePanel, keyInfos, studio)),
+                attempts, lastRun != null && notice?.failed == true, lanePanel, keyInfos, studio),
+            activeProvider = runningProviders[video.id]),
             onPreview = { voice ->
                 val engine = catalog?.preferredEngine
                 startPreview { selection(voice, engine) }
@@ -688,7 +696,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             onStopPreview = { previewJob?.cancel() },
             onSave = { voice ->
                 val engine = catalog?.preferredEngine
-                startSave { selection(voice, engine) }
+                startSave(speechProvider = voice.provider, localVoice = !voice.network) { selection(voice, engine) }
             },
             onCancelSave = { renderJob?.cancel(); com.ahcrazy.video2.data.dubbing.DubBackground.cancel(video.id) },
             onChoiceChanged = { previewJob?.cancel(); notice = null },

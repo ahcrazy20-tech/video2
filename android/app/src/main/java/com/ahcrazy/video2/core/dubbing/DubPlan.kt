@@ -86,7 +86,7 @@ internal fun planDub(cues: List<SubCue>, videoDurationSec: Double? = null): DubP
     return DubPlan(lines, maxOf(lines.maxOf { it.end }, (duration * DUB_SAMPLE_RATE).roundToLong()), repaired = repaired, skipped = skipped)
 }
 
-internal enum class DubProvider(val id: String) { ANDROID("android-tts"), AZURE("azure-neural"), GEMINI("gemini-scene") }
+internal enum class DubProvider(val id: String) { ANDROID("android-tts"), AZURE("azure-neural"), GEMINI("gemini-scene"), SUPERTONIC("supertonic-local") }
 
 internal data class DubVoice(val id: String, val tag: String, val network: Boolean, val needsDownload: Boolean,
                             val quality: Int, val latency: Int, val provider: DubProvider = DubProvider.ANDROID,

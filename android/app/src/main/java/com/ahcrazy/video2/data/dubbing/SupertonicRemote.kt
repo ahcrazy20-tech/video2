@@ -82,9 +82,12 @@ internal class SupertonicService : Service() {
     override fun onBind(intent: Intent?): IBinder = messenger.binder
 
     override fun onDestroy() {
-        runCatching { engine?.close() }
-        runCatching { embedder?.close() }
-        thread.quitSafely()
+        // Closing ONNX can wait for a native inference. Never hold the voice service main thread there.
+        handler.post {
+            runCatching { engine?.close() }
+            runCatching { embedder?.close() }
+            thread.quitSafely()
+        }
         super.onDestroy()
     }
 
@@ -146,9 +149,22 @@ internal open class OnnxRemote(context: Context) : AutoCloseable {
         result = null
         pending = id to latch
         val message = Message.obtain(null, what, id, 0).apply { replyTo = replies; this.data = data }
+        // A living but wedged voice process is not a disconnect. Bound the wait as well as polling cancellation.
+        val timeoutMs = if (what == SupertonicService.MSG_SPEAK) 120_000L else 60_000L
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         try {
             (service ?: throw SupertonicProcessDied()).send(message)
-            while (!latch.await(250, TimeUnit.MILLISECONDS)) check()
+            while (!latch.await(250, TimeUnit.MILLISECONDS)) {
+                check()
+                if (System.nanoTime() - deadline >= 0) {
+                    died = true // this connection is no longer usable: a late reply must not satisfy a later request
+                    if (what == SupertonicService.MSG_SPEAK) {
+                        val next = SupertonicSafety.escalate(app)
+                        DiagLog.log("dub", "local voice process did not reply in ${timeoutMs / 1000}s; next try uses safety level $next")
+                    } else DiagLog.log("dub", "local speaker model did not reply in ${timeoutMs / 1000}s")
+                    throw DubFailure(DubIssue.SYNTHESIS)
+                }
+            }
         } catch (e: android.os.RemoteException) {
             died = true
         } finally { pending = null }

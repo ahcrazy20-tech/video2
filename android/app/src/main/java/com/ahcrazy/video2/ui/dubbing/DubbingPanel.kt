@@ -31,6 +31,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +61,9 @@ import com.ahcrazy.video2.data.dubbing.GeminiStep
 import com.ahcrazy.video2.data.dubbing.GeminiTask
 import com.ahcrazy.video2.ui.theme.V2
 import com.ahcrazy.video2.ui.theme.GlowProgress
+import com.ahcrazy.video2.data.dubbing.SupertonicDownload
+import com.ahcrazy.video2.data.dubbing.SupertonicModel
+import com.ahcrazy.video2.data.dubbing.SupertonicText
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -70,6 +74,7 @@ internal data class DubbingPanelState(
     val source: DubSource?, val catalog: DubVoices?, val loading: Boolean = false, val loadErrors: List<String> = emptyList(),
     val preview: DubPreview = DubPreview.IDLE, val progress: DubProgress? = null, val notice: DubNotice? = null,
     val azureConfigured: Boolean = false, val androidError: String? = null, val gemini: GeminiPanelState = GeminiPanelState(),
+    val activeProvider: DubProvider? = null,
 )
 
 private enum class Picker { PROVIDER, LANGUAGE, DIALECT, VOICE }
@@ -96,13 +101,21 @@ internal fun DubbingPanel(
     multi: MultiLangState = MultiLangState(),
     autoStart: Boolean = false,
 ) {
-    var provider by remember { mutableStateOf(initialProvider) }
+    var selectedProvider by remember { mutableStateOf(initialProvider) }
+    val provider = state.activeProvider?.takeIf { state.progress != null } ?: selectedProvider
+    LaunchedEffect(state.activeProvider) { state.activeProvider?.let { selectedProvider = it } }
+    val neuralLocal = provider == DubProvider.SUPERTONIC
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val download by SupertonicDownload.state.collectAsState()
+    val modelReady = remember(download, state.loading) { SupertonicModel.isReady(context) }
+    val neuralCatalog = remember(modelReady) { SupertonicText.catalog(modelReady) }
     val azure = provider == DubProvider.AZURE
     val gemini = provider == DubProvider.GEMINI
     val catalog = when (provider) {
         DubProvider.ANDROID -> state.catalog
         DubProvider.AZURE -> azureDubVoices
         DubProvider.GEMINI -> null
+        DubProvider.SUPERTONIC -> neuralCatalog
     }
     val source = state.source
     val preferred = remember(source?.language) {
@@ -205,6 +218,22 @@ internal fun DubbingPanel(
                     }
                 }
             }
+        } else if (neuralLocal) {
+            Text(if (ar) "١٠ أصوات عصبية على الجهاز. بدون Gemini أو إنترنت بعد التنزيل. العربية فصحى تقريباً؛ اسمع معاينة قبل البداية."
+                else "10 on-device neural voices. No Gemini or internet after download. Arabic is mostly standard; preview a voice before starting.",
+                style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+            if (!modelReady) {
+                if (download.running) {
+                    LinearProgressIndicator(progress = { download.done.toFloat() / SupertonicModel.totalBytes }, modifier = Modifier.fillMaxWidth())
+                    Text("${download.done / 1_000_000} / ${SupertonicModel.totalBytes / 1_000_000} MB", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = SupertonicDownload::cancel, enabled = !working) { Text(if (ar) "إيقاف التنزيل" else "Stop download") }
+                } else {
+                    Button(onClick = { SupertonicDownload.start(context) }, enabled = !working, modifier = Modifier.fillMaxWidth().testTag("dubbing.neural.download")) {
+                        Text(if (ar) "نزّل الأصوات العصبية (${SupertonicModel.totalBytes / 1_000_000} ميجا)" else "Download neural voices (${SupertonicModel.totalBytes / 1_000_000} MB)")
+                    }
+                    download.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = V2.Gold) }
+                }
+            }
         } else state.androidError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = V2.Danger) }
         state.loadErrors.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = V2.Danger) }
         if (catalog != null && !state.loading) {
@@ -300,7 +329,7 @@ internal fun DubbingPanel(
         state.progress?.let { p ->
             if (geminiStage == null) {
                 GlowProgress(p.done.toFloat() / p.total.coerceAtLeast(1), modifier = Modifier.fillMaxWidth())
-                val generating = if (ar) "جارٍ التوليد: ${p.done} / ${p.total}" else "Generating: ${p.done} / ${p.total}"
+                val generating = if (ar) "جارٍ التوليد: \u2066${p.done} / ${p.total}\u2069" else "Generating: ${p.done} / ${p.total}"
                 val model = state.gemini.alternates[GeminiTask.SPEECH] ?: GeminiTask.SPEECH.primary
                 val route = state.gemini.route?.takeIf { it.task == GeminiTask.SPEECH }
                 val engine = when {
@@ -308,7 +337,8 @@ internal fun DubbingPanel(
                     route != null && route.keyCount > 1 -> (if (ar) "مفتاح ${route.keyIndex + 1}/${route.keyCount} · " else "key ${route.keyIndex + 1}/${route.keyCount} · ") + isolate(route.model.id)
                     else -> isolate((route?.model ?: model).id)
                 }
-                Text(if (gemini) "$generating · $engine" else generating, style = MaterialTheme.typography.bodySmall)
+                Text(if (gemini) "$generating · $engine" else "$generating · ${providerLabel(provider, ar)}", style = MaterialTheme.typography.bodySmall)
+                if (!gemini) LocalProgressDetail(p, ar)
             }
             OutlinedButton(onClick = onCancelSave, modifier = Modifier.fillMaxWidth().testTag("dubbing.cancel")) {
                 Text(if (ar) "إيقاف التوليد" else "Cancel generation")
@@ -391,12 +421,13 @@ internal fun DubbingPanel(
                 DubProvider.ANDROID -> if (ar) "نفس الأصوات المثبّتة أو المتاحة في محرّك جهازك." else "Voices listed by your Android speech engine."
                 DubProvider.AZURE -> if (ar) "سلمى وشاكر بالمصري، وأصوات تانية. يحتاج نت ومفتاح Speech." else "Egyptian Arabic and other voices. Needs internet and a Speech key."
                 DubProvider.GEMINI -> if (ar) "أصوات تلقائية حسب المتحدث والنبرة. يحتاج مفتاح Gemini." else "Automatic casting and expressive delivery. Needs a Gemini API key."
+                DubProvider.SUPERTONIC -> if (ar) "أصوات عصبية محلية · ٥ رجال و٥ نساء · تنزيل مرة واحدة." else "On-device neural voices · 5 men and 5 women · one-time download."
             })
         }, provider.id, { picker = null }) { id ->
             val next = DubProvider.entries.first { it.id == id }
             if (provider != next) {
                 if (gemini && geminiOptions.allowModelFallback) onGeminiFallbackChange()
-                provider = next; dialectOverride = null; voiceOverride = null; allowNetwork = false
+                selectedProvider = next; dialectOverride = null; voiceOverride = null; allowNetwork = false
                 onChoiceChanged()
             }
             picker = null
@@ -487,6 +518,7 @@ private fun providerLabel(provider: DubProvider, ar: Boolean) = when (provider) 
     DubProvider.ANDROID -> if (ar) "أصوات Android" else "Android voices"
     DubProvider.AZURE -> if (ar) "صوت طبيعي · Azure Neural" else "Natural voice · Azure Neural"
     DubProvider.GEMINI -> if (ar) "دبلجة حسب المشهد · Gemini" else "Scene dubbing · Gemini"
+    DubProvider.SUPERTONIC -> if (ar) "أصوات عصبية محلية · Supertonic" else "Offline neural voices · Supertonic"
 }
 
 private fun voiceLabel(voice: DubVoice, ar: Boolean) = (if (ar) voice.labelAr else voice.label) ?: isolate(voice.id)
@@ -504,4 +536,28 @@ private fun voiceAvailability(voice: DubVoice, ar: Boolean): String = when {
     voice.needsDownload -> if (ar) "محتاج تنزيل" else "Download needed"
     voice.network -> if (ar) "يحتاج إنترنت" else "Needs internet"
     else -> if (ar) "جاهز على الجهاز" else "Ready on device"
+}
+
+/** The count is cue processing, not a guarantee of successful synthesis. Estimate only from observed progress. */
+@Composable
+private fun LocalProgressDetail(progress: DubProgress, ar: Boolean) {
+    val started = remember { android.os.SystemClock.elapsedRealtime() }
+    val initial = remember { progress.done }
+    val lastMoved = remember(progress.done, progress.total) { android.os.SystemClock.elapsedRealtime() }
+    var now by remember { mutableStateOf(started) }
+    LaunchedEffect(Unit) {
+        while (true) { delay(1_000); now = android.os.SystemClock.elapsedRealtime() }
+    }
+    val idle = ((now - lastMoved).coerceAtLeast(0) / 1000)
+    val observed = progress.done - initial
+    val seconds = (now - started).coerceAtLeast(1) / 1000.0
+    if (idle >= 30 && progress.done < progress.total) {
+        Text(if (ar) "آخر تقدم من $idle ثانية؛ في انتظار المحرك أو معالجة السطر." else "No progress for $idle seconds; waiting on the engine or cue processing.",
+            style = MaterialTheme.typography.bodySmall, color = V2.Gold)
+    } else if (observed >= 4 && seconds >= 2 && progress.done < progress.total) {
+        val left = ((progress.total - progress.done) * seconds / observed / 60).toInt().coerceAtLeast(1)
+        val perMinute = (observed * 60.0 / seconds).toInt()
+        Text(if (ar) "سرعة تقريبية: $perMinute سطر/دقيقة · متبقي حوالي $left دقيقة" else "Approx. $perMinute cues/min · about $left min remaining",
+            style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+    }
 }
