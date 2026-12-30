@@ -57,7 +57,7 @@ internal class SpeedTest(private val context: Context, private val models: Offli
 
     /** Returns false when another offline task is already running. */
     fun start(video: SavedVideo, speech: OfflineModel): Boolean {
-        require(speech in OfflineModel.speechModels && !speech.isMoonshine)
+        require(speech in OfflineModel.speechModels && !speech.isMoonshine && !speech.isQwen)
         val translators = listOf(OfflineModel.FIREFOX_EN_AR, OfflineModel.HYMT_LITE)
             .filter { model -> model.requiredBundles.all { models.ready(it) && models.compatible(it) } }
         val previous = _state.value.report

@@ -1,4 +1,7 @@
 import java.util.zip.ZipFile
+import java.io.File
+import java.net.URI
+import java.security.MessageDigest
 import org.gradle.api.tasks.testing.TestDescriptor
 import org.gradle.api.tasks.testing.TestListener
 import org.gradle.api.tasks.testing.TestResult
@@ -14,6 +17,39 @@ val offlineNotices = layout.buildDirectory.dir("generated/offline/assets")
 // The full ONNX Runtime library, extracted from its AAR so the app's own jniLibs (which win over library copies) carry it.
 // Moonshine bundles a reduced libonnxruntime.so of the same version that cannot load .onnx models.
 val ortLibs = layout.buildDirectory.dir("generated/ort/jniLibs")
+val sherpaAar = layout.buildDirectory.file("pinned/sherpa-onnx-static-2.0.4.aar")
+val fetchSherpaAar by tasks.registering {
+    outputs.file(sherpaAar)
+    doLast {
+        val dest = sherpaAar.get().asFile
+        dest.parentFile.mkdirs()
+        val temp = File(dest.parentFile, dest.name + ".tmp")
+        val url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
+        val digest = MessageDigest.getInstance("SHA-256")
+        try {
+            val connection = URI(url).toURL().openConnection().apply {
+                connectTimeout = 30000
+                readTimeout = 60000
+            }
+            connection.getInputStream().use { input ->
+                temp.outputStream().use { output -> input.copyTo(output) }
+            }
+            check(temp.length() == 42076452L) { "Unexpected Sherpa AAR size" }
+            temp.inputStream().use { input ->
+                val buffer = ByteArray(262144)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    digest.update(buffer, 0, n)
+                }
+            }
+            check(digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) } ==
+                "0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087") { "Sherpa checksum mismatch" }
+            check(temp.renameTo(dest)) { "Could not install Sherpa AAR" }
+        } finally { temp.delete() }
+    }
+}
+val sherpaDependency = files(sherpaAar).builtBy(fetchSherpaAar)
 val ortAar by configurations.creating { isCanBeConsumed = false; isCanBeResolved = true }
 // A local/release operator can use the original signing key without putting it in the repo.
 // Unconfigured CI still uses its own debug signing key; that is not an upgrade guarantee.
@@ -147,7 +183,7 @@ val verifyOfflineDebugApk by tasks.registering {
                     "${apk.name} is missing the on-device $engine runtime"
                 }
             }
-            for (engine in listOf("foxlet", "moonshine-jni")) {
+            for (engine in listOf("foxlet", "moonshine-jni", "sherpa-onnx-jni")) {
                 check(zip.getEntry("lib/arm64-v8a/lib$engine.so") != null) { "${apk.name} is missing the $engine runtime" }
             }
             check(zip.getEntry("assets/licenses/foxlet-THIRD-PARTY.txt") != null) { "Missing Foxlet notices" }
@@ -169,6 +205,8 @@ val verifyOfflineDebugApk by tasks.registering {
 tasks.matching { it.name == "assembleDebug" }.configureEach { dependsOn(verifyOfflineDebugApk) }
 
 dependencies {
+    implementation(sherpaDependency)
+    implementation("org.apache.commons:commons-compress:1.27.1")
     implementation(libs.androidx.core.ktx)
     // Installs the baseline profile (src/main/baseline-prof.txt) on the first run of a sideloaded build; Play does this by itself.
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")

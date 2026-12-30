@@ -317,7 +317,7 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
     val offline = mode == TranslationMode.ON_DEVICE
     val canGate = supportsSilenceGate(source.code, speech)
     val silenceGate = canGate && gateRequested
-    val vulkan = remember(app) { app.offlineModels.supportsVulkan() } && !speech.isMoonshine
+    val vulkan = remember(app) { app.offlineModels.supportsVulkan() } && !speech.isMoonshine && !speech.isQwen
     val overlap = remember(app, speech, localTranslator) { app.offlineModels.supportsOverlap(speech, localTranslator) }
     val profiles = if (overlap) OfflinePreset.entries else if (vulkan) listOf(OfflinePreset.CPU, OfflinePreset.VULKAN) else listOf(OfflinePreset.CPU)
     val effective = preset.takeIf { it in profiles } ?: if (vulkan) OfflinePreset.VULKAN else OfflinePreset.CPU
@@ -385,7 +385,7 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
                             OutlinedButton(onClick = {
                                 source = language
                                 target = SubLang.AR
-                                if (speech.isMoonshine || !app.offlineModels.ready(speech)) speech = OfflineModel.WHISPER_SMALL_Q5
+                                if (speech.isMoonshine || speech.isQwen || !app.offlineModels.ready(speech)) speech = OfflineModel.WHISPER_SMALL_Q5
                                 localTranslator = route
                                 fastSpeech = false
                                 gateRequested = true
@@ -404,7 +404,7 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
                     }
                     fun fasterPath(model: OfflineModel, mt: OfflineModel) = when {
                         app.offlineModels.supportsOverlap(model, mt) -> OfflinePreset.OVERLAP
-                        !model.isMoonshine && app.offlineModels.supportsVulkan() -> OfflinePreset.VULKAN
+                        !model.isMoonshine && !model.isQwen && app.offlineModels.supportsVulkan() -> OfflinePreset.VULKAN
                         else -> OfflinePreset.CPU
                     }
                     OutlinedButton(onClick = {
@@ -462,6 +462,7 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
                     }, color = V2.TextDim, fontSize = 12.sp)
                     if (vulkan && !overlap) Text(if (ar) "التداخل متاح مع Small أو Medium Q5 أو Turbo + مترجم 1.8B وعلى جهاز برام كافية." else
                         "Overlap requires Small, Medium Q5 or Turbo, the 1.8B translator, and sufficient device RAM.", color = V2.TextDim, fontSize = 11.sp)
+                    if (speech.isQwen) Text(if (ar) "Qwen تجريبي: اختر لغة المصدر يدويًا. توقيت فترات الكلام تقريبي، مش توقيت الكلمات." else "Experimental Qwen: select the source language manually. Speech-span timing, not word timing.", color = V2.Gold, fontSize = 12.sp)
                     if (!pairSupported) Text(OfflineIssue.FAST_PAIR.text(ar), color = V2.Gold, fontSize = 12.sp)
                     if (manifest) Text(if (ar) "قوائم DASH للتشغيل بس. اختار فيديو أو صوت محفوظ." else "DASH playlists are playback only. Choose a saved video or audio file.",
                         color = V2.Gold, fontSize = 12.sp)
@@ -512,7 +513,7 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
                     }
                 }, modifier = Modifier.fillMaxWidth(), enabled = if (offline) (ready && work == null && !manifest && compatible && pairSupported)
                         else (stt != STTProvider.LOCAL || (work == null && !manifest && (speech.takeIf { !it.isMoonshine } ?: OfflineModel.WHISPER_MEDIUM_Q5).let {
-                            app.offlineModels.ready(it) && app.offlineModels.compatible(it) }))) {
+                            it.requiredBundles.all { m -> app.offlineModels.ready(m) && app.offlineModels.compatible(m) } && (!it.isQwen || source.code in com.ahcrazy.video2.data.offline.qwenSourceNames) }))) {
                     Text(if (offline) { if (ar) "ابدأ على الجهاز" else "Start on device" } else { if (ar) "ابدأ بالسحابة" else "Start in cloud" })
                 }
             }
@@ -538,6 +539,7 @@ private fun OfflineModelPanel(
     SectionTitle(if (ar) "الموديلات المحلية" else "Local models")
     PickerRow(if (ar) "موديل التفريغ" else "Speech model", speech, OfflineModel.speechModels, {
         val hint = when (it) {
+            OfflineModel.QWEN3_ASR_06 -> if (ar) "تجريبي · CPU · حدد لغة المصدر" else "Experimental · CPU · select source language"
             OfflineModel.MOONSHINE_EN -> if (ar) "إنجليزي فقط · تجريبي" else "English only · experimental"
             OfflineModel.WHISPER_SMALL_Q5 -> if (ar) "الأخف · للكلام الواضح" else "Lightest · clear speech"
             OfflineModel.WHISPER_MEDIUM_Q5 -> if (ar) "أخف · للصوت الواضح" else "Smaller · clear speech"

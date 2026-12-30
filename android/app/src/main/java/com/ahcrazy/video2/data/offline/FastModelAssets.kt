@@ -51,8 +51,8 @@ private fun firefox(name: String, attachment: String, bytes: Long, sha: String, 
     pinnedAsset(id, name, "$FIREFOX_CDN/$attachment", bytes, sha)
 
 internal fun supportsLocalPair(source: String, target: String, speech: OfflineModel, translator: OfflineModel): Boolean =
-    (!speech.isMoonshine || source == "en") &&
+    (!speech.isMoonshine || source == "en") && (!speech.isQwen || source in qwenSourceNames) &&
         (translator.firefoxSource?.let { it == source && target == "ar" } ?: true)
 
 internal fun supportsSilenceGate(source: String, speech: OfflineModel) =
-    source in hymtSourceLanguages && speech in OfflineModel.speechModels && !speech.isMoonshine
+    source in hymtSourceLanguages && speech in OfflineModel.speechModels && !speech.isMoonshine && !speech.isQwen

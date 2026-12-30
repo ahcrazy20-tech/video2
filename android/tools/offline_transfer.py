@@ -21,6 +21,8 @@ PACKAGE = "com.ahcrazy.video2"
 ROOTS = ("no_backup/offline-models", "files/Videos", "files/Thumbs", "files/Subtitles",
          "files/Dubbing", "files/Translations", "files/library.json")
 WEIGHTS = {
+    "qwen3-asr-06-int8-260325-393f8a14e2f5.tar.bz2": (878_702_423, "393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96"),
+    "silero-vad-62-2aa269b785ee.bin": (885_098, "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"),
     "whisper-medium-6c14d5adee5f.bin": (1_533_763_059, "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208"),
     "whisper-medium-q5-19fea4b380c3.bin": (539_212_467, "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f"),
     "hymt2-1p8b-q4-dc5f44fcf1fa.gguf": (1_133_080_448, "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699"),

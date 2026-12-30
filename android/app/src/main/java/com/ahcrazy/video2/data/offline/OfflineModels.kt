@@ -56,6 +56,10 @@ internal enum class OfflineModel(
         PinnedModel("$HYMT/Hy-MT2-7B-Q4_K_M.gguf", 4_624_648_896, "9f96256500f3fc1ab4d64336b58f52a949a95ad7516b0c229476eef782f9f77b"),
         "gguf", 7_168 * MIB, 3_072 * MIB),
     MOONSHINE_EN(MOONSHINE_ID, "Moonshine Small · English", moonshineAssets, 3_072 * MIB, 800 * MIB),
+    QWEN3_ASR_06("qwen3-asr-06-int8-260325", "Qwen3-ASR 0.6B · INT8 (experimental)",
+        PinnedModel("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2",
+            878_702_423, "393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96"),
+        "tar.bz2", 7_168 * MIB, 3_072 * MIB),
     FIREFOX_EN_AR(FIREFOX_ID, "Firefox Translations · EN → AR", firefoxAssets, 3_072 * MIB, 600 * MIB, minSdk = 28),
     FIREFOX_ES_AR(FIREFOX_ES_ID, "Firefox Translations · ES → EN → AR", firefoxSpanishAssets, 3_072 * MIB, 800 * MIB, minSdk = 28),
     FIREFOX_IT_AR(FIREFOX_IT_ID, "Firefox Translations · IT → EN → AR", firefoxItalianAssets, 3_072 * MIB, 800 * MIB, minSdk = 28),
@@ -71,6 +75,7 @@ internal enum class OfflineModel(
     val spec get() = assets.single().spec // The historical one-file weight pins.
     val installedName get() = if (isBundle) id else assets.single().name
     val publisherName get() = assets.single().importName
+    val isQwen get() = this == QWEN3_ASR_06
     val isMoonshine get() = this == MOONSHINE_EN
     val firefoxSource: String? get() = when (this) {
         FIREFOX_EN_AR -> "en"
@@ -80,19 +85,19 @@ internal enum class OfflineModel(
     }
     val isFirefox get() = firefoxSource != null
     val isFirefoxPivot get() = isFirefox && this != FIREFOX_EN_AR
-    val requiredBundles get() = if (isFirefoxPivot) listOf(this, FIREFOX_EN_AR) else listOf(this)
+    val requiredBundles get() = if (isFirefoxPivot) listOf(this, FIREFOX_EN_AR) else if (isQwen) listOf(this, SILERO_VAD) else listOf(this)
 
     val memoryIssue: OfflineIssue get() = when (this) {
-        WHISPER_SMALL_Q5, WHISPER_MEDIUM, WHISPER_MEDIUM_Q5, WHISPER_TURBO, MOONSHINE_EN, SILERO_VAD -> OfflineIssue.MEMORY
+        WHISPER_SMALL_Q5, WHISPER_MEDIUM, WHISPER_MEDIUM_Q5, WHISPER_TURBO, MOONSHINE_EN, QWEN3_ASR_06, SILERO_VAD -> OfflineIssue.MEMORY
         WHISPER_LARGE -> OfflineIssue.LARGE_MODEL_MEMORY
         HYMT_LITE, HYMT_Q4, FIREFOX_EN_AR, FIREFOX_ES_AR, FIREFOX_IT_AR -> OfflineIssue.TRANSLATOR_MEMORY
     }
 
-    val supportsFastSpeech get() = this in speechModels && this != WHISPER_LARGE && !isMoonshine
+    val supportsFastSpeech get() = this in speechModels && this != WHISPER_LARGE && !isMoonshine && !isQwen
     val supportsStreamingSpeech get() = this == WHISPER_SMALL_Q5 || this == WHISPER_MEDIUM_Q5 || this == WHISPER_TURBO
 
     companion object {
-        val speechModels = listOf(WHISPER_MEDIUM_Q5, WHISPER_TURBO, WHISPER_MEDIUM, WHISPER_LARGE, WHISPER_SMALL_Q5, MOONSHINE_EN)
+        val speechModels = listOf(WHISPER_MEDIUM_Q5, WHISPER_TURBO, WHISPER_MEDIUM, WHISPER_LARGE, WHISPER_SMALL_Q5, MOONSHINE_EN, QWEN3_ASR_06)
         val translators = listOf(HYMT_LITE, HYMT_Q4, FIREFOX_EN_AR, FIREFOX_ES_AR, FIREFOX_IT_AR)
         fun translatorForJob(id: String?) = translators.firstOrNull { it.id == id }
         fun firefoxFor(source: String, target: String) = if (target == "ar" && source != "auto") {
@@ -103,8 +108,8 @@ internal enum class OfflineModel(
         fun speechForJob(id: String?): OfflineModel? = if (id == null) WHISPER_LARGE else speechModels.firstOrNull { it.id == id }
 
         fun pack(speech: OfflineModel, translator: OfflineModel, silenceGate: Boolean = false): List<OfflineModel> {
-            require(speech in speechModels && translator in translators && (!silenceGate || !speech.isMoonshine))
-            return listOf(speech) + translator.requiredBundles + listOfNotNull(SILERO_VAD.takeIf { silenceGate })
+            require(speech in speechModels && translator in translators && (!silenceGate || (!speech.isMoonshine && !speech.isQwen)))
+            return (speech.requiredBundles + translator.requiredBundles + listOfNotNull(SILERO_VAD.takeIf { silenceGate })).distinct()
         }
     }
 }
@@ -143,7 +148,7 @@ internal class OfflineModels(private val context: Context, private val work: Off
 
     // Prefer already-installed models to avoid unnecessary downloads.
     val defaultSpeech: OfflineModel
-        get() = OfflineModel.speechModels.firstOrNull { !it.isMoonshine && ready(it) && compatible(it) } ?: OfflineModel.WHISPER_MEDIUM_Q5
+        get() = OfflineModel.speechModels.firstOrNull { !it.isMoonshine && !it.isQwen && ready(it) && compatible(it) } ?: OfflineModel.WHISPER_MEDIUM_Q5
 
     val defaultTranslator: OfflineModel get() = OfflineModel.translators.firstOrNull { !it.isFirefox && ready(it) && compatible(it) } ?: OfflineModel.HYMT_LITE
 

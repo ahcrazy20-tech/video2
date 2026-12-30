@@ -21,6 +21,7 @@ internal interface LocalEngines {
     fun checkSpeechCompatibility(kind: OfflineModel) {}
     fun speech(model: File, signal: CancellationSignal): LocalSpeech
     fun speechMoonshine(model: File, signal: CancellationSignal): LocalSpeech = error("Moonshine unavailable")
+    fun speechQwen(model: File, detector: File, signal: CancellationSignal): LocalSpeech = error("Qwen unavailable")
     fun speechVulkan(model: File, signal: CancellationSignal): LocalSpeech = error("Vulkan backend unavailable")
     fun translator(model: File, kind: OfflineModel, signal: CancellationSignal): LocalTranslator
     fun translatorPivot(model: File, arabic: File, kind: OfflineModel, signal: CancellationSignal): LocalTranslator = error("Firefox pivot unavailable")
@@ -52,6 +53,7 @@ internal object JniEngines : LocalEngines {
     override fun speech(model: File, signal: CancellationSignal) = openSpeech(model, signal, whisper, threads, false)
 
     override fun speechMoonshine(model: File, signal: CancellationSignal) = openMoonshine(model, signal)
+    override fun speechQwen(model: File, detector: File, signal: CancellationSignal) = openQwenSpeech(model, detector, signal)
 
     override fun speechVulkan(model: File, signal: CancellationSignal): LocalSpeech {
         WhisperVulkanJni.ensureLoaded()
