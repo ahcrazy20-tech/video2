@@ -123,7 +123,7 @@ internal object JniEngines : LocalEngines {
         try {
             signal.setOnCancelListener { native.cancel(handle) }
             signal.throwIfCanceled()
-            native.load(handle, model.absolutePath.encodeToByteArray(), if (overlap) shared else full, kind == OfflineModel.HYMT_LITE)
+            native.load(handle, model.absolutePath.encodeToByteArray(), if (overlap) shared else full, kind.isCompactHymt, kind.isHymt3)
             return object : LocalTranslator {
                 private var overlapping = overlap
                 override fun setOverlapping(value: Boolean) {
@@ -212,7 +212,7 @@ internal interface HymtNative {
     fun create(): Long
     fun cancel(handle: Long)
     fun destroy(handle: Long)
-    fun load(handle: Long, path: ByteArray, threads: Int, compact: Boolean)
+    fun load(handle: Long, path: ByteArray, threads: Int, compact: Boolean, newer: Boolean)
     fun setThreads(handle: Long, threads: Int)
     fun translate(handle: Long, prompt: ByteArray, seed: Int): ByteArray?
 }
@@ -225,7 +225,7 @@ internal object HymtJni : HymtNative {
     external override fun create(): Long
     external override fun cancel(handle: Long)
     external override fun destroy(handle: Long)
-    external override fun load(handle: Long, path: ByteArray, threads: Int, compact: Boolean)
+    external override fun load(handle: Long, path: ByteArray, threads: Int, compact: Boolean, newer: Boolean)
     external override fun setThreads(handle: Long, threads: Int)
     external override fun translate(handle: Long, prompt: ByteArray, seed: Int): ByteArray?
 }
@@ -237,7 +237,7 @@ internal object HymtDotprodJni : HymtNative {
     external override fun create(): Long
     external override fun cancel(handle: Long)
     external override fun destroy(handle: Long)
-    external override fun load(handle: Long, path: ByteArray, threads: Int, compact: Boolean)
+    external override fun load(handle: Long, path: ByteArray, threads: Int, compact: Boolean, newer: Boolean)
     external override fun setThreads(handle: Long, threads: Int)
     external override fun translate(handle: Long, prompt: ByteArray, seed: Int): ByteArray?
 }

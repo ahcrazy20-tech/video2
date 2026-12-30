@@ -473,7 +473,7 @@ internal class OfflinePipeline(
         private val translated = mutableListOf<SubCue>()
         private var index = 0
         private var engine: LocalTranslator? = null
-        private val retryGuide = if (model == OfflineModel.HYMT_LITE) BatchRetryGuide() else null
+        private val retryGuide = if (model.isCompactHymt) BatchRetryGuide() else null
         private val seed = 51 // Keep translation sampling comparable across CPU/GPU speech runs.
 
         fun advance(

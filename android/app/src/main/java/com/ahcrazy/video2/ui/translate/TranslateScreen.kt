@@ -188,18 +188,16 @@ fun TranslateScreen(ar: Boolean, preselected: SavedVideo?, onConsumePreselected:
                                 Text(if (ar) "راجع التفريغ وصحّح اللغة" else "Review transcript and correct language")
                             }
                         }
-                        if (!running && issue != OfflineIssue.LANGUAGE) app.translations.alternateTranslator(job)?.let { alternate ->
+                        if (!running && issue != OfflineIssue.LANGUAGE) app.translations.retranslationModels(job).forEach { alternate ->
                             val ready = installed[alternate]?.installed == true
-                            val size = if (alternate == OfflineModel.HYMT_LITE) "1.8B" else "7B"
+                            val name = alternate.label.substringBefore(" ·")
                             TextButton(enabled = localWork == null, onClick = {
-                                if (ready) app.translations.retranslate(job.id) else { requestedTranslator = alternate; showModels = true }
+                                if (ready) app.translations.retranslate(job.id, alternate) else { requestedTranslator = alternate; showModels = true }
                             }) {
-                                val wasFirefox = OfflineModel.translatorForJob(job.offlineModel)?.isFirefox == true
-                                Text(when {
-                                    wasFirefox && ready -> if (ar) "سياق أدق · من نفس التفريغ (Hy‑MT2)" else "Context · same transcript (Hy‑MT2)"
-                                    wasFirefox -> if (ar) "نزّل Hy‑MT2 للسياق · من غير إعادة التفريغ" else "Get Hy‑MT2 for context · no new transcription"
-                                    ready -> if (ar) "ترجم بـ$size من التفريغ المحفوظ" else "Translate saved transcript with $size"
-                                    else -> if (ar) "نزّل $size لإعادة الترجمة فقط" else "Get $size to retranslate without transcribing"
+                                Text(if (ready) {
+                                    if (ar) "ترجم بـ$name من التفريغ المحفوظ" else "Translate saved transcript with $name"
+                                } else {
+                                    if (ar) "نزّل $name لإعادة الترجمة فقط" else "Get $name to retranslate without transcribing"
                                 })
                             }
                         }
@@ -552,18 +550,20 @@ private fun OfflineModelPanel(
             OfflineModel.FIREFOX_EN_AR -> if (ar) "إنجليزي إلى عربي مباشر" else "Direct English to Arabic"
             OfflineModel.FIREFOX_ES_AR, OfflineModel.FIREFOX_IT_AR -> if (ar) "عبر الإنجليزي · تجريبي" else "Via English · experimental"
             OfflineModel.HYMT_LITE -> if (ar) "موديل متعدد اللغات أخف" else "Lighter multilingual model"
+            OfflineModel.HYMT3_LITE -> if (ar) "جيل جديد · تجريبي" else "New generation · experimental"
+            OfflineModel.HYMT3_Q4 -> if (ar) "جيل جديد · يحتاج ذاكرة أكبر · تجريبي" else "New generation · more RAM · experimental"
             else -> if (ar) "دقة أعلى · أبطأ" else "Higher quality · slower"
         }
         "${it.label} · $hint"
     }, onTranslator)
     Text(if (translator.isFirefoxPivot) {
-        if (ar) "Firefox يمرّ بالإنجليزي محليًا ويترجم كل سطر مستقل. حزمة الإنجليزي إلى عربي مشتركة. للحوار اللي بيعتمد على السياق اختار Hy‑MT2 من نفس التفريغ."
-        else "Firefox pivots via English on device and translates cues independently. The English-to-Arabic pack is shared. Use Hy‑MT2 on the same transcript for dialogue context."
+        if (ar) "Firefox يمرّ بالإنجليزي محليًا ويترجم كل سطر مستقل. حزمة الإنجليزي إلى عربي مشتركة. للحوار اللي بيعتمد على السياق اختار Hy‑MT من نفس التفريغ."
+        else "Firefox pivots via English on device and translates cues independently. The English-to-Arabic pack is shared. Use Hy‑MT on the same transcript for dialogue context."
     } else if (translator.isFirefox) {
         if (ar) "Firefox بيترجم السطور في دفعات بس من غير سياق السطور المجاورة. راجع المصطلحات والمعنى في المقاطع الصعبة."
         else "Firefox batches separate cues without surrounding context. Review terminology and meaning in difficult passages."
-    } else if (ar) "Hy‑MT2 بياخد السطور القريبة كسياق. ابدأ بـ1.8B للسرعة، واختار 7B للنص الصعب لو احتجته." else
-        "Hy‑MT2 uses nearby lines as context. Start with 1.8B for speed; keep 7B for difficult text if needed.",
+    } else if (ar) "Hy‑MT بياخد السطور القريبة كسياق. ابدأ بـ1.8B للسرعة، واختار 7B للنص الصعب لو احتجته." else
+        "Hy‑MT uses nearby lines as context. Start with 1.8B for speed; keep 7B for difficult text if needed.",
         fontSize = 11.sp, color = V2.TextDim)
     for (asset in pack) {
         val current = models[asset]
