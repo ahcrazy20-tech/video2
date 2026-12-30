@@ -299,7 +299,7 @@ internal class OfflinePipeline(
                 val cpuPath = if (stats.gpuFallback == GpuFallback.ENGINE) modelPath(speechModel) else path
                 stats.measure(OfflineStats.Stage.CPU_SPEECH) {
                     when {
-                        speechModel.isQwen -> engines.speechQwen(cpuPath, detector, signal)
+                        speechModel.isQwen -> engines.speechQwen(cpuPath, detector, speechModel, signal)
                         speechModel.isMoonshine -> engines.speechMoonshine(cpuPath, signal)
                         else -> engines.speech(cpuPath, signal)
                     }

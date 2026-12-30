@@ -539,7 +539,7 @@ private fun OfflineModelPanel(
     SectionTitle(if (ar) "الموديلات المحلية" else "Local models")
     PickerRow(if (ar) "موديل التفريغ" else "Speech model", speech, OfflineModel.speechModels, {
         val hint = when (it) {
-            OfflineModel.QWEN3_ASR_06 -> if (ar) "تجريبي · CPU · حدد لغة المصدر" else "Experimental · CPU · select source language"
+            OfflineModel.QWEN3_ASR_06, OfflineModel.QWEN3_ASR_17 -> if (ar) "تجريبي · CPU · حدد لغة المصدر" else "Experimental · CPU · select source language"
             OfflineModel.MOONSHINE_EN -> if (ar) "إنجليزي فقط · تجريبي" else "English only · experimental"
             OfflineModel.WHISPER_SMALL_Q5 -> if (ar) "الأخف · للكلام الواضح" else "Lightest · clear speech"
             OfflineModel.WHISPER_MEDIUM_Q5 -> if (ar) "أخف · للصوت الواضح" else "Smaller · clear speech"

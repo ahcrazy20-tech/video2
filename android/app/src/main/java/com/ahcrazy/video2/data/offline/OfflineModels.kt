@@ -60,6 +60,7 @@ internal enum class OfflineModel(
         PinnedModel("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2",
             878_702_423, "393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96"),
         "tar.bz2", 7_168 * MIB, 3_072 * MIB),
+    QWEN3_ASR_17(QWEN17_ID, "Qwen3-ASR 1.7B · Q8 (experimental)", qwen17Assets, 9_728 * MIB, 5_120 * MIB),
     FIREFOX_EN_AR(FIREFOX_ID, "Firefox Translations · EN → AR", firefoxAssets, 3_072 * MIB, 600 * MIB, minSdk = 28),
     FIREFOX_ES_AR(FIREFOX_ES_ID, "Firefox Translations · ES → EN → AR", firefoxSpanishAssets, 3_072 * MIB, 800 * MIB, minSdk = 28),
     FIREFOX_IT_AR(FIREFOX_IT_ID, "Firefox Translations · IT → EN → AR", firefoxItalianAssets, 3_072 * MIB, 800 * MIB, minSdk = 28),
@@ -75,7 +76,7 @@ internal enum class OfflineModel(
     val spec get() = assets.single().spec // The historical one-file weight pins.
     val installedName get() = if (isBundle) id else assets.single().name
     val publisherName get() = assets.single().importName
-    val isQwen get() = this == QWEN3_ASR_06
+    val isQwen get() = this == QWEN3_ASR_06 || this == QWEN3_ASR_17
     val isMoonshine get() = this == MOONSHINE_EN
     val firefoxSource: String? get() = when (this) {
         FIREFOX_EN_AR -> "en"
@@ -89,7 +90,7 @@ internal enum class OfflineModel(
 
     val memoryIssue: OfflineIssue get() = when (this) {
         WHISPER_SMALL_Q5, WHISPER_MEDIUM, WHISPER_MEDIUM_Q5, WHISPER_TURBO, MOONSHINE_EN, QWEN3_ASR_06, SILERO_VAD -> OfflineIssue.MEMORY
-        WHISPER_LARGE -> OfflineIssue.LARGE_MODEL_MEMORY
+        WHISPER_LARGE, QWEN3_ASR_17 -> OfflineIssue.LARGE_MODEL_MEMORY
         HYMT_LITE, HYMT_Q4, FIREFOX_EN_AR, FIREFOX_ES_AR, FIREFOX_IT_AR -> OfflineIssue.TRANSLATOR_MEMORY
     }
 
@@ -97,7 +98,7 @@ internal enum class OfflineModel(
     val supportsStreamingSpeech get() = this == WHISPER_SMALL_Q5 || this == WHISPER_MEDIUM_Q5 || this == WHISPER_TURBO
 
     companion object {
-        val speechModels = listOf(WHISPER_MEDIUM_Q5, WHISPER_TURBO, WHISPER_MEDIUM, WHISPER_LARGE, WHISPER_SMALL_Q5, MOONSHINE_EN, QWEN3_ASR_06)
+        val speechModels = listOf(WHISPER_MEDIUM_Q5, WHISPER_TURBO, WHISPER_MEDIUM, WHISPER_LARGE, WHISPER_SMALL_Q5, MOONSHINE_EN, QWEN3_ASR_06, QWEN3_ASR_17)
         val translators = listOf(HYMT_LITE, HYMT_Q4, FIREFOX_EN_AR, FIREFOX_ES_AR, FIREFOX_IT_AR)
         fun translatorForJob(id: String?) = translators.firstOrNull { it.id == id }
         fun firefoxFor(source: String, target: String) = if (target == "ar" && source != "auto") {
@@ -359,7 +360,11 @@ internal class OfflineModels(private val context: Context, private val work: Off
             listOf(file(model, asset), partial(model, asset), restoreStagingFile(file(model, asset)))
         }
         if (files.map { !it.exists() || it.delete() }.any { !it }) _issue.value = OfflineIssue.SAVE
-        if (model.isBundle) File(root, model.installedName).delete()
+        if (model.isBundle) {
+            // Only remove known empty subdirectories, never recursively delete unknown files.
+            model.assets.map { file(model, it).parentFile }.distinct().forEach { it?.delete() }
+            File(root, model.installedName).delete()
+        }
         _models.value = status()
     }
 

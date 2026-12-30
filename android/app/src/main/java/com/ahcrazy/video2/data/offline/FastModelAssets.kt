@@ -56,3 +56,22 @@ internal fun supportsLocalPair(source: String, target: String, speech: OfflineMo
 
 internal fun supportsSilenceGate(source: String, speech: OfflineModel) =
     source in hymtSourceLanguages && speech in OfflineModel.speechModels && !speech.isMoonshine && !speech.isQwen
+
+internal const val QWEN17_ID = "qwen3-asr-17-q8-261210"
+private const val QWEN17 = "https://huggingface.co/mccma/sherpa-onnx-qwen3-asr-1.7B-q8-2026-12-10/resolve/f3a7b44c355ddfa4c2ecdd571e16a2bd7c127b24"
+
+// Community weight-only decoder: MatMulNBits and GatherBlockQuantized. The
+// external decoder data must remain beside the graph under its exact name.
+// Flat backup names are deliberately unique; generic tokenizer filenames are
+// not imported from a user folder without an identifying name.
+private fun qwen17(name: String, bytes: Long, sha: String) =
+    ModelAsset(name, PinnedModel("$QWEN17/$name", bytes, sha), "$QWEN17_ID-${sha.take(12)}-${name.replace('/', '-')}")
+internal val qwen17Assets = listOf(
+    qwen17("conv_frontend.onnx", 48_080_441, "fa894a4ba53da6a4238f2a6ca0b09362e505d39cecbd646051b033e2e8d7e2fb"),
+    qwen17("encoder.int8.onnx", 314_222_162, "436fbd910a0c8914851e5ac1354e807be9f283d08a5da728adaa609731c41469"),
+    qwen17("decoder.int8.onnx", 894_226, "3fe2fa1e02234e073802f1518dcdee52f7de71da5760aec1bedba0871b5ab385"),
+    qwen17("decoder.q8a4g4.onnx.data", 1_939_988_480, "67cc4a922100d65b77e87f0a41bf28b579cd2aa1a633625eeaa7b15c8c66ef6f"),
+    qwen17("tokenizer/merges.txt", 1_671_853, "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"),
+    qwen17("tokenizer/tokenizer_config.json", 12_487, "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c"),
+    qwen17("tokenizer/vocab.json", 2_776_833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910")
+)

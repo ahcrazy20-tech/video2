@@ -1,9 +1,10 @@
-# Qwen3-ASR 0.6B INT8 (experimental Android integration)
+# Qwen3-ASR 0.6B INT8 and 1.7B Q8 (experimental Android integration)
 
 - Uses the upstream Sherpa ONNX v2.0.4 static-ORT AAR (pinned length and SHA-256) and official 2026-03-25 Qwen3-ASR 0.6B INT8 model archive.
 - Choose a supported *explicit* source language. The upstream result contains no reliable detected language or token timings; Whisper remains the default / automatic-language option.
 - Requires the separately pinned existing Silero VAD. The PCM ranges are mapped to the original video, long ranges split near quieter points, and non-silent gaps retained when the detector misses them. These are speech-span timestamps, not word alignments.
 - CPU only. Cancel is checked between short inference calls (native decoding cannot be interrupted by this wrapper). Scratch model extraction needs roughly 2.2 GB free beyond the archive; private scratch is removed on close and on the next opening after interruption.
 - No iOS, signing or default-model changes. Independent draft until device verification, including long audio seam overlap, silence, language accuracy, same-speaker dialogue, thermal/RAM behaviour, 16 KB page-aligned native libraries, and latency versus Whisper Turbo. Do not merge based on compilation alone.
-- 1.7B and QwenCleo are not included: no verified equivalent Android deployment artifact was established here.
+- 1.7B uses the community weight-only Q8 decoder at https://huggingface.co/mccma/sherpa-onnx-qwen3-asr-1.7B-q8-2026-12-10/commit/f3a7b44c355ddfa4c2ecdd571e16a2bd7c127b24 (Apache-2.0). Seven exact size-and-SHA-pinned files including external decoder weights, 2,307,646,482 bytes total. No extraction overhead. Requires 5 GiB available memory and approximately 9.5 GiB total physical RAM. Publisher tested on host Sherpa 2.0.4, not Kader on Android. Weight-only MatMulNBits/GatherBlockQuantized support on the actual arm64 static ORT build remains a device gate. The published Chinese results are not Egyptian/English or phone benchmarks.
+- QwenCleo is not included yet: its available GGUF package needs a different audio-capable runtime or an independently verified ONNX export.
 - Sources: https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4 and https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models

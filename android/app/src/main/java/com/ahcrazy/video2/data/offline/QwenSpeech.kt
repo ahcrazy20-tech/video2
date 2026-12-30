@@ -101,27 +101,38 @@ internal fun unpackQwen(archive: File, dest: File, signal: CancellationSignal) {
     require(seen == required) { "Incomplete Qwen model archive" }
 }
 
-internal fun openQwenSpeech(model: File, detector: File, signal: CancellationSignal): LocalSpeech {
-    val scratch = File(checkNotNull(model.parentFile), ".qwen-asr-scratch")
-    // All offline workers are serialized by OfflineWork. Clean up after interrupted runs.
-    if (scratch.exists() && !scratch.deleteRecursively()) throw OfflineFailure(OfflineIssue.STORAGE)
-    if (model.parentFile!!.usableSpace < MAX_EXTRACT + 256 * MIB) throw OfflineFailure(OfflineIssue.STORAGE)
-    check(scratch.mkdirs())
+internal fun openQwenSpeech(model: File, detector: File, kind: OfflineModel, signal: CancellationSignal): LocalSpeech {
+    require(kind.isQwen)
+    val scratch = if (kind.isBundle) null else File(checkNotNull(model.parentFile), ".qwen-asr-scratch")
+    // 0.6B is an official compressed archive; 1.7B is a direct verified bundle.
+    // Never delete the directly installed files on close or a failed session.
+    if (scratch != null) {
+        if (scratch.exists() && !scratch.deleteRecursively()) throw OfflineFailure(OfflineIssue.STORAGE)
+        if (model.parentFile!!.usableSpace < MAX_EXTRACT + 256 * MIB) throw OfflineFailure(OfflineIssue.STORAGE)
+        check(scratch.mkdirs())
+    }
+    val weights = scratch ?: model
     var recognizer: OfflineRecognizer? = null
     var vad = 0L
     try {
-        model.inputStream().use { copyVerifiedWeight(OfflineModel.QWEN3_ASR_06.spec, it, null, signal) {} }
+        if (scratch != null) {
+            model.inputStream().use { copyVerifiedWeight(kind.spec, it, null, signal) {} }
+            unpackQwen(model, scratch, signal)
+        } else {
+            for (asset in kind.assets) File(weights, asset.name).inputStream().use {
+                copyVerifiedWeight(asset.spec, it, null, signal) {}
+            }
+        }
         detector.inputStream().use { copyVerifiedWeight(OfflineModel.SILERO_VAD.spec, it, null, signal) {} }
-        unpackQwen(model, scratch, signal)
         signal.throwIfCanceled()
         val active = OfflineRecognizer(config = OfflineRecognizerConfig(
             modelConfig = OfflineModelConfig(
                 qwen3Asr = OfflineQwen3AsrModelConfig(
-                    convFrontend = File(scratch, "conv_frontend.onnx").absolutePath,
-                    encoder = File(scratch, "encoder.int8.onnx").absolutePath,
-                    decoder = File(scratch, "decoder.int8.onnx").absolutePath,
-                    tokenizer = File(scratch, "tokenizer").absolutePath,
-                    maxTotalLen = 512, maxNewTokens = 128
+                    convFrontend = File(weights, "conv_frontend.onnx").absolutePath,
+                    encoder = File(weights, "encoder.int8.onnx").absolutePath,
+                    decoder = File(weights, "decoder.int8.onnx").absolutePath,
+                    tokenizer = File(weights, "tokenizer").absolutePath,
+                    maxTotalLen = if (kind.isBundle) 768 else 512, maxNewTokens = if (kind.isBundle) 256 else 128
                 ), numThreads = 3, provider = "cpu"
             )
         ))
@@ -159,14 +170,14 @@ internal fun openQwenSpeech(model: File, detector: File, signal: CancellationSig
             override fun close() {
                 signal.setOnCancelListener(null)
                 try { active.release() } finally {
-                    try { WhisperJni.destroy(handle) } finally { scratch.deleteRecursively() }
+                    try { WhisperJni.destroy(handle) } finally { scratch?.deleteRecursively() }
                 }
             }
         }
     } catch (error: Throwable) {
         signal.setOnCancelListener(null)
         try { recognizer?.release() } finally {
-            try { if (vad != 0L) WhisperJni.destroy(vad) } finally { scratch.deleteRecursively() }
+            try { if (vad != 0L) WhisperJni.destroy(vad) } finally { scratch?.deleteRecursively() }
         }
         throw error
     }
