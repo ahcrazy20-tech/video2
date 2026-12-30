@@ -262,6 +262,7 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
 internal sealed interface DubSelection {
     class Device(val voice: DubVoice, val preferredEngine: String?) : DubSelection
     class Azure(val voice: DubVoice, val config: AzureDubConfig) : DubSelection
+    class NeuralLocal(val voice: DubVoice) : DubSelection
     class Gemini(val session: GeminiDubSession, val api: GeminiDubApi, val options: GeminiOptions,
                  val fallback: GeminiSpeechFallback? = null,
                  /** The phone's own offline voice: the last engine tried for a line when Groq and Edge both fail. */
@@ -273,16 +274,38 @@ internal sealed interface DubSelection {
 private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection: DubSelection, output: File,
                                      cinematic: Map<Int, LineFx> = emptyMap(),
                                      onUnfittable: suspend (Int) -> Boolean = { false },
-                                     progress: suspend (Int, Int) -> Unit = { _, _ -> }): DubRenderReport = withContext(Dispatchers.IO) {
+                                     progress: suspend (Int, Int) -> Unit = { _, _ -> },
+                                     videoId: String? = null): DubRenderReport = withContext(Dispatchers.IO) {
     suspend fun render(synthesize: suspend (DubLine, File) -> SpeechPcmHint): DubRenderReport {
         val scratch = File.createTempFile("kadr-cue-", ".wav", context.cacheDir)
         return renderDub(plan, output, scratch, synthesize, preferNaturalPacing = selection !is DubSelection.Device,
             cinematic = cinematic, onUnfittable = onUnfittable, progress = progress)
     }
+    suspend fun local(voice: DubVoice, engineId: String?, synthesize: suspend (DubLine, File) -> SpeechPcmHint): DubRenderReport {
+        val takes = videoId?.takeUnless { voice.network }?.let { LocalDubTakes.forVideo(context.cacheDir, it, voice, engineId) }
+        return render { line, scratch -> takes?.get(line, scratch, synthesize) ?: synthesize(line, scratch) }
+    }
     when (selection) {
         is DubSelection.Device -> AndroidDubEngine.use(context) { engine ->
             engine.select(selection.voice, selection.preferredEngine)
-            render(engine::synthesize)
+            local(selection.voice, selection.preferredEngine, engine::synthesize)
+        }
+        is DubSelection.NeuralLocal -> {
+            val voice = selection.voice
+            if (!SupertonicModel.isReady(context)) throw DubFailure(DubIssue.NEEDS_DOWNLOAD)
+            if (SupertonicText.catalog(true).resolve(voice.tag, voice.id, false) == null) throw DubFailure(DubIssue.VOICE_CHANGED)
+            SupertonicRemote(context).use { engine ->
+                local(voice, "supertonic-3") { line, scratch ->
+                    val job = currentCoroutineContext()
+                    try {
+                        engine.speak(SupertonicText.prepare(line.text, voice.language), voice.id, scratch,
+                            check = { job.ensureActive() }, slotSeconds = line.frames.toDouble() / DUB_SAMPLE_RATE)
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: SupertonicProcessDied) { throw DubFailure(DubIssue.OFFLINE_CRASH, line.number) }
+                    catch (e: Exception) { DiagLog.log("dub", "local neural voice failed on cue ${line.number}", e); throw DubFailure(DubIssue.SYNTHESIS, line.number) }
+                    SpeechPcmHint.HEADER
+                }
+            }
         }
         is DubSelection.Azure -> {
             val engine = AzureDubEngine(selection.config)
@@ -337,6 +360,7 @@ private suspend fun saveDubOnce(context: Context, library: LibraryStore, video: 
     val metadata = when (selection) {
         is DubSelection.Device -> info(selection.voice)
         is DubSelection.Azure -> info(selection.voice)
+        is DubSelection.NeuralLocal -> info(selection.voice)
         is DubSelection.Gemini -> DubbedInfo(DubProvider.GEMINI.id, "scene-cast", selection.options.language ?: source.language ?: "auto",
             System.currentTimeMillis(), duration)
     }
@@ -361,11 +385,11 @@ private suspend fun saveDubOnce(context: Context, library: LibraryStore, video: 
         DiagLog.log("dub", "render: started, ${plan.lines.size} lines, ${duration.toInt()} s")
         val report = try {
             val began = System.currentTimeMillis()
-            renderWithEngine(context, plan, selection, staged, fx, onUnfittable) { done, total ->
+            renderWithEngine(context, plan, selection, staged, fx, onUnfittable, progress = { done, total ->
                 // One line in the log every 25 lines: shows whether a long render is moving and how fast.
                 if (done % 25 == 0 && done > 0) DiagLog.log("dub", "render: $done of $total lines, ${(System.currentTimeMillis() - began) / 1000} s")
                 progress(done, total)
-            }
+            }, videoId = video.id)
         } catch (e: CancellationException) {
             DiagLog.log("dub", "render: cancelled"); throw e
         } catch (e: Exception) {

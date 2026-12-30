@@ -1,5 +1,6 @@
 package com.ahcrazy.video2.data.dubbing
 
+import com.ahcrazy.video2.core.dubbing.DubProvider
 import com.ahcrazy.video2.core.tasks.TaskQueue
 import com.ahcrazy.video2.core.util.StageTime
 import com.ahcrazy.video2.data.DiagLog
@@ -29,6 +30,11 @@ object DubBackground {
     private val queue = TaskQueue(1)
     val progress = MutableStateFlow<Map<String, DubBgProgress>>(emptyMap())
     val running = MutableStateFlow<Set<String>>(emptySet())
+    internal val providers = MutableStateFlow<Map<String, DubProvider>>(emptyMap())
+
+    internal fun reportProvider(videoId: String, provider: DubProvider) {
+        if (isRunning(videoId)) providers.update { it + (videoId to provider) }
+    }
     internal val queued = queue.waiting
 
     fun isRunning(videoId: String): Boolean = jobs.containsKey(videoId)
@@ -47,6 +53,7 @@ object DubBackground {
     @Synchronized private fun remove(videoId: String, job: Job) {
         if (jobs.remove(videoId, job)) {
             progress.update { it - videoId }
+            providers.update { it - videoId }
             running.update { it - videoId }
         }
     }
@@ -85,6 +92,7 @@ object DubBackground {
         synchronized(this) {
             if (isRunning(videoId)) throw DubAlreadyRunning()
             register(videoId, owner)
+            reportProvider(videoId, DubProvider.GEMINI)
         }
         try {
             return queue.run(videoId, background = true, block = block)

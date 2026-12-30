@@ -1,6 +1,9 @@
 package com.ahcrazy.video2.data.dubbing
 
 import com.ahcrazy.video2.core.dubbing.ArabicNumbers
+import com.ahcrazy.video2.core.dubbing.DubProvider
+import com.ahcrazy.video2.core.dubbing.DubVoice
+import com.ahcrazy.video2.core.dubbing.DubVoices
 import com.ahcrazy.video2.core.dubbing.GeminiReaction
 import com.ahcrazy.video2.core.util.SubtitleText
 import java.text.Normalizer
@@ -9,6 +12,16 @@ import java.text.Normalizer
 internal object SupertonicText {
     /** Languages the dub can ask this model for; anything else is sent as "na" (unknown). */
     private val languages = setOf("ar", "en", "fr", "es", "de", "it", "pt", "tr")
+
+    fun catalog(ready: Boolean): DubVoices = DubVoices(languages.sorted().flatMap { language ->
+        (1..5).flatMap { number ->
+            listOf("M" to false, "F" to true).map { (prefix, feminine) ->
+                val id = "$prefix$number"
+                DubVoice(id, language, false, !ready, 500, 100, DubProvider.SUPERTONIC,
+                    "${if (feminine) "Female" else "Male"} $number", "${if (feminine) "صوت نسائي" else "صوت رجالي"} $number")
+            }
+        }
+    }, "M1", engineLabel = "Supertonic 3")
 
     fun prepare(text: String, language: String): String {
         // Subtitle formatting ({\an8}, <i>) would otherwise be read out; the model's own tags (<laugh>) are not touched.
