@@ -15,7 +15,8 @@ private const val TAIL_MS = 400L
  */
 internal fun duckRanges(info: DubbedInfo?, cues: List<SubCue>): List<LongRange>? {
     if (info == null) return null
-    if (info.spokenMs.isNotEmpty()) return info.spokenMs.chunked(2).filter { it.size == 2 }.map { it[0]..it[1] }
+    if (info.spokenMs.isNotEmpty()) return info.spokenMs.chunked(2).filter { it.size == 2 && it[1] > it[0] }
+        .map { (it[0] - LEAD_MS).coerceAtLeast(0)..(it[1] + LEAD_MS) }
     if (info.partial) return emptyList()
     if (cues.isEmpty()) return null
     return cues.map { ((it.startSec * 1000).toLong() - LEAD_MS).coerceAtLeast(0)..((it.endSec * 1000).toLong() + TAIL_MS) }

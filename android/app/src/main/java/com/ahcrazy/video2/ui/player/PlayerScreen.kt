@@ -412,8 +412,9 @@ fun PlayerScreen(
     // A half-built dub only covers the lines finished so far: the original stays audible everywhere else.
     val inSpoken = spokenRanges?.contains(position) ?: true
     val captionTimes = remember(cues) { SpeechIndex(cues.map { (it.startSec * 1000).toLong()..(it.endSec * 1000).toLong() }) }
-    val audibleDub = dubActive && playback.playing && dubPlayback?.playing == true && inSpoken
-    val underDub by app.settings.originalUnderDub.collectAsStateWithLifecycle(12)
+    val dubReadyToPlay = dubActive && playback.playing && dubPlayback?.playing == true
+    val audibleDub = dubReadyToPlay && inSpoken
+    val underDub by app.settings.originalUnderDub.collectAsStateWithLifecycle(0)
     val seriesKey = remember(video?.title) { video?.title?.let { com.ahcrazy.video2.core.dubbing.SeriesKey.of(it) } }
     val skipPrefs = remember(ctx) { ctx.getSharedPreferences("series-skip", Context.MODE_PRIVATE) }
     var skipRanges by remember(seriesKey) { mutableStateOf(com.ahcrazy.video2.core.util.SkipRanges.parse(seriesKey?.let { skipPrefs.getString(it, "") })) }
@@ -493,20 +494,21 @@ fun PlayerScreen(
     val musicMode = music != null && musicEnabled && musicPlayback?.error == null && dubActive && video?.dubbedInfo?.partial != true
     val undubbed = musicMode && !inSpoken && position in captionTimes
     LaunchedEffect(narrator, muted) { narrator?.volume = if (muted) 0f else 1f }
-    LaunchedEffect(player, dub, music, muted, audibleDub, underDub, musicMode, undubbed, effectiveProfile, dubGain, musicGain) {
+    LaunchedEffect(player, dub, music, muted, audibleDub, dubReadyToPlay, underDub, musicMode, undubbed, effectiveProfile, dubGain, musicGain) {
         // If the dubbed file hasn't loaded, failed, or ended before the video, don't leave the original muted.
         // While the dub speaks the original can stay faintly audible (music and effects) at the chosen level.
         // Smooth ramp (about 0.25 s) so the music does not jump at every line boundary.
         music?.volume = if (muted || !musicMode) 0f else musicGain
         val target = if (muted) 0f else if (musicMode) (if (undubbed) 1f else 0f) else originalVolume(audibleDub, (underDub * effectiveProfile.underScale).toInt())
         // Never make speech wait for the original track's fade.
-        dub?.volume = if (muted || !audibleDub) 0f else dubGain
+        dub?.volume = if (muted || !dubReadyToPlay) 0f else dubGain
         if (muted) {
             player.volume = 0f
             return@LaunchedEffect
         }
         val from = player.volume
-        if (kotlin.math.abs(target - from) > 0.01f) for (step in 1..5) {
+        // Suppress original dialogue immediately; fade only on release, so the first dubbed syllables cannot overlap a fade-down.
+        if (target > from + 0.01f) for (step in 1..5) {
             player.volume = from + (target - from) * step / 5f
             delay(50)
         }

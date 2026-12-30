@@ -73,6 +73,7 @@ class DubbingTimelineTest {
         }
         assertEquals(listOf(2), report.unspoken)
         assertEquals(1, report.reasons["silent speech"])
+        assertEquals(listOf(1000L, 2000L, 5000L, 6000L), report.spokenMs)
     }
 
     @Test fun shortCueCanUseOnlyTheGapAndLaterStartsStayExact() = inDirectory { dir ->
@@ -155,6 +156,18 @@ class DubbingTimelineTest {
         val result = readSpeechWav(out).samples
         assertEquals(0, result[plan.lines[29].start.toInt()].toInt())
         assertEquals(8_000, result[plan.lines[30].start.toInt()].toInt())
+    }
+
+    @Test fun localPaceCapPrefersReportingAnImpossibleCueOverRushingIt() = inDirectory { dir ->
+        val plan = planDub(listOf(SubCue(0, 0.0, .3, "too tight"), SubCue(1, .3, .6, "next")), .7)
+        val report = runBlocking {
+            renderDub(plan, File(dir, "cap.wav"), File(dir, "scratch.wav"), { line, file ->
+                writePcm16(file, if (line.number == 1) ShortArray(12_000) { 4_000 } else shortArrayOf(8_000))
+                SpeechPcmHint.HEADER
+            }, preferNaturalPacing = true, maxSpeed = 1.35f, onUnfittable = { true })
+        }
+        assertEquals(listOf(1), report.skipped)
+        assertEquals(listOf(300L, 600L), report.spokenMs)
     }
 
     @Test fun decliningTheSkipStopsAtTheActualCue() = inDirectory { dir ->

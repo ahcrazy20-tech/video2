@@ -26,7 +26,7 @@ internal object SupertonicText {
     fun prepare(text: String, language: String): String {
         // Subtitle formatting ({\an8}, <i>) would otherwise be read out; the model's own tags (<laugh>) are not touched.
         // Numbers are written out for Arabic (the model reads digits badly): "30" -> "ثلاثين".
-        val plain = SubtitleText.stripMarkup(text).let { if (language == "ar") ArabicNumbers.spell(it) else it }
+        val plain = SubtitleText.stripMarkup(text).let { if (language == "ar") ArabicNumbers.spell(arabicForSpeech(it)) else it }
         var t = Normalizer.normalize(plain, Normalizer.Form.NFKD)
         val out = StringBuilder(t.length)
         var i = 0
@@ -44,10 +44,31 @@ internal object SupertonicText {
         }
         t = out.toString().replace(Regex("\\s+"), " ").trim()
         if (t.isEmpty()) t = "."
-        if (t.last() !in ".!?;:,'\")]}…。>") t += "."
+        if (t.last() !in ".!?;:,'\")]}…。>؟؛،") t += "."
         val code = language.takeIf { it in languages } ?: "na"
         return "<$code>$t</$code>"
     }
+
+    /** Preserve the user's Egyptian wording. Only unambiguous, unvowelled dialect words get a light pronunciation hint. */
+    private val egyptianHints = mapOf("مش" to "مِش", "فين" to "فِين", "ليه" to "لِيه", "إزاي" to "إِزَّاي")
+    private val word = Regex("[\\p{L}\\p{M}]+")
+    internal fun arabicForSpeech(text: String): String {
+        val clean = text.replace("ـ", "").filterNot { Character.getType(it) == Character.FORMAT.toInt() }
+            .replace('؟', '?').replace('؛', ';').replace('،', ',')
+        return word.replace(clean) { m -> egyptianHints[m.value] ?: m.value }
+    }
+
+    /** Known subtitle sound events: never read English stage directions aloud in an Arabic dub. */
+    private val stage = Regex("\\[([^\\]\\r\\n]+)\\]")
+    internal fun dialogue(text: String): String = stage.replace(text) { m ->
+        when (m.groupValues[1].trim().lowercase(java.util.Locale.ROOT)) {
+            "laugh", "laughs", "laughter", "giggles", "chuckles", "ضحك", "يضحك", "تضحك" -> "<laugh>"
+            "sigh", "sighs", "يتنهد", "تتنهد", "تنهد" -> "<sigh>"
+            "gasp", "gasps", "breath", "breathing", "تنفس" -> "<breath>"
+            "music", "applause", "silence", "noise", "singing", "موسيقى", "تصفيق", "صمت", "ضوضاء" -> ""
+            else -> m.value
+        }
+    }.trim()
 
     /** Adds the model's sound tag for a laugh, sigh or breath the analysis heard on this line. */
     fun withReaction(text: String, reaction: GeminiReaction?, first: Boolean): String {

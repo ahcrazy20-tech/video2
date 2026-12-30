@@ -592,7 +592,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
 
     fun startSave(gemini: Boolean = false, extraPick: (suspend (DubSource, String) -> DubSelection)? = null,
                   speechProvider: DubProvider = if (gemini) DubProvider.GEMINI else DubProvider.ANDROID,
-                  localVoice: Boolean = false, pick: suspend (DubSource) -> DubSelection) {
+                  localVoice: Boolean = false, onlineNeuralWording: Boolean = false, pick: suspend (DubSource) -> DubSelection) {
         val snapshot = sourceVideo ?: return
         val loadedCaptions = source ?: return
         if (loading || progress != null || com.ahcrazy.video2.data.dubbing.DubBackground.isRunning(video.id) || (gemini && preview != DubPreview.IDLE)) return
@@ -615,10 +615,11 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 val localOnly = localVoice || (gemini && com.ahcrazy.video2.data.dubbing.OfflineNow.isFor(video.id) && com.ahcrazy.video2.data.dubbing.SupertonicModel.isReady(ctx))
                 // A language model that never answers (all keys resting, no internet) must not hold the dub: after a few minutes the saved
                 // wording is used. A fully local dub has no model to write numbers out, so the shared step does it (lengths = spoken lengths).
-                val captions = com.ahcrazy.video2.data.dubbing.DubSteps.wording(ctx, app, video, loadedCaptions, online = !localOnly, spellNumbers = localOnly) { step ->
+                val textOnline = !localOnly || (speechProvider == DubProvider.SUPERTONIC && onlineNeuralWording)
+                val captions = com.ahcrazy.video2.data.dubbing.DubSteps.wording(ctx, app, video, loadedCaptions, online = textOnline, spellNumbers = localOnly) { step ->
                     com.ahcrazy.video2.data.CrashTrail.mark(ctx, "dub stage: $step (local only: $localOnly)")
                     // The panel said "Generating 0 / N" through these text steps (up to 4 + 4 min when a model is slow): name the real step.
-                    if (!localOnly) geminiStage = GeminiStage(if (step.startsWith("shorten")) GeminiStep.WORDING_SHORTEN else GeminiStep.WORDING_SCRIPT)
+                    if (textOnline) geminiStage = GeminiStage(if (step.startsWith("shorten")) GeminiStep.WORDING_SHORTEN else GeminiStep.WORDING_SCRIPT)
                 }
                 geminiStage = null
                 com.ahcrazy.video2.data.CrashTrail.mark(ctx, "dub stage: voices (analysis, then voice test)")
@@ -796,6 +797,15 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                     DubSelection.NeuralLocal(voice, cast)
                 }
             } },
+            onNeuralSave = { voice, multiple, onlineWording ->
+                val cast = if (multiple) localCast else null
+                if (!multiple || cast != null) startSave(speechProvider = DubProvider.SUPERTONIC, localVoice = true,
+                    onlineNeuralWording = onlineWording) { captions ->
+                    localCastWrite?.join()
+                    if (cast != null && !cast.covers(captions.plan)) throw DubFailure(DubIssue.SOURCE_CHANGED)
+                    DubSelection.NeuralLocal(voice, cast)
+                }
+            },
             onGeminiDirection = { direction -> geminiSession = geminiSession?.withDirection(direction); notice = null },
             onGeminiFallbackChange = ::resetGeminiRouting,
             initialProvider = if (preferGemini) DubProvider.GEMINI else DubProvider.ANDROID,

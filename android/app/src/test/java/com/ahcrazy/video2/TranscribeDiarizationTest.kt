@@ -56,6 +56,17 @@ class TranscribeDiarizationTest {
         assertFalse("refused once", GeminiTranscriber.wantsDiarization(one, 600.0, setOf(one)))
     }
 
+    @Test fun explicitlySelectedEnglishRejectsPredominantlyHindiScriptButAutoDoesNot() {
+        val hindi = listOf(com.ahcrazy.video2.core.model.SubCue(0, 0.0, 8.0, "लोग अपने रास्ते में आने वाली बाधाओं के बारे में नहीं सोचते और अपने लक्ष्य को देखते हैं।"))
+        assertTrue(GeminiTranscriber.wrongScript(hindi, SubLang.EN))
+        assertFalse(GeminiTranscriber.wrongScript(hindi, SubLang.AUTO))
+        assertFalse(GeminiTranscriber.wrongScript(hindi, SubLang.HI))
+        val english = listOf(com.ahcrazy.video2.core.model.SubCue(0, 0.0, 8.0, "They know that they can open and create doors anywhere."))
+        assertFalse(GeminiTranscriber.wrongScript(english, SubLang.EN))
+        assertTrue(GeminiTranscriber.wrongScript(english, SubLang.AR))
+        assertFalse(GeminiTranscriber.wrongScript(hindi.map { it.copy(original = "नमस्ते") }, SubLang.EN))
+    }
+
     @Test fun theRequestCarriesTheDiarizationFieldOnlyWhenAsked() {
         val file = java.io.File.createTempFile("part", ".m4a").apply { writeBytes(byteArrayOf(1, 2, 3)); deleteOnExit() }
         fun sent(diarize: Boolean): String {
