@@ -73,6 +73,9 @@ class NightDubWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 try {
                     HeadlessDub.run(ctx, id)
                     NightDub.remove(ctx, id)
+                } catch (_: DubAlreadyRunning) {
+                    // Do not drop a queued episode simply because another owner has its files.
+                    return Result.retry()
                 } catch (e: CancellationException) {
                     DiagLog.log("dub", "night dub of $id stopped by Android (${KeepAlive.stopReasonText(this)}); the queue and saved lines stay")
                     throw e // stopped by Android (unplugged, left Wi-Fi, time limit): the queue and the saved lines stay, the work runs again.

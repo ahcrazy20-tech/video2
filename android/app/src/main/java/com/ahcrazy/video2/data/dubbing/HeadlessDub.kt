@@ -57,9 +57,11 @@ internal object HeadlessDub {
 
     /** Dubs [videoId]. Returns the number of lines left unspoken; throws on failure (progress stays saved for a resume). */
     suspend fun run(context: Context, videoId: String, upgrade: Boolean = false): Int {
-        DubBackground.headlessStarted()
-        try { return runDub(context, videoId, upgrade) } finally { DubBackground.headlessEnded() }
+        return DubBackground.headless(videoId) { runDub(context, videoId, upgrade) }
     }
+
+    /** OneTapDub already owns the slot through DubBackground.start. Never acquire it twice. */
+    internal suspend fun runOwned(context: Context, videoId: String): Int = runDub(context, videoId, false)
 
     private suspend fun runDub(context: Context, videoId: String, upgrade: Boolean): Int {
         val ctx = context.applicationContext
@@ -178,7 +180,6 @@ internal object HeadlessDub {
             throw e
         } finally {
             offlineEngine?.close()
-            DubBackground.progress.value = DubBackground.progress.value - video.id
         }
     }
 

@@ -67,7 +67,7 @@ class AutopilotWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 try {
                     if (task.needsSubtitles) {
                         val job = ctx.translations.start(task.video.id, SubLang.AUTO, SubLang.of(task.targetLang), STTProvider.AUTO,
-                            RefinerProvider.AUTO, TranslatorProvider.AUTO)
+                            RefinerProvider.AUTO, TranslatorProvider.AUTO, background = true)
                         var waited = 0L
                         while (waited < 120 * 60_000L) {
                             delay(15_000L); waited += 15_000L
@@ -78,6 +78,8 @@ class AutopilotWorker(context: Context, params: WorkerParameters) : CoroutineWor
                         if (ctx.translations.jobs.value.firstOrNull { it.id == job.id }?.phase != TranslationPhase.DONE) continue
                     }
                     HeadlessDub.run(ctx, task.video.id)
+                } catch (_: DubAlreadyRunning) {
+                    // Another owner is already producing this episode.
                 } catch (e: CancellationException) {
                     DiagLog.log("dub", "autopilot of ${task.video.id} stopped by Android (${KeepAlive.stopReasonText(this)})")
                     throw e

@@ -341,6 +341,7 @@ class TranslateClient(private val settings: AppSettings, private val chat: ChatC
         return GeminiTranslateRouter(keys.map { it.second }, chain, pool, paceMs = paceMs,
             check = check, onEvent = onEvent, stage = stage, spread = true, maxWaitMs = maxWaitMs, patient = patient,
             bench = if (stage == UsageStage.TRANSCRIBE) ModelBench.transcribe else ModelBench.shared,
+            requestGate = if (health != null) com.ahcrazy.video2.core.tasks.GeminiRequests.shared else null,
             send = { secret, model, system, user ->
                 val started = System.nanoTime()
                 chat.geminiAttempt(secret, model, system, user, effort, attemptTimeoutMs).also { result ->

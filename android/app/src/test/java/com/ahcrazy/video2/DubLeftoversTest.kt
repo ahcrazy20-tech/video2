@@ -64,13 +64,19 @@ class DubLeftoversTest {
         } finally { dir.deleteRecursively() }
     }
 
-    @Test fun aHeadlessDubCountsAsBusy() {
+    @Test fun aHeadlessDubCountsAsBusy() = kotlinx.coroutines.runBlocking {
         assertFalse(DubBackground.busy())
-        DubBackground.headlessStarted()
-        try { assertTrue(DubBackground.busy()) } finally { DubBackground.headlessEnded() }
+        DubBackground.headless("owned") {
+            assertTrue(DubBackground.busy())
+            assertTrue(DubBackground.isRunning("owned"))
+            assertTrue("owned" in DubBackground.running.value)
+            try {
+                DubBackground.headless("owned") { fail("duplicate owner entered") }
+                fail("duplicate owner was accepted")
+            } catch (_: com.ahcrazy.video2.data.dubbing.DubAlreadyRunning) { }
+        }
         assertFalse(DubBackground.busy())
-        DubBackground.headlessEnded() // an extra end never goes below zero
-        assertFalse(DubBackground.busy())
+        assertFalse(DubBackground.isRunning("owned"))
     }
 
     @Test fun onlyTheCarTheAssistantAndThisAppAreKnownCallers() {
