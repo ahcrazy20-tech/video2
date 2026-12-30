@@ -19,6 +19,7 @@ class DubDuckingTest {
     @Test fun savedRangesWinAndTheOriginalIsFullBetweenLines() {
         val ranges = duckRanges(info(spoken = listOf(1_000, 2_000, 5_000, 6_000)), cues)!!
         assertTrue(isDubSpeaking(ranges, 1_500))
+        assertTrue(isDubSpeaking(ranges, 950)) // duck slightly before actual speech
         assertFalse(isDubSpeaking(ranges, 3_000)) // gap: music and effects stay up
         assertEquals(0.12f, originalVolume(true, 12), 0.0001f)
         assertEquals(1f, originalVolume(false, 12), 0.0001f)

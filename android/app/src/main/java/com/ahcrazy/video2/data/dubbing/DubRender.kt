@@ -13,6 +13,8 @@ import com.ahcrazy.video2.core.dubbing.DubLevel
 import com.ahcrazy.video2.core.dubbing.FitPolicy
 import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.dubbing.DubLine
+import com.ahcrazy.video2.core.dubbing.DubFit
+import com.ahcrazy.video2.core.dubbing.LocalNeuralPhrasing
 import com.ahcrazy.video2.core.dubbing.LocalNeuralCast
 import com.ahcrazy.video2.core.dubbing.DubPlan
 import kotlinx.coroutines.CancellationException
@@ -131,11 +133,12 @@ private fun prepareSpeech(pcm: SpeechPcm, line: Int, check: () -> Unit): ShortAr
     }
 
 /** Natural speed when it fits, pitch-preserving speed-up when short on space, never cut a line. */
-private fun tryFitSpeech(spoken: ShortArray, frames: Int, check: () -> Unit): ShortArray? {
+private fun tryFitSpeech(spoken: ShortArray, frames: Int, check: () -> Unit, maxSpeed: Float = 2.05f): ShortArray? {
+    if (frames <= 0) return null
     if (spoken.size <= frames) return spoken
     val factor = spoken.size / frames.toFloat()
-    if (factor > 2.05f) return null
-    for (speed in listOf((factor * 1.006f).coerceAtMost(2.05f), (factor * 1.035f).coerceAtMost(2.05f), 2.05f).distinct()) {
+    if (factor > maxSpeed) return null
+    for (speed in listOf((factor * 1.006f).coerceAtMost(maxSpeed), (factor * 1.035f).coerceAtMost(maxSpeed), maxSpeed).distinct()) {
         val fitted = sonic(spoken, DUB_SAMPLE_RATE, speed, check).withoutEnginePadding()
         if (fitted.isNotEmpty() && fitted.size <= frames) return fitted
     }
@@ -151,7 +154,9 @@ internal data class DubRenderReport(val fittedInGap: Int, val skipped: List<Int>
                                     /** Lines squeezed by more than [FAST_SPEEDUP] to fit their time, and the largest squeeze (1 = none). */
                                     val fast: Int = 0, val fastest: Float = 1f,
                                     /** Line number -> how much it was sped up, for the lines above [FAST_SPEEDUP]; the next wording round shortens these. */
-                                    val fastLines: Map<Int, Float> = emptyMap())
+                                    val fastLines: Map<Int, Float> = emptyMap(),
+                                    /** Covered caption and actual rendered audio, in half-open ms pairs. */
+                                    val spokenMs: List<Long> = emptyList())
 
 /** A voice sped up more than this sounds hurried: the number of such lines is logged after each render. */
 internal const val FAST_SPEEDUP = FitPolicy.COMFORT_SPEEDUP
@@ -165,6 +170,7 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                                synthesize: suspend (DubLine, File) -> SpeechPcmHint,
                                preferNaturalPacing: Boolean = false,
                                cinematic: Map<Int, LineFx> = emptyMap(),
+                               maxSpeed: Float = 2.05f,
                                onUnfittable: suspend (Int) -> Boolean = { false },
                                progress: suspend (Int, Int) -> Unit = { _, _ -> }): DubRenderReport {
     val context = currentCoroutineContext()
@@ -176,6 +182,7 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
     var fast = 0
     var fastest = 1f
     val fastLines = linkedMapOf<Int, Float>()
+    val spokenMs = mutableListOf<Long>()
     try {
         checkDubSpace(output.absoluteFile.parentFile ?: throw DubFailure(DubIssue.DISK), plan)
         RandomAccessFile(output, "rw").use { sink ->
@@ -207,9 +214,9 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                 val fx = cinematic[line.number]
                 // Lip-sync nudge: start where the original mouth really starts, only if the speech still fits.
                 var shift = (fx?.shiftFrames ?: 0).coerceAtLeast(0)
-                fun fit(room: Int): ShortArray? = if (preferNaturalPacing) tryFitSpeech(speech, room, check) else
-                    tryFitSpeech(speech, minOf(line.frames, room), check)
-                        ?: if (endWithGap > line.end) tryFitSpeech(speech, room, check) else null
+                fun fit(room: Int): ShortArray? = if (preferNaturalPacing) tryFitSpeech(speech, room, check, maxSpeed) else
+                    tryFitSpeech(speech, minOf(line.frames, room), check, maxSpeed)
+                        ?: if (endWithGap > line.end) tryFitSpeech(speech, room, check, maxSpeed) else null
                 // The actor already talks when the cue starts: start the voice there too, inside silence nobody uses.
                 val lead = if ((fx?.shiftFrames ?: 0) < 0) minOf(-(fx!!.shiftFrames).toLong(), FitPolicy.freeBefore(line.start, reservedEnd)).toInt() else 0
                 var fitted = if (shift > 0) fit(gapFrames - shift) else null
@@ -231,7 +238,7 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                     MouthSync.speedFor(current.size, fx.voicedFrames, room)?.let { speed ->
                         val retimed = try { sonic(current, DUB_SAMPLE_RATE, speed, check).withoutEnginePadding() }
                             catch (e: CancellationException) { throw e } catch (e: Exception) { current }
-                        if (retimed.isNotEmpty() && retimed.size <= room) fitted = retimed
+                        if (retimed.isNotEmpty() && retimed.size <= room && speech.size / retimed.size.toFloat() <= maxSpeed) fitted = retimed
                     }
                 }
                 if (fitted == null) {
@@ -244,6 +251,10 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                         CinematicFx.apply(fitted, fx, (plan.frames - at - fitted.size).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
                     } catch (e: Exception) { fitted }
                     timeline.add(at, styled)
+                    // Protect the entire replaced caption AND any actual early/late speech or effects.
+                    // Do not claim arbitrary unused gap as speech, and never advertise skipped cues.
+                    spokenMs += minOf(line.start, at).coerceAtLeast(0L) * 1000 / DUB_SAMPLE_RATE
+                    spokenMs += (minOf(plan.frames, maxOf(line.end, at + styled.size)) * 1000 + DUB_SAMPLE_RATE - 1) / DUB_SAMPLE_RATE
                     if (at + fitted.size > line.end) fittedInGap++
                     val squeeze = speech.size / fitted.size.coerceAtLeast(1).toFloat()
                     if (squeeze > FAST_SPEEDUP) { fast++; fastLines[line.number] = squeeze }
@@ -256,7 +267,7 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
             if (skipped.size + unspoken.size == plan.lines.size) throw DubFailure(DubIssue.CUE_TOO_LONG, skipped.firstOrNull())
             timeline.finish()
         }
-        return DubRenderReport(fittedInGap, skipped.toList(), unspoken.toList(), reasons.toMap(), fast, fastest, fastLines.toMap())
+        return DubRenderReport(fittedInGap, skipped.toList(), unspoken.toList(), reasons.toMap(), fast, fastest, fastLines.toMap(), spokenMs.toList())
     } finally { scratch.delete() }
 }
 
@@ -277,10 +288,13 @@ private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection:
                                      onUnfittable: suspend (Int) -> Boolean = { false },
                                      progress: suspend (Int, Int) -> Unit = { _, _ -> },
                                      videoId: String? = null): DubRenderReport = withContext(Dispatchers.IO) {
-    suspend fun render(synthesize: suspend (DubLine, File) -> SpeechPcmHint): DubRenderReport {
+    suspend fun render(renderPlan: DubPlan = plan, limit: Float = 2.05f,
+                       allowSkip: suspend (Int) -> Boolean = onUnfittable,
+                       reportProgress: suspend (Int, Int) -> Unit = progress,
+                       synthesize: suspend (DubLine, File) -> SpeechPcmHint): DubRenderReport {
         val scratch = File.createTempFile("kadr-cue-", ".wav", context.cacheDir)
-        return renderDub(plan, output, scratch, synthesize, preferNaturalPacing = selection !is DubSelection.Device,
-            cinematic = cinematic, onUnfittable = onUnfittable, progress = progress)
+        return renderDub(renderPlan, output, scratch, synthesize, preferNaturalPacing = selection !is DubSelection.Device,
+            cinematic = cinematic, maxSpeed = limit, onUnfittable = allowSkip, progress = reportProgress)
     }
     suspend fun local(voice: DubVoice, engineId: String?, variant: ((DubLine) -> String)? = null,
                       synthesize: suspend (DubLine, File) -> SpeechPcmHint): DubRenderReport {
@@ -299,18 +313,47 @@ private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection:
             val cast = selection.cast
             if (cast != null && !cast.covers(plan)) throw DubFailure(DubIssue.SOURCE_CHANGED)
             val identity = if (cast == null) voice else voice.copy(id = "multi-cast")
-            val variant: ((DubLine) -> String)? = cast?.let { assigned -> { line -> assigned.voiceFor(line.number) } }
             SupertonicRemote(context).use { engine ->
-                local(identity, "supertonic-3", variant) { line, scratch ->
-                    val job = currentCoroutineContext()
-                    try {
-                        engine.speak(SupertonicText.prepare(line.text, voice.language), cast?.voiceFor(line.number) ?: voice.id, scratch,
-                            check = { job.ensureActive() }, slotSeconds = line.frames.toDouble() / DUB_SAMPLE_RATE)
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: SupertonicProcessDied) { throw DubFailure(DubIssue.OFFLINE_CRASH, line.number) }
-                    catch (e: Exception) { DiagLog.log("dub", "local neural voice failed on cue ${line.number}", e); throw DubFailure(DubIssue.SYNTHESIS, line.number) }
-                    SpeechPcmHint.HEADER
+                val phrasing = LocalNeuralPhrasing.build(plan, cast)
+                // The preparation and room calculation affect generated samples, so old takes must not be reused.
+                val takes = videoId?.let { LocalDubTakes.forVideo(context.cacheDir, it, identity, "supertonic-3-phrasing-v2") }
+                suspend fun neural(run: LocalNeuralPhrasing): DubRenderReport {
+                    val slots = run.plan.lines.mapIndexed { i, line -> line.number to DubFit.allowedSeconds(run.plan, i) }.toMap()
+                    val counts = run.plan.lines.runningFold(0) { count, line -> count + run.originals(line.number).size }
+                    val result = render(run.plan, limit = FitPolicy.COMFORT_SPEEDUP,
+                        allowSkip = { cue -> if (run.originals(cue).size > 1) true else onUnfittable(cue) },
+                        reportProgress = { done, _ -> progress(counts[done], plan.lines.size) }) { line, scratch ->
+                        val id = cast?.voiceFor(line.number) ?: voice.id
+                        val slot = slots.getValue(line.number)
+                        val text = SupertonicText.dialogue(line.text)
+                        if (text.isBlank()) throw SkipDubLine(line.number, "non-speech caption")
+                        suspend fun speak(cue: DubLine, file: File): SpeechPcmHint {
+                            val job = currentCoroutineContext()
+                            try {
+                                engine.speak(SupertonicText.prepare(text, voice.language), id, file,
+                                    check = { job.ensureActive() }, slotSeconds = slot)
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: SupertonicProcessDied) { throw DubFailure(DubIssue.OFFLINE_CRASH, cue.number) }
+                            catch (e: Exception) { DiagLog.log("dub", "local neural voice failed on cue ${cue.number}", e); throw DubFailure(DubIssue.SYNTHESIS, cue.number) }
+                            return SpeechPcmHint.HEADER
+                        }
+                        takes?.get(line, scratch, "$id|$slot", ::speak) ?: speak(line, scratch)
+                    }
+                    val fast = result.fastLines.flatMap { (n, squeeze) -> run.originals(n).map { it to squeeze } }.toMap()
+                    return result.copy(skipped = result.skipped.flatMap(run::originals),
+                        unspoken = result.unspoken.flatMap(run::originals), fast = fast.size, fastLines = fast)
                 }
+                if (phrasing.merged) {
+                    DiagLog.log("dub", "local neural phrasing: ${plan.lines.size} cues in ${phrasing.plan.lines.size} phrases")
+                    val merged = try { neural(phrasing) }
+                        catch (e: DubFailure) { if (e.issue != DubIssue.CUE_TOO_LONG && e.issue != DubIssue.SYNTHESIS) throw e; null }
+                    val grouped = phrasing.members.values.filter { it.size > 1 }.flatten().toSet()
+                    if (merged != null && (merged.skipped + merged.unspoken).none { it in grouped }) merged
+                    else {
+                        DiagLog.log("dub", "local neural phrasing: a combined phrase did not fit; retrying individual cues")
+                        neural(LocalNeuralPhrasing.build(plan, null))
+                    }
+                } else neural(phrasing)
             }
         }
         is DubSelection.Azure -> {
@@ -372,18 +415,15 @@ private suspend fun saveDubOnce(context: Context, library: LibraryStore, video: 
         is DubSelection.Gemini -> DubbedInfo(DubProvider.GEMINI.id, "scene-cast", selection.options.language ?: source.language ?: "auto",
             System.currentTimeMillis(), duration)
     }
-    var rendered = source.plan
     // Lines left undubbed (too tight, or no engine could speak them) keep their original audio: the player un-mutes it there.
     return publishDub<DubRenderReport>(library, video, source, metadata, infoOf = { report ->
-        val left = report.skipped + report.unspoken
         // Always save where the dub speaks, so the player can keep the original (music, effects) up everywhere else.
-        metadata.copy(spokenMs = spokenRangesMs(rendered, left))
+        metadata.copy(spokenMs = report.spokenMs)
     }) { staged ->
         val plan = if (selection is DubSelection.Gemini) {
             selection.session.checkSource(source)
             selection.session.plan(selection.options, preview = false)
         } else source.plan
-        rendered = plan
         DiagLog.log("dub", "render: plan ready, ${plan.lines.size} lines")
         val fxStart = System.currentTimeMillis()
         // Reading the original sound must not hold the dub: after 2 minutes it is skipped (the voices are then not shaped to the room).
@@ -427,7 +467,7 @@ internal suspend fun savePartialDub(library: LibraryStore, video: SavedVideo, so
         System.currentTimeMillis(), source.plan.frames.toDouble() / DUB_SAMPLE_RATE, partial = true)
     return try {
         publishDub<DubRenderReport>(library, video, source, base, infoOf = { report ->
-            base.copy(spokenMs = spokenRangesMs(plan, report.skipped + report.unspoken))
+            base.copy(spokenMs = report.spokenMs)
         }) { staged ->
             renderDub(plan, staged, File(staged.path + ".scratch"), { line, out ->
                 session.storedSpeech(options, line, out) ?: throw SkipDubLine(line.number, "pending")

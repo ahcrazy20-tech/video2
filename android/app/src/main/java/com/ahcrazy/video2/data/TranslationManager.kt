@@ -948,7 +948,9 @@ class TranslationManager internal constructor(
         // One request per part, so as many parts at once as there are Google projects (keys of one project share a quota).
         val results = CloudSpeed.mapParallel(parts, limit = (router?.projectCount ?: CloudSpeed.PARALLEL).coerceIn(1, 10)) { i, part ->
             val saved = File(dir, "stt2-part-$i.json")
-            val cues = if (saved.exists()) CueJson.read(saved) else {
+            val cached = if (saved.exists()) CueJson.read(saved) else null
+            val cues = if (cached != null && !GeminiTranscriber.wrongScript(cached, source)) cached else {
+                if (cached != null) DiagLog.log("transcribe", "ignored checkpoint whose script disagrees with requested source ${source.code}")
                 val viaGemini = router?.let { r ->
                     try {
                         val duration = partDurationSec(part.file)
@@ -964,8 +966,11 @@ class TranslationManager internal constructor(
                 // Gemini's lines, a second engine's opinion on the words (the saved file already holds the settled lines).
                 // This block is plain blocking code on an IO thread: the suspending second opinion runs in a child of the job's own coroutine
                 // (its Job, no dispatcher), so a stopped job stops it too.
-                (if (viaGemini != null) kotlinx.coroutines.runBlocking(jobContext) { withSecondOpinion(job, part.file, plain, i) } else plain)
-                    .also { CueJson.write(saved, it) }
+                val reviewed = if (viaGemini != null) kotlinx.coroutines.runBlocking(jobContext) { withSecondOpinion(job, part.file, plain, i) } else plain
+                val settled = if (GeminiTranscriber.wrongScript(reviewed, source) && !GeminiTranscriber.wrongScript(plain, source)) plain else reviewed
+                if (GeminiTranscriber.wrongScript(settled, source)) throw IllegalStateException(
+                    "التفريغ لا يطابق لغة المصدر المختارة (${source.nameAr}). راجع اللغة أو جرّب مزوّد تفريغ آخر.")
+                settled.also { CueJson.write(saved, it) }
             }
             finished.incrementAndGet()
             if (isActive) report()

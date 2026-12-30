@@ -72,7 +72,7 @@ class AppSettings(private val ctx: Context) {
     val autoPip: Flow<Boolean> = ctx.dataStore.data.map { it[K.AUTO_PIP] ?: true }
     suspend fun setBackgroundPlayback(v: Boolean) = ctx.dataStore.edit { it[K.BACKGROUND_PLAYBACK] = v }
     /** Volume (percent) of the original sound while a dub speaks: 0 = muted, otherwise it stays faintly under the dub (music, effects). */
-    val originalUnderDub: Flow<Int> = ctx.dataStore.data.map { (it[K.ORIGINAL_UNDER_DUB] ?: 12).coerceIn(0, 60) }
+    val originalUnderDub: Flow<Int> = ctx.dataStore.data.map { (it[K.ORIGINAL_UNDER_DUB] ?: 0).coerceIn(0, 60) }
     suspend fun setOriginalUnderDub(percent: Int) = ctx.dataStore.edit { it[K.ORIGINAL_UNDER_DUB] = percent.coerceIn(0, 60) }
     /** Play the separated music-and-effects track under a dub when one was prepared for the video. On by default. */
     val useSeparatedMusic: Flow<Boolean> = ctx.dataStore.data.map { it[K.MUSIC_TRACK] ?: true }

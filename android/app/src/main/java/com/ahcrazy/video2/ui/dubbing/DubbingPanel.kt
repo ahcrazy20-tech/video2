@@ -108,6 +108,7 @@ internal fun DubbingPanel(
     autoStart: Boolean = false,
     onLocalAnalyze: (Boolean) -> Unit = {}, onLocalVoiceChange: (Int, String) -> Unit = { _, _ -> },
     onLocalPreview: (DubVoice, Int?) -> Unit = { _, _ -> }, onLocalSave: (DubVoice) -> Unit = {},
+    onNeuralSave: ((DubVoice, Boolean, Boolean) -> Unit)? = null,
 ) {
     var selectedProvider by remember { mutableStateOf(initialProvider) }
     val provider = state.activeProvider?.takeIf { state.progress != null } ?: selectedProvider
@@ -116,6 +117,8 @@ internal fun DubbingPanel(
     val context = androidx.compose.ui.platform.LocalContext.current
     val localPrefs = remember(context) { context.getSharedPreferences("offline-voices", android.content.Context.MODE_PRIVATE) }
     var multiLocal by remember { mutableStateOf(localPrefs.getBoolean("multi-cast", true)) }
+    // Off each time the sheet opens: consent to sending text is separate from choosing on-device speech.
+    var onlineWording by remember { mutableStateOf(false) }
     val multiple = neuralLocal && multiLocal
     val speakerDownload by SpeakerModel.state.collectAsState()
     val speakerReady = remember(speakerDownload, state.loading) { SpeakerModel.isReady(context) }
@@ -235,8 +238,8 @@ internal fun DubbingPanel(
                 }
             }
         } else if (neuralLocal) {
-            Text(if (ar) "١٠ أصوات عصبية على الجهاز. بدون Gemini أو إنترنت بعد التنزيل. العربية فصحى تقريباً؛ اسمع معاينة قبل البداية."
-                else "10 on-device neural voices. No Gemini or internet after download. Arabic is mostly standard; preview a voice before starting.",
+            Text(if (ar) "١٠ أصوات عصبية على الجهاز. توليد الصوت لا يحتاج إنترنت. العربية فصحى تقريباً؛ اسمع معاينة قبل البداية."
+                else "10 on-device neural voices. Speech generation needs no internet. Arabic is mostly standard; preview a voice before starting.",
                 style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
             Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 listOf(false, true).forEach { mode ->
@@ -246,6 +249,18 @@ internal fun DubbingPanel(
                         RadioButton(selected = multiLocal == mode, onClick = null, enabled = localIdle)
                         Text(if (mode) (if (ar) "متعدد المتحدثين تلقائيًا" else "Automatic multi-speaker") else
                             (if (ar) "متحدث واحد — صوت تختاره" else "Single speaker — choose one voice"), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+            if (onNeuralSave != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = onlineWording, onCheckedChange = { onlineWording = it }, enabled = localIdle,
+                        modifier = Modifier.testTag("dubbing.neural.wording"))
+                    Column(Modifier.weight(1f)) {
+                        Text(if (ar) "تحسين واختصار نص الدبلجة قبل الحفظ" else "Improve and shorten dubbing text before saving")
+                        Text(if (ar) "اختياري: يرسل نص الترجمة لمزوّد النصوص المتصل (مثل Gemini)، والصوت يظل محليًا. قد يتخطّى سطورًا طويلة جدًا لو لم تناسب وقتها."
+                            else "Optional: sends subtitle text to a configured text provider (such as Gemini); speech stays on device. Very long cues may be skipped if they cannot fit.",
+                            style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
                     }
                 }
             }
@@ -404,7 +419,7 @@ internal fun DubbingPanel(
             if (state.gemini.resumed > 0) Text(if (ar) "كمّلنا من حيث وقفنا: ${state.gemini.resumed} سطر كان اتولّد قبل كده." else "Resumed: ${state.gemini.resumed} cues were already generated earlier.",
                 style = MaterialTheme.typography.bodySmall, color = V2.Mint, modifier = Modifier.testTag("dubbing.gemini.resumed"))
         }
-        val geminiStage = state.gemini.stage.takeIf { gemini }
+        val geminiStage = state.gemini.stage.takeIf { gemini || neuralLocal }
         geminiStage?.let {
             val stageRoute = state.gemini.route?.takeIf { r -> r.task == it.task }
             val model = stageRoute?.model ?: it.task?.let { task -> state.gemini.alternates[task] ?: task.primary }
@@ -483,7 +498,9 @@ internal fun DubbingPanel(
                     } else if (multiple) (if (ar) "اسمع معاينة متعددة المتحدثين" else "Preview the cast") else if (ar) "اسمع معاينة قصيرة" else "Listen to a short preview")
                 }
             }
-            Button(onClick = { if (gemini) onGeminiSave(geminiOptions) else if (multiple) resolved?.let(onLocalSave) else resolved?.let(onSave) }, enabled = enabled,
+            Button(onClick = { if (gemini) onGeminiSave(geminiOptions)
+                else if (neuralLocal && onNeuralSave != null) resolved?.let { onNeuralSave(it, multiple, onlineWording) }
+                else if (multiple) resolved?.let(onLocalSave) else resolved?.let(onSave) }, enabled = enabled,
                 modifier = Modifier.fillMaxWidth().testTag("dubbing.save")) {
                 Text(if (ar) "ابدأ الدبلجة" else "Start dubbing")
             }

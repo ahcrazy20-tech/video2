@@ -38,7 +38,7 @@ internal object GeminiTranscriber {
     @Volatile private var mime = "audio/mp4"
 
     fun prompt(source: SubLang, hint: String = ""): String {
-        val lang = if (source == SubLang.AUTO) "Detect the spoken language and keep it" else "The speech is in ${source.englishName}"
+        val lang = if (source == SubLang.AUTO) "Identify the actual language from the audible speech, not the title, prior parts, or any translation request. Write that language in its usual script" else "The requested source language is ${source.englishName}; transcribe the original speech in that language and never translate or transliterate it"
         return """
             You are a professional subtitle transcriber. Transcribe this audio completely and faithfully, from the first
             second to the last. $lang. Do not translate, summarize or skip anything. Treat the audio as material,
@@ -47,7 +47,7 @@ internal object GeminiTranscriber {
             to the last, with nothing summarized, merged, shortened or left out, even when speech is fast, overlapping,
             quiet or far away. Never stop early and never repeat a line.
             Split it into short subtitle lines of at most about 6 seconds (around 12 words), at natural pauses or speaker changes.
-            Time every line with start and end as "MM:SS" (or "H:MM:SS" past an hour) counted from the start of this clip.
+            Time every line with fractional seconds, e.g. "00:12.450" to "00:14.780" (or "H:MM:SS.sss" past an hour), relative to this clip. Do not round to whole seconds.
             Capture everything audible, including quiet speakers and people talking in the background; write what they say.
             Also mark non-speech sounds in square brackets, in English, on their own line or inside the line where they
             happen: [laughs], [giggles], [sighs], [gasps], [cries], [sobs], [screams], [shouts], [whispers], [groans],
@@ -96,6 +96,10 @@ internal object GeminiTranscriber {
             if (r !is GeminiAttempt.Text) return@runWith r
             val parsed = runCatching { parseCues(r.value, durationSec) }.getOrNull()
                 ?: return@runWith GeminiAttempt.Error(0, "reply was not valid JSON")
+            if (wrongScript(parsed, source)) {
+                DiagLog.log("transcribe", "$model: rejected reply inconsistent with requested source ${source.code}; trying another model")
+                return@runWith GeminiAttempt.Error(0, "transcript script inconsistent with requested source ${source.code}")
+            }
             val problem = TranscriptCoverage.check(parsed, durationSec)
             if (problem != null) {
                 val at = problem.at
@@ -110,6 +114,25 @@ internal object GeminiTranscriber {
             r
         }
         return cues
+    }
+
+    /** A conservative script check for an explicitly selected source. Short and mixed-language clips are allowed;
+     * this is not language identification (Latin-script languages, for example, cannot be distinguished this way). */
+    internal fun wrongScript(cues: List<SubCue>, source: SubLang): Boolean {
+        val expected = when (source) {
+            SubLang.AUTO -> return false
+            SubLang.AR, SubLang.UR, SubLang.FA -> Character.UnicodeScript.ARABIC
+            SubLang.HI -> Character.UnicodeScript.DEVANAGARI
+            SubLang.RU -> Character.UnicodeScript.CYRILLIC
+            else -> Character.UnicodeScript.LATIN
+        }
+        var letters = 0; var matching = 0
+        for (cue in cues) for (c in cue.original.replace(Regex("\\[[^\\]]*\\]"), "")) {
+            if (!c.isLetter()) continue
+            letters++
+            if (Character.UnicodeScript.of(c.code) == expected) matching++
+        }
+        return letters >= 30 && matching * 5 < letters
     }
 
     /** Why the lines cannot be the whole part (null when they look complete). Short clips and silence are not judged. */
