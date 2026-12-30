@@ -42,6 +42,8 @@ import com.ahcrazy.video2.data.dubbing.DubLanguages
 import com.ahcrazy.video2.data.dubbing.DubShorten
 import com.ahcrazy.video2.core.dubbing.DubIssue
 import com.ahcrazy.video2.core.dubbing.DubProvider
+import com.ahcrazy.video2.core.dubbing.LocalNeuralCast
+import com.ahcrazy.video2.data.dubbing.LocalNeuralCasting
 import com.ahcrazy.video2.core.dubbing.DubVoice
 import com.ahcrazy.video2.core.dubbing.DubVoices
 import com.ahcrazy.video2.core.dubbing.MAX_DUB_SECONDS
@@ -164,6 +166,10 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
     var geminiMedia by remember { mutableStateOf<GeminiDubMedia?>(null) }
     var geminiInputError by remember { mutableStateOf<String?>(null) }
     var geminiSession by remember { mutableStateOf<GeminiDubSession?>(null) }
+    var localCast by remember { mutableStateOf<LocalNeuralCast?>(null) }
+    var localHasAudioNotes by remember { mutableStateOf(false) }
+    var localAnalysis by remember { mutableStateOf<DubProgress?>(null) }
+    var localCastWrite by remember { mutableStateOf<Job?>(null) }
     var geminiStage by remember { mutableStateOf<GeminiStage?>(null) }
     var geminiApi by remember { mutableStateOf<GeminiDubApi?>(null) }
     var alternates by remember { mutableStateOf<Map<GeminiTask, GeminiDubModel>>(emptyMap()) }
@@ -198,6 +204,7 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         previewJob?.cancel()
         notice = null
         geminiSession = null
+        localCast = null; localHasAudioNotes = false
         geminiStage = null
         analysisRestored = false
         resetGeminiRouting()
@@ -219,6 +226,13 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 withContext(Dispatchers.IO) { GeminiDubMedia.from(current, captions, File(ctx.cacheDir, "dub-hls/${video.id}")) }
             }
             val voices = engine.await()
+            localCastWrite?.join()
+            val localMedia = media?.getOrNull()
+            val savedLocal = if (captions == null || localMedia == null) null else withContext(Dispatchers.IO) {
+                LocalNeuralCasting.load(ctx, video.id, captions, localMedia) to LocalNeuralCasting.hasAudioNotes(captions)
+            }
+            localCast = savedLocal?.first
+            localHasAudioNotes = savedLocal?.second == true
             sourceVideo = current
             source = captions
             catalog = voices.getOrNull()
@@ -497,6 +511,57 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
         }
     }
 
+    /** The independent local cast can be analysed/reviewed before any sound is generated. */
+    fun startLocalAnalysis(force: Boolean) {
+        val captions = source ?: return
+        val media = geminiMedia ?: run {
+            notice = DubNotice(if (ar) "تحليل المتحدثين يحتاج فيديو أو صوت محفوظ على الجهاز." else "Speaker analysis needs saved local audio/video.", true)
+            return
+        }
+        if (loading || preview != DubPreview.IDLE || shownProgress != null || com.ahcrazy.video2.data.dubbing.DubBackground.isRunning(video.id)) return
+        notice = null
+        preview = DubPreview.PREPARING
+        localAnalysis = DubProgress(0, captions.plan.lines.size)
+        previewJob = scope.launch {
+            try {
+                localCastWrite?.join()
+                val analysed = LocalNeuralCasting.analyze(ctx, video.id, captions, media, force) { done, total ->
+                    withContext(Dispatchers.Main.immediate) { localAnalysis = DubProgress(done, total) }
+                }
+                localCast = analysed
+                notice = DubNotice(if (ar) "تم تحديد ${analysed.speakers.size} مجموعة صوتية. راجع الأصوات واسمع معاينة قبل الدبلجة."
+                    else "Detected ${analysed.speakers.size} voice groups. Review the voices and listen before dubbing.")
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                notice = if (e is DubFailure && e.issue == DubIssue.NEEDS_DOWNLOAD) DubNotice(
+                    if (ar) "نزّل موديل التعرّف على المتحدثين (26 ميجا) الأول." else "Download the speaker recognition model (26 MB) first.", true)
+                else if (e is DubFailure && e.issue == DubIssue.OFFLINE_SETUP) DubNotice(
+                    if (ar) "ما قدرناش نحدد المتحدثين من الصوت المحفوظ. جرّب مقطع أوضح أو وضع متحدث واحد." else "Couldn't identify speakers from the saved audio. Try clearer audio or single speaker mode.", true)
+                else errorNotice(e)
+            } finally { preview = DubPreview.IDLE; localAnalysis = null }
+        }
+    }
+
+    fun changeLocalVoice(speaker: Int, voiceId: String) {
+        val before = localCast ?: return
+        val captions = source ?: return
+        val media = geminiMedia ?: return
+        if (shownProgress != null || preview != DubPreview.IDLE) return
+        val next = before.withVoice(speaker, voiceId)
+        if (next == before) return
+        localCast = next
+        notice = null
+        val previous = localCastWrite
+        // Keep rapid edits ordered (the last choice wins), even when the sheet is closed immediately after editing.
+        localCastWrite = scope.launch {
+            withContext(NonCancellable) {
+                previous?.join()
+                try { withContext(Dispatchers.IO) { LocalNeuralCasting.save(ctx, video.id, captions, media, next) } }
+                catch (e: Exception) { notice = errorNotice(e) }
+            }
+        }
+    }
+
     /** Resume / "retry skipped scenes": runs only the analysis (finished parts and scenes are reused) and shows what happened. */
     fun startGeminiAnalysis(options: GeminiOptions, retrySkipped: Boolean) {
         val captions = source ?: return
@@ -688,7 +753,8 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
             GeminiPanelState(geminiConfigured, geminiInputError, geminiSession?.direction, geminiStage, geminiKeyError, alternates, waiting,
                 route, keyNote, usingGroq, groqWait, resumed, analysisRestored, geminiKeyCount, groqReady, savedSteps, overloaded,
                 attempts, lastRun != null && notice?.failed == true, lanePanel, keyInfos, studio),
-            activeProvider = runningProviders[video.id]),
+            activeProvider = runningProviders[video.id], localCast = localCast, localAnalysis = localAnalysis,
+            localMediaReady = geminiMedia != null, localHasAudioNotes = localHasAudioNotes),
             onPreview = { voice ->
                 val engine = catalog?.preferredEngine
                 startPreview { selection(voice, engine) }
@@ -714,6 +780,21 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                 GeminiRunKind.SAVE -> startSave(gemini = true) { geminiSelection(it, options) }
                 GeminiRunKind.RETRY_SKIPPED -> startGeminiAnalysis(options, retrySkipped = true)
                 else -> startGeminiAnalysis(options, retrySkipped = false)
+            } },
+            onLocalAnalyze = ::startLocalAnalysis,
+            onLocalVoiceChange = ::changeLocalVoice,
+            onLocalPreview = { voice, speaker -> localCast?.let { cast ->
+                startPreview { captions ->
+                    if (!cast.covers(captions.plan)) throw DubFailure(DubIssue.SOURCE_CHANGED)
+                    DubSelection.NeuralLocal(voice, cast, speaker)
+                }
+            } },
+            onLocalSave = { voice -> localCast?.let { cast ->
+                startSave(speechProvider = DubProvider.SUPERTONIC, localVoice = true) { captions ->
+                    localCastWrite?.join()
+                    if (!cast.covers(captions.plan)) throw DubFailure(DubIssue.SOURCE_CHANGED)
+                    DubSelection.NeuralLocal(voice, cast)
+                }
             } },
             onGeminiDirection = { direction -> geminiSession = geminiSession?.withDirection(direction); notice = null },
             onGeminiFallbackChange = ::resetGeminiRouting,

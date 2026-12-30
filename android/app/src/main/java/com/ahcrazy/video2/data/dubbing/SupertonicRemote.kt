@@ -197,6 +197,6 @@ internal class SupertonicRemote(context: Context) : OnnxRemote(context), Superto
 
 /** The speaker model, run in the voice process. */
 internal class SupertonicRemoteEmbedder(context: Context) : OnnxRemote(context) {
-    fun embed(pcm: ShortArray): FloatArray? = request(SupertonicService.MSG_EMBED, Bundle().apply { putShortArray("pcm", pcm) }, {})
+    fun embed(pcm: ShortArray, check: () -> Unit = {}): FloatArray? = request(SupertonicService.MSG_EMBED, Bundle().apply { putShortArray("pcm", pcm) }, check)
         .getFloatArray("vector")
 }

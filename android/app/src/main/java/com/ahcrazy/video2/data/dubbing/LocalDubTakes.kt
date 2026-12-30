@@ -23,11 +23,16 @@ internal class LocalDubTakes(private val directory: File, private val identity: 
         readSpeechWav(file, hint, check).samples.any { it != 0.toShort() }
     } catch (_: IOException) { false } catch (_: DubFailure) { false }
 
-    suspend fun get(line: DubLine, output: File, synthesize: suspend (DubLine, File) -> SpeechPcmHint): SpeechPcmHint {
+    suspend fun get(line: DubLine, output: File, synthesize: suspend (DubLine, File) -> SpeechPcmHint): SpeechPcmHint =
+        get(line, output, "", synthesize)
+
+    /** Multi-speaker runs share one storage budget, while each cue is keyed by its actual voice. */
+    suspend fun get(line: DubLine, output: File, voiceVariant: String, synthesize: suspend (DubLine, File) -> SpeechPcmHint): SpeechPcmHint {
         val context = currentCoroutineContext()
         val check = { context.ensureActive() }
         check()
-        val key = digest(identity, line.number.toString(), line.start.toString(), line.end.toString(), line.text)
+        val key = if (voiceVariant.isEmpty()) digest(identity, line.number.toString(), line.start.toString(), line.end.toString(), line.text)
+            else digest(identity, line.number.toString(), line.start.toString(), line.end.toString(), line.text, voiceVariant)
         for (hint in SpeechPcmHint.entries) {
             val file = File(directory, "$key.${hint.name}.wav")
             if (!file.isFile) continue
@@ -72,6 +77,8 @@ internal class LocalDubTakes(private val directory: File, private val identity: 
             }
             return hash.digest().joinToString("") { "%02x".format(it) }
         }
+
+        fun clear(cacheDir: File, videoId: String) { File(File(cacheDir, "local-dub-takes"), digest(videoId)).deleteRecursively() }
 
         fun forVideo(cacheDir: File, videoId: String, voice: DubVoice, engine: String?): LocalDubTakes =
             LocalDubTakes(File(File(cacheDir, "local-dub-takes"), digest(videoId)),

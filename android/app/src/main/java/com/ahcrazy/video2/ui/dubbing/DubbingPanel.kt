@@ -49,6 +49,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ahcrazy.video2.core.dubbing.DubProvider
+import com.ahcrazy.video2.core.dubbing.LocalNeuralCast
+import com.ahcrazy.video2.core.dubbing.LocalCastOrigin
+import com.ahcrazy.video2.core.dubbing.GeminiRegister
 import com.ahcrazy.video2.core.dubbing.DubVoice
 import com.ahcrazy.video2.core.dubbing.DubVoices
 import com.ahcrazy.video2.core.dubbing.GeminiDirection
@@ -61,6 +64,7 @@ import com.ahcrazy.video2.data.dubbing.GeminiStep
 import com.ahcrazy.video2.data.dubbing.GeminiTask
 import com.ahcrazy.video2.ui.theme.V2
 import com.ahcrazy.video2.ui.theme.GlowProgress
+import com.ahcrazy.video2.data.dubbing.SpeakerModel
 import com.ahcrazy.video2.data.dubbing.SupertonicDownload
 import com.ahcrazy.video2.data.dubbing.SupertonicModel
 import com.ahcrazy.video2.data.dubbing.SupertonicText
@@ -75,9 +79,11 @@ internal data class DubbingPanelState(
     val preview: DubPreview = DubPreview.IDLE, val progress: DubProgress? = null, val notice: DubNotice? = null,
     val azureConfigured: Boolean = false, val androidError: String? = null, val gemini: GeminiPanelState = GeminiPanelState(),
     val activeProvider: DubProvider? = null,
+    val localCast: LocalNeuralCast? = null, val localAnalysis: DubProgress? = null,
+    val localMediaReady: Boolean = false, val localHasAudioNotes: Boolean = false,
 )
 
-private enum class Picker { PROVIDER, LANGUAGE, DIALECT, VOICE }
+private enum class Picker { PROVIDER, LANGUAGE, DIALECT, VOICE, CAST_VOICE }
 private data class Choice(val id: String, val label: String, val detail: String? = null)
 private const val AUTO_VOICE = ""
 
@@ -100,12 +106,21 @@ internal fun DubbingPanel(
     onGeminiResume: (GeminiOptions) -> Unit = {}, onGeminiRetrySkipped: (GeminiOptions) -> Unit = {}, onGeminiRetryNow: (GeminiOptions) -> Unit = {},
     multi: MultiLangState = MultiLangState(),
     autoStart: Boolean = false,
+    onLocalAnalyze: (Boolean) -> Unit = {}, onLocalVoiceChange: (Int, String) -> Unit = { _, _ -> },
+    onLocalPreview: (DubVoice, Int?) -> Unit = { _, _ -> }, onLocalSave: (DubVoice) -> Unit = {},
 ) {
     var selectedProvider by remember { mutableStateOf(initialProvider) }
     val provider = state.activeProvider?.takeIf { state.progress != null } ?: selectedProvider
     LaunchedEffect(state.activeProvider) { state.activeProvider?.let { selectedProvider = it } }
     val neuralLocal = provider == DubProvider.SUPERTONIC
     val context = androidx.compose.ui.platform.LocalContext.current
+    val localPrefs = remember(context) { context.getSharedPreferences("offline-voices", android.content.Context.MODE_PRIVATE) }
+    var multiLocal by remember { mutableStateOf(localPrefs.getBoolean("multi-cast", true)) }
+    val multiple = neuralLocal && multiLocal
+    val speakerDownload by SpeakerModel.state.collectAsState()
+    val speakerReady = remember(speakerDownload, state.loading) { SpeakerModel.isReady(context) }
+    var editSpeaker by remember { mutableStateOf<Int?>(null) }
+    var confirmReanalysis by remember { mutableStateOf(false) }
     val download by SupertonicDownload.state.collectAsState()
     val modelReady = remember(download, state.loading) { SupertonicModel.isReady(context) }
     val neuralCatalog = remember(modelReady) { SupertonicText.catalog(modelReady) }
@@ -142,13 +157,14 @@ internal fun DubbingPanel(
     val dialects = remember(catalog, language) { catalog?.dialects(language).orEmpty() }
     val voices = remember(catalog, dialect) { catalog?.forDialect(dialect).orEmpty() }
     val selected = voices.firstOrNull { it.id == voiceOverride }
-    val resolved = remember(catalog, dialect, voiceOverride, allowNetwork) { catalog?.resolve(dialect, voiceOverride, allowNetwork) }
+    val resolved = remember(catalog, dialect, voiceOverride, allowNetwork, multiple) { catalog?.resolve(dialect, if (multiple) null else voiceOverride, allowNetwork) }
     val working = state.progress != null
     val geminiBusy = working || state.preview != DubPreview.IDLE
-    val ready = !state.loading && !working
+    val ready = !state.loading && !working && state.localAnalysis == null
+    val localIdle = ready && state.preview == DubPreview.IDLE
     val enabled = ready && source != null && if (gemini) {
         !geminiBusy && state.gemini.configured && state.gemini.inputError == null && geminiOptions.consented
-    } else resolved != null && (!azure || state.azureConfigured)
+    } else resolved != null && (!azure || state.azureConfigured) && (!multiple || state.localCast != null && localIdle)
     // Opened from the "quota is back" reminder: the earlier run already had the user's consent, so carry on by itself, once.
     var autoStarted by remember { mutableStateOf(false) }
     val readyToAuto = autoStart && gemini && ready && source != null && !geminiBusy && state.gemini.configured && state.gemini.inputError == null
@@ -222,6 +238,17 @@ internal fun DubbingPanel(
             Text(if (ar) "١٠ أصوات عصبية على الجهاز. بدون Gemini أو إنترنت بعد التنزيل. العربية فصحى تقريباً؛ اسمع معاينة قبل البداية."
                 else "10 on-device neural voices. No Gemini or internet after download. Arabic is mostly standard; preview a voice before starting.",
                 style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                listOf(false, true).forEach { mode ->
+                    Row(Modifier.fillMaxWidth().selectable(selected = multiLocal == mode, enabled = localIdle, role = Role.RadioButton,
+                        onClick = { multiLocal = mode; voiceOverride = null; localPrefs.edit().putBoolean("multi-cast", mode).apply(); onChoiceChanged() })
+                        .testTag(if (mode) "dubbing.neural.multi" else "dubbing.neural.single"), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = multiLocal == mode, onClick = null, enabled = localIdle)
+                        Text(if (mode) (if (ar) "متعدد المتحدثين تلقائيًا" else "Automatic multi-speaker") else
+                            (if (ar) "متحدث واحد — صوت تختاره" else "Single speaker — choose one voice"), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
             if (!modelReady) {
                 if (download.running) {
                     LinearProgressIndicator(progress = { download.done.toFloat() / SupertonicModel.totalBytes }, modifier = Modifier.fillMaxWidth())
@@ -241,16 +268,17 @@ internal fun DubbingPanel(
                 ready && catalog.languages.isNotEmpty()) { picker = Picker.LANGUAGE }
             DubSelector("dialect", dialectTitle, dialect.takeIf { it.isNotBlank() }?.let { localeName(it, ar, true) } ?: placeholder,
                 ready && dialects.isNotEmpty()) { picker = Picker.DIALECT }
-            DubSelector("voice", voiceTitle, selected?.let { voiceLabel(it, ar) } ?: voiceOverride?.let(::isolate) ?: auto,
+            if (!multiple) DubSelector("voice", voiceTitle, selected?.let { voiceLabel(it, ar) } ?: voiceOverride?.let(::isolate) ?: auto,
                 ready && voices.isNotEmpty()) { picker = Picker.VOICE }
             val availability = when {
                 catalog.voices.isEmpty() -> if (ar) "المحرّك مش عارض أصوات. راجع إعدادات النطق ونزّل بيانات الصوت." else "The engine reports no voices. Check speech settings and download voice data."
                 language.isBlank() -> if (ar) "اختار لغة النص الأول عشان تظهر اللهجات والأصوات." else "Choose the language of the saved text to see its accents and voices."
                 dialect !in dialects -> if (ar) "اللغة أو اللهجة دي مش موجودة في قائمة المحرّك." else "The engine doesn't list this language or accent."
-                voiceOverride != null && selected == null -> if (ar) "الصوت ده مش موجود دلوقتي. اختار صوت تاني أو ارجع للتلقائي." else "That voice is no longer listed. Choose another voice or Auto."
-                selected?.needsDownload == true -> if (ar) "الصوت ده محتاج تنزيل بياناته الأول." else "This voice needs to be downloaded first."
+                !multiple && voiceOverride != null && selected == null -> if (ar) "الصوت ده مش موجود دلوقتي. اختار صوت تاني أو ارجع للتلقائي." else "That voice is no longer listed. Choose another voice or Auto."
+                !multiple && selected?.needsDownload == true -> if (ar) "الصوت ده محتاج تنزيل بياناته الأول." else "This voice needs to be downloaded first."
                 resolved == null && voices.any { !it.needsDownload && it.network } -> if (ar) "الصوت المتاح يحتاج إنترنت. اسمح بيه أو اختار صوت على الجهاز." else "The available voice needs internet. Allow it or choose an on-device voice."
                 resolved == null -> if (ar) "مفيش صوت جاهز للهجة دي. نزّل صوت أو اختار لهجة متاحة." else "No voice for this accent is ready. Download one or choose an available accent."
+                multiple -> if (ar) "الأصوات المحلية جاهزة للتوزيع" else "On-device voices ready for casting"
                 else -> "${voiceLabel(resolved, ar)} · ${voiceAvailability(resolved, ar)}"
             }
             Text(availability, style = MaterialTheme.typography.bodySmall, color = if (resolved != null) V2.Mint else V2.Gold,
@@ -265,6 +293,76 @@ internal fun DubbingPanel(
                     } else if (ar) "اسمح بأصوات بتحتاج النت. المحرّك ممكن يرسل النص لخدمته."
                     else "Allow online voices. The engine may send the text to its service."
                     Text(consent, style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+                }
+            }
+        }
+        if (multiple) {
+            val cast = state.localCast
+            Text(if (ar) "تحليل المتحدثين وتوزيع الأصوات" else "Speaker analysis and casting", style = MaterialTheme.typography.titleMedium)
+            Text(if (ar) "التعرّف من الصوت تقديري (حتى 8 مجموعات محلياً)؛ السطور القصيرة قد تتبع المتحدث السابق. راجع التوزيع وعدّله."
+                else "On-device recognition estimates up to 8 voice groups; short cues may follow their neighbour. Review and adjust the cast.",
+                style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+            if (!state.localMediaReady && !state.loading) {
+                Text(if (ar) "الوضع المتعدد يحتاج فيديو أو صوت محفوظ على الجهاز." else "Multi-speaker mode needs saved local audio/video.",
+                    style = MaterialTheme.typography.bodySmall, color = V2.Gold)
+            } else if (!speakerReady) {
+                if (speakerDownload.running) {
+                    LinearProgressIndicator(progress = { speakerDownload.done.toFloat() / SpeakerModel.SIZE }, modifier = Modifier.fillMaxWidth())
+                    Text("${speakerDownload.done / 1_000_000} / ${SpeakerModel.SIZE / 1_000_000} MB", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = SpeakerModel::cancel, enabled = !working) { Text(if (ar) "إيقاف التنزيل" else "Stop download") }
+                } else {
+                    Button(onClick = { SpeakerModel.start(context) }, enabled = localIdle && state.localMediaReady,
+                        modifier = Modifier.fillMaxWidth().testTag("dubbing.neural.speaker.download")) {
+                        Text(if (ar) "نزّل موديل التعرّف على المتحدثين (26 ميجا)" else "Download speaker recognition (26 MB)")
+                    }
+                    speakerDownload.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = V2.Gold) }
+                }
+            }
+            state.localAnalysis?.let { p ->
+                LinearProgressIndicator(progress = { p.done.toFloat() / p.total.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
+                Text(if (ar) "تحليل الصوت محليًا: ⁦${p.done} / ${p.total}⁩" else "Analyzing audio on device: ${p.done} / ${p.total}",
+                    style = MaterialTheme.typography.bodySmall, color = V2.Accent)
+            }
+            if (cast == null) {
+                OutlinedButton(onClick = { onLocalAnalyze(false) }, enabled = localIdle && source != null && state.localMediaReady && (speakerReady || state.localHasAudioNotes),
+                    modifier = Modifier.fillMaxWidth().testTag("dubbing.neural.analyze")) {
+                    Text(if (ar) "حلّل المتحدثين محليًا" else "Analyze speakers on device")
+                }
+            } else {
+                val counts = remember(cast) { cast.matches.values.groupingBy { it }.eachCount() }
+                Text(if (ar) "${cast.speakers.size} مجموعات صوتية · ${if (cast.origin == LocalCastOrigin.DEVICE) "تحليل محلي محفوظ" else "ملاحظات صوتية محفوظة"}"
+                    else "${cast.speakers.size} voice groups · ${if (cast.origin == LocalCastOrigin.DEVICE) "saved on-device analysis" else "saved audio annotations"}",
+                    style = MaterialTheme.typography.bodyMedium, color = V2.Mint)
+                if (cast.uncertain.isNotEmpty()) Text(if (ar) "${cast.uncertain.size} سطر بتوزيع تقديري." else "${cast.uncertain.size} cues have estimated assignments.",
+                    style = MaterialTheme.typography.bodySmall, color = V2.Gold)
+                cast.speakers.forEach { speaker ->
+                    val register = when (speaker.register) {
+                        GeminiRegister.MASCULINE -> if (ar) "نبرة رجالية" else "Masculine register"
+                        GeminiRegister.FEMININE -> if (ar) "نبرة نسائية" else "Feminine register"
+                        GeminiRegister.UNKNOWN -> if (ar) "النبرة غير مؤكدة" else "Uncertain register"
+                    }
+                    val chosen = voices.firstOrNull { it.id == speaker.voiceId }?.let { voiceLabel(it, ar) } ?: speaker.voiceId
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            DubSelector("cast.voice.${speaker.id}", (if (ar) "متحدث ${speaker.id} · $register" else "Speaker ${speaker.id} · $register"), chosen,
+                                localIdle && voices.isNotEmpty()) { editSpeaker = speaker.id; picker = Picker.CAST_VOICE }
+                            Text(if (ar) "${counts[speaker.id] ?: 0} سطر" + (if (speaker.overridden) " · اختيار يدوي" else "")
+                                else "${counts[speaker.id] ?: 0} cues" + (if (speaker.overridden) " · manual choice" else ""),
+                                style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
+                        }
+                        TextButton(onClick = { resolved?.let { onLocalPreview(it, speaker.id) } }, enabled = localIdle && resolved != null,
+                            modifier = Modifier.testTag("dubbing.cast.preview.${speaker.id}")) {
+                            Text(if (ar) "اسمع" else "Listen")
+                        }
+                    }
+                }
+                if (cast.speakers.groupingBy { it.voiceId }.eachCount().values.any { it > 1 }) {
+                    Text(if (ar) "بعض المتحدثين يشتركون في صوت؛ المتاح 5 أصوات لكل نبرة. تقدر تختار يدويًا."
+                        else "Some speakers share a voice; there are five voices per register. You can override them manually.",
+                        style = MaterialTheme.typography.bodySmall, color = V2.Gold)
+                }
+                TextButton(onClick = { confirmReanalysis = true }, enabled = localIdle && speakerReady && state.localMediaReady) {
+                    Text(if (ar) "إعادة التحليل المحلي" else "Re-analyze on device")
                 }
             }
         }
@@ -372,20 +470,20 @@ internal fun DubbingPanel(
                 }
             }
             if (state.preview != DubPreview.IDLE) {
-                if (state.preview == DubPreview.PREPARING && geminiStage == null) Text(if (ar) "جارٍ تجهيز عيّنة من النص المحفوظ…" else "Preparing a sample from the saved text…",
+                if (state.preview == DubPreview.PREPARING && geminiStage == null && state.localAnalysis == null) Text(if (ar) "جارٍ تجهيز عيّنة من النص المحفوظ…" else "Preparing a sample from the saved text…",
                     style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
                 OutlinedButton(onClick = onStopPreview, modifier = Modifier.fillMaxWidth().testTag("dubbing.stopPreview")) {
-                    Text(if (ar) "إيقاف المعاينة" else "Stop preview")
+                    Text(if (state.localAnalysis != null) (if (ar) "إلغاء التحليل" else "Cancel analysis") else if (ar) "إيقاف المعاينة" else "Stop preview")
                 }
             } else {
-                OutlinedButton(onClick = { if (gemini) onGeminiPreview(geminiOptions) else resolved?.let(onPreview) }, enabled = enabled,
+                OutlinedButton(onClick = { if (gemini) onGeminiPreview(geminiOptions) else if (multiple) resolved?.let { onLocalPreview(it, null) } else resolved?.let(onPreview) }, enabled = enabled,
                     modifier = Modifier.fillMaxWidth().testTag("dubbing.preview")) {
                     Text(if (gemini && state.gemini.direction == null) {
                         if (ar) "حلّل المقطع واسمع معاينة" else "Analyze and preview"
-                    } else if (ar) "اسمع معاينة قصيرة" else "Listen to a short preview")
+                    } else if (multiple) (if (ar) "اسمع معاينة متعددة المتحدثين" else "Preview the cast") else if (ar) "اسمع معاينة قصيرة" else "Listen to a short preview")
                 }
             }
-            Button(onClick = { if (gemini) onGeminiSave(geminiOptions) else resolved?.let(onSave) }, enabled = enabled,
+            Button(onClick = { if (gemini) onGeminiSave(geminiOptions) else if (multiple) resolved?.let(onLocalSave) else resolved?.let(onSave) }, enabled = enabled,
                 modifier = Modifier.fillMaxWidth().testTag("dubbing.save")) {
                 Text(if (ar) "ابدأ الدبلجة" else "Start dubbing")
             }
@@ -458,8 +556,20 @@ internal fun DubbingPanel(
             voiceOverride = it.takeIf(String::isNotEmpty)
             picker = null; onChoiceChanged()
         }
+        Picker.CAST_VOICE -> {
+            val speaker = state.localCast?.speakers?.firstOrNull { it.id == editSpeaker }
+            if (speaker != null) DubChoiceDialog(ar, if (ar) "صوت المتحدث ${speaker.id}" else "Speaker ${speaker.id} voice", "cast.voice",
+                voices.map { Choice(it.id, voiceLabel(it, ar), voiceAvailability(it, ar)) }, speaker.voiceId, { picker = null }) {
+                onLocalVoiceChange(speaker.id, it); picker = null; editSpeaker = null
+            }
+        }
         null -> Unit
     }
+    if (confirmReanalysis) AlertDialog(onDismissRequest = { confirmReanalysis = false },
+        title = { Text(if (ar) "إعادة تحليل المتحدثين؟" else "Re-analyze speakers?") },
+        text = { Text(if (ar) "هيستبدل التوزيع والتعديلات اليدوية الحالية عند نجاح التحليل الجديد." else "A successful new analysis replaces the current cast and manual choices.") },
+        confirmButton = { TextButton(onClick = { confirmReanalysis = false; onLocalAnalyze(true) }) { Text(if (ar) "إعادة التحليل" else "Re-analyze") } },
+        dismissButton = { TextButton(onClick = { confirmReanalysis = false }) { Text(if (ar) "إلغاء" else "Cancel") } })
 }
 
 @Composable

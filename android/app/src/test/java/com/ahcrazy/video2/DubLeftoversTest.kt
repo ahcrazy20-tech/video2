@@ -31,10 +31,10 @@ class DubLeftoversTest {
         try {
             val id = "abc"
             val mine = listOf(file(files, "dub-script/$id-$key.json"), file(files, "dub-fit/$id-$key.json"), file(files, "dub-fit/m-$id-$key.json"),
-                file(files, "dub-direction/$id-$key.json"), file(files, "dub-fast/$id.json"), file(cache, "dub-hls/$id/part.ts"))
+                file(files, "dub-direction/$id-$key.json"), file(files, "dub-fast/$id.json"), file(cache, "dub-hls/$id/part.ts"), file(files, "local-neural-casts/$id.json"))
             // another video, including one whose id starts with this one's
             val others = listOf(file(files, "dub-script/abc-def-$key.json"), file(files, "dub-fit/other-$key.json"), file(files, "dub-fast/abc-def.json"),
-                file(cache, "dub-hls/abc-def/part.ts"))
+                file(cache, "dub-hls/abc-def/part.ts"), file(files, "local-neural-casts/abc-def.json"))
             val saved = DubResume.forVideo(files, id).also { it.recordState(DubRunState.RUNNING) }
             val savedOther = DubResume.forVideo(files, "abc-def").also { it.recordState(DubRunState.RUNNING) }
             assertEquals(DubRunState.RUNNING, saved.readProgress()?.state)
