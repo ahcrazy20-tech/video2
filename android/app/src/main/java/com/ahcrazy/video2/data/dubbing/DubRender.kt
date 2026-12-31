@@ -330,7 +330,7 @@ private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection:
             localEngine.use { engine ->
                 val phrasing = LocalNeuralPhrasing.build(plan, cast)
                 // The preparation and room calculation affect generated samples, so old takes must not be reused.
-                val engineKey = model?.let { "${it.id}-phrasing-v1-steps16" } ?: "supertonic-3-phrasing-v2"
+                val engineKey = model?.let { "${it.id}-phrasing-v2-steps16" } ?: "supertonic-3-phrasing-v2"
                 val takes = videoId?.let { LocalDubTakes.forVideo(context.cacheDir, it, identity, engineKey) }
                 suspend fun neural(run: LocalNeuralPhrasing): DubRenderReport {
                     val slots = run.plan.lines.mapIndexed { i, line -> line.number to DubFit.allowedSeconds(run.plan, i) }.toMap()

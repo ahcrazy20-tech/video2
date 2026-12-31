@@ -239,7 +239,7 @@ internal fun DubbingPanel(
             Text(if (ar) "بنجهّز نص الدبلجة وإعدادات الأصوات…" else "Loading subtitles and voice settings…",
                 style = MaterialTheme.typography.bodySmall)
         }
-        DubSelector("provider", providerTitle, providerLabel(provider, ar), !working && (!gemini || !geminiBusy)) { picker = Picker.PROVIDER }
+        DubSelector("provider", providerTitle, providerLabel(provider, ar, egyptianModel?.label), !working && (!gemini || !geminiBusy)) { picker = Picker.PROVIDER }
         if (gemini) {
             GeminiDubbingControls(ar, state.gemini, source?.plan, state.loading, geminiBusy, geminiOptions,
                 onOptions = {
@@ -498,7 +498,7 @@ internal fun DubbingPanel(
                     route != null && route.keyCount > 1 -> (if (ar) "مفتاح ${route.keyIndex + 1}/${route.keyCount} · " else "key ${route.keyIndex + 1}/${route.keyCount} · ") + isolate(route.model.id)
                     else -> isolate((route?.model ?: model).id)
                 }
-                Text(if (gemini) "$generating · $engine" else "$generating · ${providerLabel(provider, ar)}", style = MaterialTheme.typography.bodySmall)
+                Text(if (gemini) "$generating · $engine" else "$generating · ${providerLabel(provider, ar, egyptianModel?.label)}", style = MaterialTheme.typography.bodySmall)
                 if (!gemini) LocalProgressDetail(p, ar)
             }
             OutlinedButton(onClick = onCancelSave, modifier = Modifier.fillMaxWidth().testTag("dubbing.cancel")) {
@@ -692,11 +692,11 @@ private fun countdownSeconds(untilMs: Long, initial: Int): Int {
 
 private fun isolate(value: String) = "\u2066$value\u2069"
 
-private fun providerLabel(provider: DubProvider, ar: Boolean) = when (provider) {
+private fun providerLabel(provider: DubProvider, ar: Boolean, selectedEgyptian: String? = null) = when (provider) {
     DubProvider.ANDROID -> if (ar) "أصوات Android" else "Android voices"
     DubProvider.AZURE -> if (ar) "صوت طبيعي · Azure Neural" else "Natural voice · Azure Neural"
     DubProvider.GEMINI -> if (ar) "دبلجة حسب المشهد · Gemini" else "Scene dubbing · Gemini"
-    DubProvider.SUPERTONIC -> if (ar) "أصوات عصبية محلية · Supertonic" else "Offline neural voices · Supertonic"
+    DubProvider.SUPERTONIC -> if (ar) "أصوات عصبية محلية · ${selectedEgyptian ?: "Supertonic"}" else "Offline neural voices · ${selectedEgyptian ?: "Supertonic"}"
 }
 
 private fun voiceLabel(voice: DubVoice, ar: Boolean) = (if (ar) voice.labelAr else voice.label) ?: isolate(voice.id)

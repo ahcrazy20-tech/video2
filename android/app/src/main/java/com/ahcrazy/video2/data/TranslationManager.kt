@@ -1368,7 +1368,8 @@ class TranslationManager internal constructor(
         // Keep finished jobs from either earlier experimental prompt version readable/editable.
         // A new or resumable job must still use only its current version's checkpoints.
         if (job?.phase == TranslationPhase.DONE && model?.isHymt3 == true && !hasCheckpoint(current)) {
-            return listOf(File(dir, "cues-translated-${model.id}-scene-v1-$target.json"),
+            return listOf(File(dir, "cues-translated-${model.id}-scene-v2-$target.json"),
+                File(dir, "cues-translated-${model.id}-scene-v1-$target.json"),
                 File(dir, "cues-translated-${model.id}-$target.json")).firstOrNull(::hasCheckpoint) ?: current
         }
         return current

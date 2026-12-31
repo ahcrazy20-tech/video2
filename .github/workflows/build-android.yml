@@ -3,7 +3,7 @@ name: Build Android APK
 on:
   workflow_dispatch:
   pull_request:
-    branches: [main, "kader/local-models-integration"]
+    branches: [main, kader/local-models-integration]
     paths: ["android/**", ".github/workflows/build-android.yml"]
   push:
     branches: [main, "arena/**"]
@@ -21,7 +21,7 @@ jobs:
       # every build is newer than the previous one, so the in-app updater can tell
       VERSION_CODE: ${{ github.run_number }}
       # Native Egyptian runtime only in the isolated integration builds. Existing app defaults are unchanged.
-      ORG_GRADLE_PROJECT_egyptianTts: ${{ (github.head_ref == 'kader/local-models-integration' || github.ref_name == 'kader/local-models-integration') && 'true' || 'false' }}
+      ORG_GRADLE_PROJECT_egyptianTts: ${{ (github.head_ref == 'kader/local-models-integration' || github.ref_name == 'kader/local-models-integration' || github.head_ref == 'kader/device-inference-evidence' || github.ref_name == 'kader/device-inference-evidence' || github.head_ref == 'kader/scene-context-quality' || github.ref_name == 'kader/scene-context-quality') && 'true' || 'false' }}
     defaults:
       run:
         working-directory: android
@@ -46,6 +46,9 @@ jobs:
         with:
           gradle-version: "8.7"
 
+      - name: Device scoring unit tests
+        run: cd tools && python3 -m unittest -q test_score_device_asr.py
+
       - name: Unit tests
         run: |
           if [ -f gradlew ]; then
@@ -65,7 +68,7 @@ jobs:
           fi
 
       - name: Verify integration APK signature and size
-        if: github.head_ref == 'kader/local-models-integration' || github.ref_name == 'kader/local-models-integration'
+        if: github.head_ref == 'kader/local-models-integration' || github.ref_name == 'kader/local-models-integration' || github.head_ref == 'kader/device-inference-evidence' || github.ref_name == 'kader/device-inference-evidence' || github.head_ref == 'kader/scene-context-quality' || github.ref_name == 'kader/scene-context-quality'
         run: |
           set -euo pipefail
           expected="$(keytool -exportcert -keystore app/sideload.jks -storepass video2sideload -alias video2 | sha256sum | cut -d' ' -f1)"

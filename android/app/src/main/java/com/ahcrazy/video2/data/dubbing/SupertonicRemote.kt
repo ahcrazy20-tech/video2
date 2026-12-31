@@ -73,8 +73,12 @@ internal class SupertonicService : Service() {
                         try {
                             engine?.close(); engine = null; level = -1
                             embedder?.close(); embedder = null
-                            egyptian.speak(token, cancelled, data)
-                            answer.data = Bundle().apply { putBoolean("ok", true) }
+                            val metrics = egyptian.speak(token, cancelled, data)
+                            answer.data = Bundle().apply {
+                                putBoolean("ok", true)
+                                putLong("elapsedMs", metrics.elapsedMs); putLong("loadMs", metrics.loadMs)
+                                putLong("pssKb", metrics.pssKb); putLong("bytes", metrics.bytes)
+                            }
                         } finally { egyptianJobs.remove(token) }
                     }
                     MSG_EMBED -> {

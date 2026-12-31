@@ -120,4 +120,16 @@ class SceneContextTest {
             "ماذا الآن؟"
         }
     }
+
+    @Test fun explicitUnknownIsNotACharacterAndKnownChangeStillCreatesBoundary() {
+        val a = SubCue(0, 0.0, 1.0, "We should go", speaker = "A")
+        val unknown = SubCue(1, 1.0, 2.0, "We should go", speaker = "unknown")
+        val b = SubCue(2, 2.0, 3.0, "We should go", speaker = "B")
+        val cues = listOf(a, unknown, b)
+        assertEquals(listOf(SceneContext.Group(0, 2), SceneContext.Group(2, 1)), SceneContext.groups(cues, 0, 3))
+        assertFalse(SceneContext.background(cues, SceneContext.Group(0, 2)).background().contains("Known speaker label"))
+        assertFalse(SceneContext.background(cues, SceneContext.Group(1, 1)).background().contains("Known speaker label"))
+        assertTrue(SceneContext.background(cues, SceneContext.Group(2, 1)).background().contains("Known speaker label: B"))
+        assertEquals("unknown", cues[1].speaker)
+    }
 }

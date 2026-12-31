@@ -2,6 +2,7 @@ package com.ahcrazy.video2.data.offline
 
 import com.ahcrazy.video2.core.model.SubCue
 import com.ahcrazy.video2.core.util.GlossaryEntry
+import com.ahcrazy.video2.core.util.KnownSpeaker
 import java.util.Locale
 
 /**
@@ -14,7 +15,7 @@ import java.util.Locale
  * one output per cue. Adjacent dialogue remains available as background, not as output.
  */
 internal object SceneContext {
-    const val VERSION = "scene-v2"
+    const val VERSION = "scene-v3"
     private const val SCENE_GAP = 2.5
     const val LOOKAHEAD = 8
     private const val MAX_CONTEXT_CUES = LOOKAHEAD
@@ -26,19 +27,20 @@ internal object SceneContext {
         !a.endSec.isFinite() || !b.startSec.isFinite() || b.startSec - a.endSec > SCENE_GAP ||
             b.startSec < a.startSec
 
-    private fun knownSpeakerChange(a: SubCue, b: SubCue): Boolean =
-        a.speaker.isNotBlank() && b.speaker.isNotBlank() && a.speaker != b.speaker
-
     /** Preserve the original batch boundary for checkpoint/resume. Each sub-request maps back exactly. */
     fun groups(cues: List<SubCue>, start: Int, count: Int): List<Group> {
         require(start >= 0 && count > 0 && start <= cues.size - count)
         val result = mutableListOf<Group>()
         var from = start
+        var lastKnown = KnownSpeaker.label(cues[start].speaker)
         for (i in start + 1 until start + count) {
-            if (sceneBreak(cues[i - 1], cues[i]) || knownSpeakerChange(cues[i - 1], cues[i])) {
+            val nextKnown = KnownSpeaker.label(cues[i].speaker)
+            if (sceneBreak(cues[i - 1], cues[i]) || (lastKnown != null && nextKnown != null && lastKnown != nextKnown)) {
                 result += Group(from, i - from)
                 from = i
+                lastKnown = null
             }
+            if (nextKnown != null) lastKnown = nextKnown
         }
         result += Group(from, start + count - from)
         return result
@@ -104,8 +106,8 @@ internal object SceneContext {
             if (boundary.containsMatchIn(input)) add("Term", clean(term.source) + " = " + target)
         }
         // Label only known speakers actually attached to the input. No label for a mixed/unknown group.
-        val known = current.firstOrNull()?.speaker.orEmpty()
-        if (known.isNotBlank() && current.all { it.speaker == known }) {
+        val known = current.firstOrNull()?.speaker?.let(KnownSpeaker::label)
+        if (known != null && current.all { KnownSpeaker.label(it.speaker) == known }) {
             add("Known speaker label", clean(known).take(40))
         }
         val previousByIndex = translatedPrefix.takeLast(LOOKAHEAD).associateBy { it.index }
@@ -115,8 +117,9 @@ internal object SceneContext {
             previousByIndex[cues[i].index]?.takeIf { it.original == cues[i].original && it.translated.isNotBlank() }?.let(past::add)
         }
         for (cue in current) {
-            if (cue.speaker.isBlank() || normalized(cue.original).length < 8) continue
-            val matches = past.filter { it.speaker == cue.speaker && normalized(it.original) == normalized(cue.original) }
+            val speaker = KnownSpeaker.label(cue.speaker) ?: continue
+            if (normalized(cue.original).length < 8) continue
+            val matches = past.filter { KnownSpeaker.label(it.speaker) == speaker && normalized(it.original) == normalized(cue.original) }
                 .map { clean(it.translated) }.filter { it.isNotBlank() }.distinct()
             if (matches.size == 1) add("Earlier same-speaker wording", clean(cue.original) + " = " + matches.single())
         }
