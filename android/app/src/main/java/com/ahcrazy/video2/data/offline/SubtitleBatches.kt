@@ -79,7 +79,7 @@ internal fun planTranslation(cues: List<SubCue>): List<List<SubCue>> = buildList
     }
 }
 
-internal fun nextTranslationBatch(cues: List<SubCue>, start: Int, final: Boolean): List<SubCue>? {
+internal fun nextTranslationBatch(cues: List<SubCue>, start: Int, final: Boolean, lookahead: Int = CONTEXT_LINES): List<SubCue>? {
     if (start >= cues.size) return null
     var end = start + 1
     var chars = cues[start].original.length
@@ -90,12 +90,13 @@ internal fun nextTranslationBatch(cues: List<SubCue>, start: Int, final: Boolean
         end++
     }
     // Appending speech must not change the batch or its before/after context (including retries).
-    return if (final || cues.size - end >= CONTEXT_LINES) cues.subList(start, end) else null
+    return if (final || cues.size - end >= lookahead) cues.subList(start, end) else null
 }
 
 /** Bound each native call for memory and Stop; each cue remains its own translation input. */
 internal fun translationBatch(cues: List<SubCue>, start: Int, final: Boolean, model: OfflineModel): List<SubCue>? {
-    if (!model.isFirefox) return nextTranslationBatch(cues, start, final)
+    if (!model.isFirefox) return nextTranslationBatch(cues, start, final,
+        lookahead = if (model.isHymt3) SceneContext.LOOKAHEAD else CONTEXT_LINES)
     if (!final || start >= cues.size) return null
     var end = start + 1
     var chars = cues[start].original.length
@@ -108,19 +109,31 @@ internal fun translationBatch(cues: List<SubCue>, start: Int, final: Boolean, mo
     return cues.subList(start, end)
 }
 
-internal data class SubtitleContext(val before: List<String> = emptyList(), val after: List<String> = emptyList()) {
+internal data class SubtitleContext(val before: List<String> = emptyList(), val after: List<String> = emptyList(),
+                                   val completeSceneCues: Boolean = false, val hints: List<String> = emptyList(),
+                                   val egyptian: Boolean = false) {
     fun background(): String {
         fun excerpt(lines: List<String>, beforeSource: Boolean): String =
-            lines.joinToString(" ").replace(SUBTITLE_DELIMITER, " ").replace(WHITESPACE, " ").trim()
+            (if (completeSceneCues) {
+                var budget = 400
+                val ordered = if (beforeSource) lines.asReversed() else lines
+                val selected = ordered.takeWhile { line ->
+                    val fits = line.length + 1 <= budget
+                    budget -= line.length + 1
+                    fits
+                }
+                (if (beforeSource) selected.asReversed() else selected).joinToString(" ")
+            } else lines.joinToString(" ")).replace(SUBTITLE_DELIMITER, " ").replace(WHITESPACE, " ").trim()
                 .let { text ->
-                    if (text.length <= CONTEXT_CHARS) text
+                    if (completeSceneCues || text.length <= CONTEXT_CHARS) text
                     else if (beforeSource) "…" + text.takeLast(CONTEXT_CHARS).dropWhile(Char::isLowSurrogate)
                     else text.take(CONTEXT_CHARS).dropLastWhile(Char::isHighSurrogate) + "…"
                 }
         val preceding = excerpt(before, true)
         val following = excerpt(after, false)
         return listOfNotNull(preceding.takeIf { it.isNotEmpty() }?.let { "Previous lines: $it" },
-            following.takeIf { it.isNotEmpty() }?.let { "Following lines: $it" }).joinToString("\n")
+            following.takeIf { it.isNotEmpty() }?.let { "Following lines: $it" },
+            hints.takeIf { it.isNotEmpty() }?.joinToString("\n", prefix = "Read-only contextual hints:\n") { it }).joinToString("\n")
     }
 }
 
@@ -176,6 +189,7 @@ internal fun translateLines(
     val prompt = buildString {
         if (background.isNotEmpty()) append("$BACKGROUND\n$background\n\n")
         append(instructions)
+        if (context.egyptian) append(" Use natural spoken Egyptian Arabic, when possible. Keep names, numbers, negation, facts and speaker meaning intact. Do not guess gender.")
         if (background.isNotEmpty()) append(" Use the background to resolve meaning, but do not translate or output the background.")
         if (lines.size > 1) append(" Keep the same number and order of subtitle lines. " +
             "Preserve every $SUBTITLE_DELIMITER delimiter exactly, and do not move text between lines.")
@@ -209,7 +223,8 @@ internal fun translateLines(
             }
         }
         // If generation echoes the context or exhausts the budget, retry only this cue without it.
-        if (background.isNotEmpty()) return translateLines(lines, target, seed + 1, generate = generate)
+        if (background.isNotEmpty()) return translateLines(lines, target, seed + 1,
+            context = SubtitleContext(egyptian = context.egyptian), generate = generate)
         throw OfflineFailure(OfflineIssue.TRANSLATION)
     }
     val middle = lines.size / 2

@@ -2,6 +2,7 @@ package com.ahcrazy.video2
 
 import com.ahcrazy.video2.core.model.SubCue
 import com.ahcrazy.video2.core.model.SubLang
+import com.ahcrazy.video2.core.util.GlossaryEntry
 import com.ahcrazy.video2.data.offline.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -59,5 +60,64 @@ class SceneContextTest {
         assertEquals("cues-translated-hymt2-1p8b-q4-ar.json",
             OfflinePipeline.translatedCuesFile(dir, "ar", OfflineModel.HYMT_LITE).name)
         assertTrue(OfflinePipeline.translatedCuesFile(dir, "ar", OfflineModel.HYMT3_LITE).name.contains(SceneContext.VERSION))
+    }
+
+    @Test fun experimentalStreamingWaitsForSameLookaheadAsFinalTranslation() {
+        val cues = (0..13).map { i -> SubCue(i, i.toDouble(), i + 1.0, "source fragment $i") }
+        // First partition is six cues; experimental context needs another eight, old context only two.
+        assertNotNull(translationBatch(cues.take(8), 0, false, OfflineModel.HYMT_LITE))
+        assertNull(translationBatch(cues.take(8), 0, false, OfflineModel.HYMT3_LITE))
+        assertEquals(translationBatch(cues, 0, true, OfflineModel.HYMT3_LITE),
+            translationBatch(cues, 0, false, OfflineModel.HYMT3_LITE))
+        val batch = translationBatch(cues, 0, false, OfflineModel.HYMT3_LITE)!!
+        assertEquals(SceneContext.background(cues, SceneContext.Group(0, batch.size)).background(),
+            SceneContext.background(cues + SubCue(14, 14.0, 15.0, "later dialogue"),
+                SceneContext.Group(0, batch.size)).background())
+    }
+
+    @Test fun actualScenePromptKeepsCompleteCuesBeyondOldTwoHundredCharacterLimit() {
+        val cue = "x".repeat(110) + " finalword"
+        val context = SubtitleContext(before = listOf(cue, cue, cue, cue), completeSceneCues = true)
+        val sent = context.background().substringAfter("Previous lines: ")
+        assertEquals(listOf(cue, cue, cue).joinToString(" "), sent)
+        assertTrue(sent.length > 200)
+        assertFalse(sent.contains("…"))
+    }
+
+    @Test fun glossaryAndKnownSameSpeakerMemoryAreReadOnlyAndSceneBounded() {
+        val previous = SubCue(0, 0.0, 1.0, "The river bank", "ضفة النهر", speaker = "speaker A")
+        val current = SubCue(1, 1.1, 2.0, "The river bank", speaker = "speaker A")
+        val terms = listOf(GlossaryEntry("river bank", "ضفة النهر"), GlossaryEntry("unrelated", "مختلف"))
+        val context = SceneContext.background(listOf(previous, current), SceneContext.Group(1, 1), listOf(previous), terms)
+        assertTrue(context.background().contains("Term: river bank = ضفة النهر"))
+        assertTrue(context.background().contains("Known speaker label: speaker A"))
+        assertTrue(context.background().contains("Earlier same-speaker wording: The river bank = ضفة النهر"))
+        assertFalse(context.background().contains("unrelated"))
+        assertEquals("", current.translated)
+        val unknown = current.copy(speaker = "")
+        assertFalse(SceneContext.background(listOf(previous, unknown), SceneContext.Group(1, 1),
+            listOf(previous), terms).background().contains("same-speaker"))
+        val separated = current.copy(startSec = 10.0, endSec = 11.0)
+        assertFalse(SceneContext.background(listOf(previous, separated), SceneContext.Group(1, 1),
+            listOf(previous), terms).background().contains("same-speaker"))
+        val other = current.copy(speaker = "speaker B")
+        assertFalse(SceneContext.background(listOf(previous, other), SceneContext.Group(1, 1),
+            listOf(previous), terms).background().contains("same-speaker"))
+    }
+
+    @Test fun egyptianStyleIsOptInAndSurvivesContextRetry() {
+        val context = SubtitleContext(before = listOf("Earlier dialogue"), completeSceneCues = true, egyptian = true)
+        var attempts = 0
+        val result = translateLines(listOf("What now?"), "Arabic", 1, context) { prompt, _ ->
+            attempts++
+            assertTrue(prompt.contains("spoken Egyptian Arabic"))
+            if (attempts == 1) null else "إيه دلوقتي؟"
+        }
+        assertEquals(2, attempts)
+        assertEquals(listOf("إيه دلوقتي؟"), result)
+        translateLines(listOf("What now?"), "Arabic", 1) { prompt, _ ->
+            assertFalse(prompt.contains("Egyptian"))
+            "ماذا الآن؟"
+        }
     }
 }

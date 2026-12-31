@@ -174,7 +174,7 @@ class TranslationManager internal constructor(
 
     @Synchronized internal fun startOffline(videoId: String, source: SubLang, target: SubLang, speech: OfflineModel, model: OfflineModel,
                                              fastSpeech: Boolean = false, preset: OfflinePreset = OfflinePreset.CPU,
-                                             silenceGate: Boolean = false): Boolean {
+                                             silenceGate: Boolean = false, style: ArabicStyle = ArabicStyle.MSA): Boolean {
         if (offlineWork.status.value != null || speech !in OfflineModel.speechModels || model !in OfflineModel.translators || target == SubLang.AUTO ||
             !supportsLocalPair(source.code, target.code, speech, model) || (silenceGate && !supportsSilenceGate(source.code, speech)) ||
             (speech.isMoonshine && offlineModels.moonshineIssue != null)) return false
@@ -182,7 +182,7 @@ class TranslationManager internal constructor(
         val job = TranslationJob(UUID.randomUUID().toString(), videoId, video.title, source.code, target.code,
             mode = TranslationMode.ON_DEVICE, offlineModel = model.id, offlineSpeechModel = speech.id,
             offlineFastSpeech = fastSpeech && speech.supportsFastSpeech, offlinePreset = if (speech.isMoonshine || speech.isQwen) OfflinePreset.CPU else preset,
-            offlineSilenceGate = silenceGate)
+            offlineSilenceGate = silenceGate, arabicStyle = if (model.isHymt3 && target == SubLang.AR) style.id else ArabicStyle.MSA.id)
         add(job)
         startOffline(job)
         return true
@@ -415,7 +415,8 @@ class TranslationManager internal constructor(
                     throw OfflineFailure(OfflineIssue.MISSING_MODELS)
                 }
                 val cues = offline.run(dir, input, source, target, speech, signal, job.offlineFastSpeech, model, job.offlinePreset, stats,
-                    silenceGate = job.offlineSilenceGate) { phase, progress, count, checkpoint ->
+                    silenceGate = job.offlineSilenceGate, sceneGlossary = if (model.isHymt3) glossaryText else "",
+                    sceneEgyptian = model.isHymt3 && job.arabicStyle == ArabicStyle.EGYPTIAN.id) { phase, progress, count, checkpoint ->
                     if (checkpoint) { savedProgress = progress; savedCount = count }
                     // Persist the committed boundary, not partial progress from a running decoder.
                     patch(job.id, progressOnly = !checkpoint) { it.copy(phase = phase, progress = progress, cueCount = count) }
@@ -1360,8 +1361,18 @@ class TranslationManager internal constructor(
             out
         }
 
-    private fun translatedCuesFile(dir: File, job: TranslationJob?) = OfflinePipeline.translatedCuesFile(dir, job?.targetLang ?: "ar",
-        if (job?.mode == TranslationMode.ON_DEVICE) OfflineModel.translatorForJob(job.offlineModel) else null)
+    private fun translatedCuesFile(dir: File, job: TranslationJob?): File {
+        val target = job?.targetLang ?: "ar"
+        val model = if (job?.mode == TranslationMode.ON_DEVICE) OfflineModel.translatorForJob(job.offlineModel) else null
+        val current = OfflinePipeline.translatedCuesFile(dir, target, model)
+        // Keep finished jobs from either earlier experimental prompt version readable/editable.
+        // A new or resumable job must still use only its current version's checkpoints.
+        if (job?.phase == TranslationPhase.DONE && model?.isHymt3 == true && !hasCheckpoint(current)) {
+            return listOf(File(dir, "cues-translated-${model.id}-scene-v1-$target.json"),
+                File(dir, "cues-translated-${model.id}-$target.json")).firstOrNull(::hasCheckpoint) ?: current
+        }
+        return current
+    }
 
     fun cuesFor(jobId: String): List<SubCue> {
         val dir = File(root, jobId)
