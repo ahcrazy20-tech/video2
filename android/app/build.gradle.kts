@@ -12,6 +12,9 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val egyptianTtsEnabled = providers.gradleProperty("egyptianTts").map { it == "true" }.orElse(false)
+val egyptianLibs = layout.buildDirectory.dir("generated/egyptian/jniLibs")
+val egyptianNotices = layout.buildDirectory.dir("generated/egyptian/assets")
 val offlineLibs = layout.buildDirectory.dir("generated/offline/jniLibs")
 val offlineNotices = layout.buildDirectory.dir("generated/offline/assets")
 // The full ONNX Runtime library, extracted from its AAR so the app's own jniLibs (which win over library copies) carry it.
@@ -58,6 +61,10 @@ fun signingSecret(name: String): String = providers.environmentVariable(name).or
     ?: error("$name is required with VIDEO2_SIGNING_STORE")
 
 android {
+    if (egyptianTtsEnabled.get()) {
+        sourceSets.getByName("main").jniLibs.srcDir(egyptianLibs)
+        sourceSets.getByName("main").assets.srcDir(egyptianNotices)
+    }
     sourceSets.getByName("main").jniLibs.srcDir(offlineLibs)
     sourceSets.getByName("main").jniLibs.srcDir(ortLibs)
     sourceSets.getByName("main").assets.srcDir(offlineNotices)
@@ -67,6 +74,7 @@ android {
 
     defaultConfig {
         applicationId = "com.ahcrazy.video2"
+        buildConfigField("boolean", "EGYPTIAN_TTS_PACKAGED", egyptianTtsEnabled.get().toString())
         minSdk = 26
         targetSdk = 34
         // CI passes VERSION_CODE (its run number) so every published build is newer than the last; the in-app updater compares it
@@ -140,6 +148,22 @@ android {
 }
 
 val sdkDir = androidComponents.sdkComponents.sdkDirectory
+if (egyptianTtsEnabled.get()) {
+    val compileEgyptianTts by tasks.registering(Exec::class) {
+        val source = rootProject.file("experimental/egyptian-tts")
+        inputs.dir(source).withPathSensitivity(PathSensitivity.RELATIVE)
+        outputs.dirs(egyptianLibs, egyptianNotices)
+        outputs.cacheIf { true }
+        doFirst {
+            commandLine("bash", File(source, "build-android.sh"),
+                layout.buildDirectory.dir("intermediates/egyptian").get().asFile,
+                egyptianLibs.get().asFile, sdkDir.get().asFile, egyptianNotices.get().asFile)
+        }
+    }
+    tasks.named("preBuild") { dependsOn(compileEgyptianTts) }
+    tasks.matching { it.name.startsWith("merge") && (it.name.endsWith("JniLibFolders") || it.name.endsWith("Assets")) }
+        .configureEach { dependsOn(compileEgyptianTts) }
+}
 val compileOfflineRuntimes by tasks.registering(Exec::class) {
     val script = rootProject.file("tools/build-offline.sh")
     // Relative paths, so the same sources give the same cache key on every machine.
@@ -185,6 +209,10 @@ val verifyOfflineDebugApk by tasks.registering {
             }
             for (engine in listOf("foxlet", "moonshine-jni", "sherpa-onnx-jni")) {
                 check(zip.getEntry("lib/arm64-v8a/lib$engine.so") != null) { "${apk.name} is missing the $engine runtime" }
+            }
+            if (egyptianTtsEnabled.get()) {
+                check(zip.getEntry("lib/arm64-v8a/libkader_egyptian_tts.so") != null) { "Missing Egyptian TTS runtime" }
+                check(zip.getEntry("assets/licenses/egyptian-tts/LICENSE") != null) { "Missing Egyptian TTS license" }
             }
             check(zip.getEntry("assets/licenses/foxlet-THIRD-PARTY.txt") != null) { "Missing Foxlet notices" }
             // The baseline profile (src/main/baseline-prof.txt + the libraries' own) must be inside, or ART never compiles the app ahead of time.

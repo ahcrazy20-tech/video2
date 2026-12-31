@@ -1,0 +1,21 @@
+name: Egyptian TTS model metadata
+on:
+  pull_request:
+    paths:
+      - 'android/experimental/egyptian-tts/pin_manifest.py'
+      - '.github/workflows/egyptian-tts-metadata.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve immutable public model hashes and sizes (no large download)
+        run: python3 android/experimental/egyptian-tts/pin_manifest.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: egyptian-model-pins
+          path: egyptian-model-pins.json
