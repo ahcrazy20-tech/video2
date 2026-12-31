@@ -57,7 +57,7 @@ internal enum class OfflineIssue(val en: String, val ar: String) {
     FAST_PAIR("Choose the exact source language for Firefox (English, Spanish or Italian to Arabic). Moonshine still needs English. Use Whisper and Hy-MT2 for other or mixed speech.",
         "اختار لغة الكلام المطابقة لحزمة Firefox (إنجليزي، إسباني أو إيطالي إلى عربي). Moonshine للإنجليزي فقط. للصوت المختلط أو اللغات التانية اختار Whisper وHy‑MT2."),
     LANGUAGE("Couldn't identify a supported source language. Review the saved transcript, or pick the source language manually in a new job.", "ما قدرناش نحدد لغة مصدر مدعومة. راجع التفريغ المحفوظ أو اختار لغة الكلام يدويًا في مهمة جديدة."),
-    TRANSCRIPTION("On-device transcription failed. Check free RAM and resume.", "التفريغ على الجهاز فشل. راجع الرام المتاحة وحاول تستأنف."),
+    TRANSCRIPTION("The local speech engine failed. Share the diagnostics log and retry.", "محرك التفريغ المحلي واجه خطأ. شارك سجل التشخيص وحاول تستأنف."),
     TRANSLATION("The on-device model couldn't return a complete translation. Resume to retry the remaining lines.", "الموديل المحلي ما رجّعش ترجمة كاملة. استأنف لإعادة محاولة السطور المتبقية."),
     SAVE("Couldn't save the local result. Check storage and resume.", "تعذر حفظ النتيجة على الجهاز. راجع المساحة وحاول تستأنف.");
 

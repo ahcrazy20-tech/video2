@@ -2,6 +2,7 @@ package com.ahcrazy.video2.data.offline
 
 import android.os.CancellationSignal
 import android.os.Debug
+import android.os.OperationCanceledException
 import android.os.SystemClock
 import com.ahcrazy.video2.data.DiagLog
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
@@ -67,6 +68,26 @@ internal fun qwenSpans(pcm: ShortArray, bounds: IntArray): List<IntRange> {
             }
             if (end > start) add(start until end)
         }
+    }
+}
+
+/** Detector errors must not discard a whole Qwen window. Retain the original PCM
+ * and use the same bounded quiet-point splitter without VAD. Do not hide cancellation,
+ * allocation failures or other fatal errors. */
+internal fun qwenSpansWithFallback(
+    pcm: ShortArray,
+    detect: () -> IntArray,
+    onDetectorFailure: (Exception) -> Unit
+): List<IntRange> {
+    return try {
+        qwenSpans(pcm, detect())
+    } catch (error: OperationCanceledException) {
+        throw error
+    } catch (error: java.util.concurrent.CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        onDetectorFailure(error)
+        qwenSpans(pcm, intArrayOf())
     }
 }
 
@@ -149,13 +170,24 @@ internal fun openQwenSpeech(model: File, detector: File, kind: OfflineModel, sig
         DiagLog.log("local-inference", "asr loaded model=${kind.id}; ms=${SystemClock.elapsedRealtime() - openedAt}; sampledPssKb=${runCatching { Debug.getPss() }.getOrDefault(-1L)}")
         return object : LocalSpeech {
             private var decodedWindows = 0
+            private var detectorUnavailable = false
+            private var firstDecode = true
             override fun decode(pcm: ShortArray, language: String, prompt: String, fast: Boolean, progress: WhisperProgress): SpeechResult {
                 val began = SystemClock.elapsedRealtime()
                 val name = qwenSourceNames[language] ?: throw OfflineFailure(OfflineIssue.LANGUAGE)
                 signal.throwIfCanceled()
-                val bounds = WhisperJni.speechBounds(handle, pcm, detector.absolutePath.encodeToByteArray())
+                if (firstDecode) DiagLog.log("local-inference", "asr first window model=${kind.id}; inputFrames=${pcm.size}; sampledPssKb=${runCatching { Debug.getPss() }.getOrDefault(-1L)}")
+                val spans = qwenSpansWithFallback(pcm, detect = {
+                    if (detectorUnavailable) intArrayOf()
+                    else WhisperJni.speechBounds(handle, pcm, detector.absolutePath.encodeToByteArray())
+                }, onDetectorFailure = { error ->
+                    signal.throwIfCanceled()
+                    detectorUnavailable = true
+                    DiagLog.log("local-inference", "asr VAD unavailable model=${kind.id}; using bounded original PCM", error)
+                })
                 signal.throwIfCanceled()
-                val spans = qwenSpans(pcm, bounds)
+                if (firstDecode) DiagLog.log("local-inference", "asr first window spans=${spans.size}; vadFallback=$detectorUnavailable; model=${kind.id}")
+                firstDecode = false
                 val segments = mutableListOf<SpeechSegment>()
                 for ((i, span) in spans.withIndex()) {
                     signal.throwIfCanceled()
@@ -169,6 +201,10 @@ internal fun openQwenSpeech(model: File, detector: File, kind: OfflineModel, sig
                         signal.throwIfCanceled()
                         val text = active.getResult(stream).text.trim()
                         if (text.isNotBlank()) segments += SpeechSegment(span.first.toLong(), span.last.toLong() + 1, text)
+                    } catch (error: Exception) {
+                        signal.throwIfCanceled()
+                        DiagLog.log("local-inference", "asr decoder failed model=${kind.id}; spanIndex=$i; inputFrames=${end - begin}; sampledPssKb=${runCatching { Debug.getPss() }.getOrDefault(-1L)}", error)
+                        throw error
                     } finally { stream.release() }
                     progress.update((i + 1) * 100 / spans.size)
                 }

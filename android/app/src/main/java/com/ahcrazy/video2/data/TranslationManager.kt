@@ -366,6 +366,9 @@ class TranslationManager internal constructor(
         patch(job.id) { it.copy(phase = TranslationPhase.PREPARING, offlineIssue = null, message = null) }
         try {
             offlineWork.submit(OfflineWorkKind.SUBTITLES, job.id, onFinish = { error ->
+                if (error != null && !OfflineWork.cancelled(error)) {
+                    DiagLog.log("local-inference", "offline job failed speech=${speech.id}; translator=${model.id}; progress=$savedProgress", error)
+                }
                 if (error != null) patch(job.id) {
                     val issue = when {
                         OfflineWork.cancelled(error) -> null
