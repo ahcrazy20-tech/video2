@@ -3,7 +3,7 @@ name: Build Android APK
 on:
   workflow_dispatch:
   pull_request:
-    branches: [main]
+    branches: [main, kader/local-models-integration]
     paths: ["android/**", ".github/workflows/build-android.yml"]
   push:
     branches: [main, "arena/**"]

@@ -727,6 +727,13 @@ fun SubtitleReviewScreen(job: TranslationJob, ar: Boolean, onBack: () -> Unit) {
                 (if (q.worst.isNotEmpty()) (if (ar) " · أسوأ الأسطر: " else " · weakest lines: ") + q.worst.joinToString { "#${it + 1}" } else ""),
                 fontSize = 11.sp, color = if (q.overall >= 80) V2.Mint else V2.Gold)
         }
+        SceneReviewPanel(job, cues, ar) { changes ->
+            val next = com.ahcrazy.video2.core.util.SceneReviewProposal.apply(cues, changes)
+            if (next != cues) {
+                app.translations.saveCues(job.id, next)
+                cues = next
+            }
+        }
         Row(Modifier.padding(vertical = 8.dp)) {
             listOf("bilingual" to (if (ar) "ثنائي" else "Bilingual"), "translated" to (if (ar) "المترجم" else "Translated"), "original" to (if (ar) "الأصلي" else "Original")).forEach { (k, label) ->
                 TextButton(onClick = { mode = k }) { Text(label, color = if (mode == k) V2.Accent else V2.TextDim) }
