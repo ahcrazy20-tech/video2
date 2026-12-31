@@ -23,7 +23,7 @@ internal object SceneReviewRules {
     private const val MAX_MEMORY = 512
     private val marks = Regex("\\p{M}+")
     private val space = Regex("\\s+")
-    private val arabic = Regex("\\p{IsArabic}")
+    private fun hasArabic(s: String): Boolean = s.any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.ARABIC }
 
     private fun norm(s: String) = space.replace(marks.replace(
         Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase(Locale.ROOT), ""), " ").trim()
@@ -34,8 +34,8 @@ internal object SceneReviewRules {
     fun inspect(cues: List<SubCue>, target: String, userGlossary: List<GlossaryEntry> = emptyList(),
                 limit: Int = MAX_REVIEW_CUES): Report {
         require(limit in 0..MAX_REVIEW_CUES)
-        val glossary = userGlossary.asSequence().filter { it.source.isNotBlank() && it.target.isNotBlank() }
-            .filter { target in setOf("ar", "fa", "ur") || !arabic.containsMatchIn(it.target) }
+        val glossary = userGlossary.asSequence().filter { norm(it.source).isNotBlank() && norm(it.target).isNotBlank() }
+            .filter { target in setOf("ar", "fa", "ur") || !hasArabic(it.target) }
             .take(Glossary.MAX_ENTRIES).map { Triple(it, word(it.source), word(it.target)) }.toList()
         val memory = LinkedHashMap<Pair<String, String>, String>()
         val flagged = ArrayList<Candidate>()
@@ -52,10 +52,10 @@ internal object SceneReviewRules {
             val missing = mutableListOf<GlossaryEntry>()
             if (translated.isBlank()) reasons += Reason.EMPTY
             else {
-                if (target == "ar" && !arabic.containsMatchIn(source)) {
+                if (target == "ar" && !hasArabic(source)) {
                     val letters = source.count { it.isLetter() }
                     if (letters >= 8 && source.contains(' ') && translated == source) reasons += Reason.COPIED_SOURCE
-                    if (translated.count { it.isLetter() } >= 8 && !arabic.containsMatchIn(translated))
+                    if (translated.count { it.isLetter() } >= 8 && !hasArabic(translated))
                         reasons += Reason.SCRIPT_UNCERTAIN
                 }
                 // Numbers might be correctly spelled in words: this is only a review flag, never an automatic edit.
