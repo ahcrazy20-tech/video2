@@ -8,7 +8,7 @@ import java.util.Locale
 internal object SceneReviewRules {
     enum class Reason(val priority: Int) {
         EMPTY(5), COPIED_SOURCE(5), SCRIPT_UNCERTAIN(4), NUMBER_UNVERIFIED(3),
-        GLOSSARY_UNVERIFIED(3), REPEATED_WORDING(2), READING_SPEED(1)
+        GLOSSARY_UNVERIFIED(3), REPEATED_WORDING(2), DIALECT_REGISTER(2), READING_SPEED(1)
     }
 
     data class Candidate(val position: Int, val cueIndex: Int, val reasons: Set<Reason>,
@@ -23,6 +23,7 @@ internal object SceneReviewRules {
     private const val MAX_MEMORY = 512
     private val marks = Regex("\\p{M}+")
     private val space = Regex("\\s+")
+    private val formalArabic = Regex("(?<![\\p{L}\\p{N}])(?:سوف|لماذا|ماذا|كيف|أين|الآن|هكذا)(?![\\p{L}\\p{N}])")
     private fun hasArabic(s: String): Boolean = s.any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.ARABIC }
 
     private fun norm(s: String) = space.replace(marks.replace(
@@ -32,7 +33,7 @@ internal object SceneReviewRules {
 
     /** Only explicitly supplied glossary terms qualify. No guessed names or gender labels. */
     fun inspect(cues: List<SubCue>, target: String, userGlossary: List<GlossaryEntry> = emptyList(),
-                limit: Int = MAX_REVIEW_CUES): Report {
+                limit: Int = MAX_REVIEW_CUES, egyptian: Boolean = false): Report {
         require(limit in 0..MAX_REVIEW_CUES)
         val glossary = userGlossary.asSequence().filter { norm(it.source).isNotBlank() && norm(it.target).isNotBlank() }
             .filter { target in setOf("ar", "fa", "ur") || !hasArabic(it.target) }
@@ -58,6 +59,9 @@ internal object SceneReviewRules {
                     if (translated.count { it.isLetter() } >= 8 && !hasArabic(translated))
                         reasons += Reason.SCRIPT_UNCERTAIN
                 }
+                // Formal expressions can be legitimate quotes or register. Flag only an explicitly requested Egyptian style.
+                if (egyptian && target == "ar" && formalArabic.containsMatchIn(translated))
+                    reasons += Reason.DIALECT_REGISTER
                 // Numbers might be correctly spelled in words: this is only a review flag, never an automatic edit.
                 val sourceDigits = TranslationReview.digits(cue.original)
                 if (sourceDigits.isNotEmpty() && sourceDigits != TranslationReview.digits(cue.translated))
