@@ -538,17 +538,30 @@ internal class OfflinePipeline(
                             }
                         }
                     } else {
-                        val context = contextForBatch(cues, translated.size, batch.size)
-                        translateLines(originals, target.englishName, seed + index * 7919, context, retryGuide) { prompt, callSeed ->
+                        fun generate(prompt: String, callSeed: Int): String? {
                             signal.throwIfCanceled()
                             val overlapping = checkOverlap()
                             checkTranslationMemory()
                             if (overlapping) stats.overlapped = true
                             stats.generationCalls++
-                            stats.measure(OfflineStats.Stage.TRANSLATE) {
+                            return stats.measure(OfflineStats.Stage.TRANSLATE) {
                                 mt.setOverlapping(overlapping)
                                 mt.translate(prompt, callSeed)
                             }
+                        }
+                        if (model.isHymt3) {
+                            // Explicitly choosing the new Hy-MT3 models opts into scene-aware context.
+                            // Preserve the existing transaction/batch boundary and one output per original cue.
+                            SceneContext.groups(cues, translated.size, batch.size).flatMap { group ->
+                                val inputs = cues.subList(group.start, group.start + group.count).map { it.original }
+                                translateLines(inputs, target.englishName, seed + index * 7919 + group.start,
+                                    SceneContext.background(cues, group), retryGuide, ::generate).also { output ->
+                                    if (output.size != group.count) throw OfflineFailure(OfflineIssue.TRANSLATION)
+                                }
+                            }
+                        } else {
+                            val context = contextForBatch(cues, translated.size, batch.size)
+                            translateLines(originals, target.englishName, seed + index * 7919, context, retryGuide, ::generate)
                         }
                     }
                 }
@@ -577,10 +590,12 @@ internal class OfflinePipeline(
         // Same directory as older 7B Q4 jobs; never mix their batches with 1.8B.
         fun translatedCuesFile(dir: File, target: String, translator: OfflineModel?) = File(dir,
             if (translator == null || translator == OfflineModel.HYMT_Q4) "cues-translated-$target.json"
+            else if (translator.isHymt3) "cues-translated-${translator.id}-${SceneContext.VERSION}-$target.json"
             else "cues-translated-${translator.id}-$target.json")
 
         fun translationCheckpoint(dir: File, target: SubLang, translator: OfflineModel = OfflineModel.HYMT_Q4) =
-            File(dir, "offline-mt-${translator.id}-${target.code}")
+            File(dir, if (translator.isHymt3) "offline-mt-${translator.id}-${SceneContext.VERSION}-${target.code}"
+                else "offline-mt-${translator.id}-${target.code}")
     }
 
     private fun matchesTranslation(source: List<SubCue>, saved: List<SubCue>) =
