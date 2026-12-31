@@ -60,7 +60,7 @@ internal fun SpeedTestSheet(app: Video2Application, ar: Boolean, videos: List<Sa
     val installed by app.offlineModels.models.collectAsStateWithLifecycle()
     val usable = videos.filter { it.kind != MediaKind.HLS && it.kind != MediaKind.DASH }
     val speechModels = remember(installed) {
-        OfflineModel.speechModels.filter { !it.isMoonshine && app.offlineModels.ready(it) && app.offlineModels.compatible(it) }
+        OfflineModel.speechModels.filter { !it.isMoonshine && !it.isQwen && app.offlineModels.ready(it) && app.offlineModels.compatible(it) }
     }
     var videoId by remember { mutableStateOf<String?>(null) }
     var speechId by remember { mutableStateOf<String?>(null) }

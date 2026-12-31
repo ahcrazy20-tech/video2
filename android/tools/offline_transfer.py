@@ -21,6 +21,15 @@ PACKAGE = "com.ahcrazy.video2"
 ROOTS = ("no_backup/offline-models", "files/Videos", "files/Thumbs", "files/Subtitles",
          "files/Dubbing", "files/Translations", "files/library.json")
 WEIGHTS = {
+    "qwen3-asr-17-q8-261210/conv_frontend.onnx": (48_080_441, "fa894a4ba53da6a4238f2a6ca0b09362e505d39cecbd646051b033e2e8d7e2fb"),
+    "qwen3-asr-17-q8-261210/encoder.int8.onnx": (314_222_162, "436fbd910a0c8914851e5ac1354e807be9f283d08a5da728adaa609731c41469"),
+    "qwen3-asr-17-q8-261210/decoder.int8.onnx": (894_226, "3fe2fa1e02234e073802f1518dcdee52f7de71da5760aec1bedba0871b5ab385"),
+    "qwen3-asr-17-q8-261210/decoder.q8a4g4.onnx.data": (1_939_988_480, "67cc4a922100d65b77e87f0a41bf28b579cd2aa1a633625eeaa7b15c8c66ef6f"),
+    "qwen3-asr-17-q8-261210/tokenizer/merges.txt": (1_671_853, "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"),
+    "qwen3-asr-17-q8-261210/tokenizer/tokenizer_config.json": (12_487, "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c"),
+    "qwen3-asr-17-q8-261210/tokenizer/vocab.json": (2_776_833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
+    "qwen3-asr-06-int8-260325-393f8a14e2f5.tar.bz2": (878_702_423, "393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96"),
+    "silero-vad-62-2aa269b785ee.bin": (885_098, "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"),
     "whisper-medium-6c14d5adee5f.bin": (1_533_763_059, "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208"),
     "whisper-medium-q5-19fea4b380c3.bin": (539_212_467, "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f"),
     "hymt2-1p8b-q4-dc5f44fcf1fa.gguf": (1_133_080_448, "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699"),
