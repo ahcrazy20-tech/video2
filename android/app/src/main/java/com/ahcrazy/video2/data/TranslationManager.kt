@@ -234,10 +234,19 @@ class TranslationManager internal constructor(
             .takeIf(offlineModels::compatible)
     }
 
-    @Synchronized internal fun retranslate(id: String): Boolean {
+    /** Additional opt-in choices; saved timings and source transcript are reused unchanged. */
+    internal fun retranslationModels(job: TranslationJob): List<OfflineModel> {
+        if (job.mode != TranslationMode.ON_DEVICE || job.phase in ACTIVE ||
+            job.offlineIssue in setOf(OfflineIssue.LANGUAGE.name, OfflineIssue.FAST_PAIR.name) ||
+            OfflineModel.speechForJob(job.offlineSpeechModel) == null || savedTranscript(job) == null) return emptyList()
+        return OfflineModel.translators.filter { !it.isFirefox && it.id != job.offlineModel && offlineModels.compatible(it) }
+    }
+
+    @Synchronized internal fun retranslate(id: String, requested: OfflineModel? = null): Boolean {
         if (offlineWork.status.value != null) return false
         val previous = _jobs.value.firstOrNull { it.id == id } ?: return false
-        val model = alternateTranslator(previous)?.takeIf(offlineModels::ready) ?: return false
+        val model = (if (requested == null) alternateTranslator(previous)
+            else requested.takeIf { it in retranslationModels(previous) })?.takeIf(offlineModels::ready) ?: return false
         return startFromTranscript(previous, model, previous.sourceLang)
     }
 

@@ -26,6 +26,8 @@ WEIGHTS = {
     "hymt2-1p8b-q4-dc5f44fcf1fa.gguf": (1_133_080_448, "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699"),
     "whisper-large-v3-turbo-q5-394221709cd5.bin": (574_041_195, "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"),
     "whisper-large-v3-64d182b440b9.bin": (3_095_033_483, "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2"),
+    "hymt3-1p8b-q4-bae6e5911036.gguf": (1_348_432_160, "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942"),
+    "hymt3-7b-q4-e08a5098918c.gguf": (5_145_531_232, "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9"),
     "hymt2-7b-q4-9f96256500f3.gguf": (4_624_648_896, "9f96256500f3fc1ab4d64336b58f52a949a95ad7516b0c229476eef782f9f77b"),
 }
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -203,7 +205,7 @@ def show_record(path, record):
     models = record["models"]
     print(f"Verified snapshot: {path} ({record['size']:,} bytes); keep {sidecar(path).name} with it.")
     print("Verified model files: " + (", ".join(models) if models else "none"))
-    if not any(n.startswith("whisper-") for n in models) or not any(n.startswith(("hymt2-7b-q4-", "hymt2-1p8b-q4-")) for n in models):
+    if not any(n.startswith("whisper-") for n in models) or not any(n.startswith(("hymt2-7b-q4-", "hymt2-1p8b-q4-", "hymt3-7b-q4-", "hymt3-1p8b-q4-")) for n in models):
         print("This is not a complete offline model pack. Do not uninstall expecting every model to be restored.", file=sys.stderr)
 
 

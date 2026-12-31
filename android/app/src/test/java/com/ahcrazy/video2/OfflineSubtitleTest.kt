@@ -206,6 +206,28 @@ class OfflineSubtitleTest {
         assertNull(OfflineModel.translatorForJob("hymt2-7b-q6"))
     }
 
+    @Test fun hymt3UsesSeparateVerifiedModelsAndCheckpoints() {
+        val light = OfflineModel.HYMT3_LITE
+        val large = OfflineModel.HYMT3_Q4
+        assertTrue(light.isCompactHymt)
+        assertFalse(large.isCompactHymt)
+        assertTrue(light.isHymt3 && large.isHymt3)
+        assertFalse(OfflineModel.HYMT_LITE.isHymt3)
+        assertEquals(1_348_432_160L, light.spec.bytes)
+        assertEquals(5_145_531_232L, large.spec.bytes)
+        assertEquals("hymt3-1p8b-q4-bae6e5911036.gguf", light.installedName)
+        assertEquals("hymt3-7b-q4-e08a5098918c.gguf", large.installedName)
+        assertEquals(light, OfflineModel.translatorForJob(light.id))
+        assertEquals(large, OfflineModel.translatorForJob(large.id))
+        val dir = tmp.newFolder()
+        assertNotEquals(OfflinePipeline.translationCheckpoint(dir, SubLang.AR, light),
+            OfflinePipeline.translationCheckpoint(dir, SubLang.AR, OfflineModel.HYMT_LITE))
+        assertNotEquals(OfflinePipeline.translationCheckpoint(dir, SubLang.AR, large),
+            OfflinePipeline.translationCheckpoint(dir, SubLang.AR, OfflineModel.HYMT_Q4))
+        assertFalse(canOpenModel(large, 12_288 * MIB, 4_000 * MIB, 512 * MIB, false))
+        assertTrue(canOpenModel(large, 12_288 * MIB, 5_000 * MIB, 512 * MIB, false))
+    }
+
     @Test fun restartsFromSpeechAndTranslationCheckpointsAndNeverOverlapsModels() {
         val dir = tmp.newFolder()
         val input = tmp.newFile().apply { writeText("dummy container") }
