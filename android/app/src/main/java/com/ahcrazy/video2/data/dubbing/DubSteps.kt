@@ -36,7 +36,7 @@ internal object DubSteps {
      * Returns the source with the final plan; every voice, the speaker notes and the render must use that one.
      */
     suspend fun wording(ctx: Context, app: Video2Application, video: SavedVideo, source: DubSource, online: Boolean,
-                        spellNumbers: Boolean = false, trail: (String) -> Unit = {}): DubSource {
+                        spellNumbers: Boolean = false, egyptianNumbers: Boolean = false, trail: (String) -> Unit = {}): DubSource {
         val origTrack = video.subtitleFiles["orig"]?.let(::File)
         val scriptOn = app.settings.dubScript.first(); val checkOn = app.settings.dubMeaningCheck.first()
         val background = app.translations.dubBackground(video.id, video.title, source.language ?: "ar")
@@ -46,7 +46,7 @@ internal object DubSteps {
                 DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, background = background)
             }) ?: DubScriptPass.apply(ctx, app.translations, video.id, source, source.plan, origTrack, scriptOn, checkOn, cacheOnly = true, background = background)
         }
-        val spelled = if (spellNumbers) scripted.withSpelledNumbers(source.language) else scripted
+        val spelled = if (spellNumbers) scripted.withSpelledNumbers(source.language, egyptian = egyptianNumbers) else scripted
         trail("shorten")
         val shortened = timedStep("shorten") {
             (if (!online) null else withTimeoutOrNull(WORDING_STEP_TIMEOUT_MS) {

@@ -41,3 +41,13 @@ Collect manually verified source transcripts, Arabic reference translations, cue
 Device steps: use local transcription with Whisper first, then each Qwen; choose explicit source language. Translate the same transcript with Hy-MT2 first then each Hy-MT3. Dub the same Egyptian Arabic text with Supertonic first, then Habibi and VoiceTut. Preview one cue, then the complete clip. For B run local speaker analysis and review the cast, import authorised references for required M/F IDs, map slots, preview each speaker, and render. Listen to exported audio and inspect logs for synthesis engine, model, spoken/skipped counts, timing and speed. On completion export logs, result audio or screenshots and measurements. Record baseline and candidate separately rather than treating a successful render as proof of candidate inference.
 
 Test results must be filled from an actual Android device; no synthetic scores are reported here.
+
+## Experimental evidence branch
+
+The device-evidence build adds local-only logs tagged `local-inference`: exact experimental model ID, count of newly generated nonblank outputs (ASR/MT) or successfully returned native synthesis calls (TTS), elapsed milliseconds, sampled PSS in KiB, and TTS output file bytes. A native call returning does not prove the result is audible, aligned, or correct. Sampled PSS is not peak memory; use actual device measurements when available. No text, audio, voice reference, file path, API key or token is written in these new log lines. Cold load can include verification/extraction. Existing old models and their defaults are unchanged.
+
+For an authorised manually verified source transcript and two original-language SRT exports, score word errors offline:
+
+`python3 android/tools/score_device_asr.py reference.srt baseline.srt candidate.srt`
+
+Add `--aligned` only after a human confirms identical ordered cue IDs and segmentation. This tool is **ASR-only**; WER is not a measure of translation meaning or dubbing quality. It emits no text, only counts, hashes and timing measurements. Test the script with `cd android/tools && python3 -m unittest -q test_score_device_asr.py`.

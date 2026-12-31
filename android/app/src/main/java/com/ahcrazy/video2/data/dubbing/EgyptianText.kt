@@ -9,7 +9,7 @@ internal object EgyptianText {
     fun prepare(text: String): String {
         val clean = SubtitleText.stripMarkup(text)
             .replace(Regex("<(?:laugh|sigh|breath)>"), "")
-        return Normalizer.normalize(ArabicNumbers.spell(SupertonicText.arabicForSpeech(clean)), Normalizer.Form.NFC)
+        return Normalizer.normalize(ArabicNumbers.spell(SupertonicText.arabicForSpeech(clean), egyptian = true), Normalizer.Form.NFC)
             .replace(Regex("\\s+"), " ").trim()
     }
 }
