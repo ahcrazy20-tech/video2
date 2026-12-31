@@ -1,6 +1,9 @@
 package com.ahcrazy.video2.data.offline
 
 import android.os.CancellationSignal
+import android.os.Debug
+import android.os.SystemClock
+import com.ahcrazy.video2.data.DiagLog
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineQwen3AsrModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
@@ -103,6 +106,7 @@ internal fun unpackQwen(archive: File, dest: File, signal: CancellationSignal) {
 
 internal fun openQwenSpeech(model: File, detector: File, kind: OfflineModel, signal: CancellationSignal): LocalSpeech {
     require(kind.isQwen)
+    val openedAt = SystemClock.elapsedRealtime()
     val scratch = if (kind.isBundle) null else File(checkNotNull(model.parentFile), ".qwen-asr-scratch")
     // 0.6B is an official compressed archive; 1.7B is a direct verified bundle.
     // Never delete the directly installed files on close or a failed session.
@@ -142,8 +146,11 @@ internal fun openQwenSpeech(model: File, detector: File, kind: OfflineModel, sig
         val handle = vad
         signal.setOnCancelListener { WhisperJni.cancel(handle) }
         signal.throwIfCanceled()
+        DiagLog.log("local-inference", "asr loaded model=${kind.id}; ms=${SystemClock.elapsedRealtime() - openedAt}; sampledPssKb=${runCatching { Debug.getPss() }.getOrDefault(-1L)}")
         return object : LocalSpeech {
+            private var decodedWindows = 0
             override fun decode(pcm: ShortArray, language: String, prompt: String, fast: Boolean, progress: WhisperProgress): SpeechResult {
+                val began = SystemClock.elapsedRealtime()
                 val name = qwenSourceNames[language] ?: throw OfflineFailure(OfflineIssue.LANGUAGE)
                 signal.throwIfCanceled()
                 val bounds = WhisperJni.speechBounds(handle, pcm, detector.absolutePath.encodeToByteArray())
@@ -164,6 +171,11 @@ internal fun openQwenSpeech(model: File, detector: File, kind: OfflineModel, sig
                         if (text.isNotBlank()) segments += SpeechSegment(span.first.toLong(), span.last.toLong() + 1, text)
                     } finally { stream.release() }
                     progress.update((i + 1) * 100 / spans.size)
+                }
+                if (segments.isNotEmpty()) {
+                    decodedWindows++
+                    if (decodedWindows == 1 || decodedWindows % 25 == 0) DiagLog.log("local-inference",
+                        "asr model=${kind.id}; fresh=$decodedWindows; spans=${segments.size}; inputFrames=${pcm.size}; ms=${SystemClock.elapsedRealtime() - began}; sampledPssKb=${runCatching { Debug.getPss() }.getOrDefault(-1L)}")
                 }
                 return SpeechResult(language, segments)
             }
