@@ -1,6 +1,9 @@
 package com.ahcrazy.video2.data.offline
 
 import android.os.CancellationSignal
+import android.os.Debug
+import android.os.SystemClock
+import com.ahcrazy.video2.data.DiagLog
 import androidx.annotation.Keep
 import java.io.File
 
@@ -122,19 +125,30 @@ internal object JniEngines : LocalEngines {
         val full = threads
         val shared = minOf(full, 3)
         val handle = native.create()
+        val began = SystemClock.elapsedRealtime()
         try {
             signal.setOnCancelListener { native.cancel(handle) }
             signal.throwIfCanceled()
             native.load(handle, model.absolutePath.encodeToByteArray(), if (overlap) shared else full, kind.isCompactHymt, kind.isHymt3)
+            if (kind.isHymt3) DiagLog.log("local-inference", "mt loaded model=${kind.id}; ms=${SystemClock.elapsedRealtime() - began}; sampledPssKb=${runCatching { Debug.getPss() }.getOrDefault(-1L)}")
             return object : LocalTranslator {
                 private var overlapping = overlap
+                private var generated = 0
                 override fun setOverlapping(value: Boolean) {
                     if (value == overlapping) return
                     if (full != shared) native.setThreads(handle, if (value) shared else full)
                     overlapping = value
                 }
-                override fun translate(prompt: String, seed: Int): String? =
-                    native.translate(handle, prompt.encodeToByteArray(), seed)?.decodeToString()
+                override fun translate(prompt: String, seed: Int): String? {
+                    val started = if (kind.isHymt3) SystemClock.elapsedRealtime() else 0L
+                    val output = native.translate(handle, prompt.encodeToByteArray(), seed)?.decodeToString()
+                    if (kind.isHymt3 && !output.isNullOrBlank()) {
+                        generated++
+                        if (generated == 1 || generated % 25 == 0) DiagLog.log("local-inference",
+                            "mt model=${kind.id}; fresh=$generated; outputChars=${output.length}; ms=${SystemClock.elapsedRealtime() - started}; sampledPssKb=${runCatching { Debug.getPss() }.getOrDefault(-1L)}")
+                    }
+                    return output
+                }
                 override fun close() { signal.setOnCancelListener(null); native.destroy(handle) }
             }
         } catch (error: Throwable) {

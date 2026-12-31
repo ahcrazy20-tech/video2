@@ -8,6 +8,8 @@ import com.ahcrazy.video2.core.model.OfflinePreset
 import com.ahcrazy.video2.core.model.SubCue
 import com.ahcrazy.video2.core.model.SubLang
 import com.ahcrazy.video2.core.model.TranslationPhase
+import com.ahcrazy.video2.core.util.Glossary
+import com.ahcrazy.video2.core.util.GlossaryEntry
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -32,6 +34,8 @@ internal class OfflinePipeline(
         dir: File, input: File, source: SubLang, target: SubLang, speechModel: OfflineModel, signal: CancellationSignal,
         fastSpeech: Boolean = false, translator: OfflineModel = OfflineModel.HYMT_Q4,
         preset: OfflinePreset = OfflinePreset.CPU, stats: OfflineStats = OfflineStats(), silenceGate: Boolean = false,
+        sceneGlossary: String = "",
+        sceneEgyptian: Boolean = false,
         progress: (TranslationPhase, Double, Int, Boolean) -> Unit
     ): List<SubCue> {
         require(speechModel in OfflineModel.speechModels && (!fastSpeech || speechModel.supportsFastSpeech))
@@ -43,6 +47,12 @@ internal class OfflinePipeline(
         if (hasCheckpoint(fingerprint)) {
             if (readCheckpoint(fingerprint) != title) throw OfflineFailure(OfflineIssue.VIDEO)
         } else atomicText(fingerprint, title)
+        // Freeze the user's glossary for the job so resume cannot silently change earlier cues.
+        val sceneTerms = if (translator.isHymt3) {
+            val snapshot = File(dir, "${SceneContext.VERSION}-glossary-${target.code}.txt")
+            if (!hasCheckpoint(snapshot)) atomicText(snapshot, Glossary.forPrompt(sceneGlossary, target.code))
+            Glossary.parse(readCheckpoint(snapshot))
+        } else emptyList()
         val original = File(dir, "cues-original.json")
         val langFile = File(dir, "offline-language.txt")
         val pcm = File(dir, "audio-16k.pcm")
@@ -66,7 +76,7 @@ internal class OfflinePipeline(
                 } finally { temp.delete() }
             }
             early = transcribeAndStream(dir, pcm, original, langFile, source, target, speechModel, translator,
-                fastSpeech, preset, stats, silenceGate, signal, progress)
+                fastSpeech, preset, stats, silenceGate, signal, progress, sceneTerms, sceneEgyptian && target == SubLang.AR)
         }
         // A process can stop after committing the transcript but before removing the temporary PCM.
         // Read and validate that checkpoint first; Whisper does not load again to translate it.
@@ -99,7 +109,7 @@ internal class OfflinePipeline(
                 return saved
             }
         }
-        return TranslatorSession(dir, target, translator, signal, stats).use { it.advance(cues, true, progress) }
+        return TranslatorSession(dir, target, translator, signal, stats, sceneTerms, sceneEgyptian && target == SubLang.AR).use { it.advance(cues, true, progress) }
     }
 
     /**
@@ -188,7 +198,8 @@ internal class OfflinePipeline(
     private fun transcribeAndStream(
         dir: File, pcm: File, original: File, languageFile: File, source: SubLang, target: SubLang,
         speech: OfflineModel, translator: OfflineModel, fastSpeech: Boolean, preset: OfflinePreset,
-        stats: OfflineStats, silenceGate: Boolean, parent: CancellationSignal, progress: (TranslationPhase, Double, Int, Boolean) -> Unit
+        stats: OfflineStats, silenceGate: Boolean, parent: CancellationSignal, progress: (TranslationPhase, Double, Int, Boolean) -> Unit,
+        sceneTerms: List<GlossaryEntry> = emptyList(), sceneEgyptian: Boolean = false
     ): List<SubCue>? {
         val speechSignal = CancellationSignal()
         val mtSignal = CancellationSignal()
@@ -215,7 +226,7 @@ internal class OfflinePipeline(
                         } else if (!mtSignal.isCanceled && nextTranslationBatch(prefix, 0, final = false) != null) {
                             if (overlapHeadroom()) {
                                 val created = TranslationStream(mtSignal) { worker ->
-                                    TranslatorSession(dir, target, translator, mtSignal, stats).use { mt ->
+                                    TranslatorSession(dir, target, translator, mtSignal, stats, sceneTerms, sceneEgyptian).use { mt ->
                                         var snapshot = worker.next()
                                         while (!snapshot.end) {
                                             mt.advance(snapshot.cues, false, progress, speechRunning = { !worker.sourceDone })
@@ -472,7 +483,8 @@ internal class OfflinePipeline(
 
     private inner class TranslatorSession(
         dir: File, private val target: SubLang, private val model: OfflineModel,
-        private val signal: CancellationSignal, private val stats: OfflineStats
+        private val signal: CancellationSignal, private val stats: OfflineStats,
+        private val sceneTerms: List<GlossaryEntry> = emptyList(), private val sceneEgyptian: Boolean = false
     ) : AutoCloseable {
         private val work = translationCheckpoint(dir, target, model).apply { mkdirs() }
         private val translated = mutableListOf<SubCue>()
@@ -538,17 +550,30 @@ internal class OfflinePipeline(
                             }
                         }
                     } else {
-                        val context = contextForBatch(cues, translated.size, batch.size)
-                        translateLines(originals, target.englishName, seed + index * 7919, context, retryGuide) { prompt, callSeed ->
+                        fun generate(prompt: String, callSeed: Int): String? {
                             signal.throwIfCanceled()
                             val overlapping = checkOverlap()
                             checkTranslationMemory()
                             if (overlapping) stats.overlapped = true
                             stats.generationCalls++
-                            stats.measure(OfflineStats.Stage.TRANSLATE) {
+                            return stats.measure(OfflineStats.Stage.TRANSLATE) {
                                 mt.setOverlapping(overlapping)
                                 mt.translate(prompt, callSeed)
                             }
+                        }
+                        if (model.isHymt3) {
+                            // Explicitly choosing the new Hy-MT3 models opts into scene-aware context.
+                            // Preserve the existing transaction/batch boundary and one output per original cue.
+                            SceneContext.groups(cues, translated.size, batch.size).flatMap { group ->
+                                val inputs = cues.subList(group.start, group.start + group.count).map { it.original }
+                                translateLines(inputs, target.englishName, seed + index * 7919 + group.start,
+                                    SceneContext.background(cues, group, translated, sceneTerms, sceneEgyptian), retryGuide, ::generate).also { output ->
+                                    if (output.size != group.count) throw OfflineFailure(OfflineIssue.TRANSLATION)
+                                }
+                            }
+                        } else {
+                            val context = contextForBatch(cues, translated.size, batch.size)
+                            translateLines(originals, target.englishName, seed + index * 7919, context, retryGuide, ::generate)
                         }
                     }
                 }
@@ -577,10 +602,12 @@ internal class OfflinePipeline(
         // Same directory as older 7B Q4 jobs; never mix their batches with 1.8B.
         fun translatedCuesFile(dir: File, target: String, translator: OfflineModel?) = File(dir,
             if (translator == null || translator == OfflineModel.HYMT_Q4) "cues-translated-$target.json"
+            else if (translator.isHymt3) "cues-translated-${translator.id}-${SceneContext.VERSION}-$target.json"
             else "cues-translated-${translator.id}-$target.json")
 
         fun translationCheckpoint(dir: File, target: SubLang, translator: OfflineModel = OfflineModel.HYMT_Q4) =
-            File(dir, "offline-mt-${translator.id}-${target.code}")
+            File(dir, if (translator.isHymt3) "offline-mt-${translator.id}-${SceneContext.VERSION}-${target.code}"
+                else "offline-mt-${translator.id}-${target.code}")
     }
 
     private fun matchesTranslation(source: List<SubCue>, saved: List<SubCue>) =

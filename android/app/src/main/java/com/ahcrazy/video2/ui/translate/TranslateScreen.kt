@@ -303,6 +303,7 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
     var gateRequested by rememberSaveable { mutableStateOf(last.getBoolean("gate", false)) }
     var preset by rememberSaveable { mutableStateOf(OfflinePreset.fromStored(last.getString("preset", null))) }
     var arabicStyle by remember { mutableStateOf(ArabicStyle.of(last.getString("arabicStyle", null))) }
+    var localArabicStyle by remember { mutableStateOf(ArabicStyle.MSA) }
     var localTranslator by remember {
         mutableStateOf(OfflineModel.translatorForJob(retryMoonshine?.offlineModel)
             ?: saved(OfflineModel.translators.filter { !it.isFirefox }, "translator") ?: app.offlineModels.defaultTranslator)
@@ -460,6 +461,12 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
                     }, color = V2.TextDim, fontSize = 12.sp)
                     if (vulkan && !overlap) Text(if (ar) "التداخل متاح مع Small أو Medium Q5 أو Turbo + مترجم 1.8B وعلى جهاز برام كافية." else
                         "Overlap requires Small, Medium Q5 or Turbo, the 1.8B translator, and sufficient device RAM.", color = V2.TextDim, fontSize = 11.sp)
+                    if (localTranslator.isHymt3 && target == SubLang.AR && source != target) {
+                        PickerRow(if (ar) "أسلوب ترجمة العربي (تجريبي)" else "Arabic translation style (experimental)",
+                            localArabicStyle, listOf(ArabicStyle.MSA, ArabicStyle.EGYPTIAN), { if (ar) it.titleAr else it.titleEn }) { localArabicStyle = it }
+                        Text(if (ar) "المصري بيشتغل محليًا من غير إنترنت مع Hy-MT3؛ راجع الجودة قبل الدبلجة." else
+                            "Egyptian style runs on-device with Hy-MT3; review quality before dubbing.", fontSize = 11.sp, color = V2.TextDim)
+                    }
                     if (speech.isQwen) Text(if (ar) "Qwen تجريبي: اختر لغة المصدر يدويًا. توقيت فترات الكلام تقريبي، مش توقيت الكلمات." else "Experimental Qwen: select the source language manually. Speech-span timing, not word timing.", color = V2.Gold, fontSize = 12.sp)
                     if (!pairSupported) Text(OfflineIssue.FAST_PAIR.text(ar), color = V2.Gold, fontSize = 12.sp)
                     if (manifest) Text(if (ar) "قوائم DASH للتشغيل بس. اختار فيديو أو صوت محفوظ." else "DASH playlists are playback only. Choose a saved video or audio file.",
@@ -500,7 +507,8 @@ private fun NewTranslationSheet(app: Video2Application, ar: Boolean, videos: Lis
                         .putBoolean("gate", gateRequested).putString("preset", preset.name)
                         .putString("arabicStyle", arabicStyle.id).apply()
                     if (offline) {
-                        if (app.translations.startOffline(video.id, source, target, speech, localTranslator, fastSpeech, effective, silenceGate)) onDismiss()
+                        if (app.translations.startOffline(video.id, source, target, speech, localTranslator, fastSpeech, effective, silenceGate,
+                                style = localArabicStyle)) onDismiss()
                     } else {
                         val localStt = stt == STTProvider.LOCAL
                         val cloudSpeech = speech.takeIf { !it.isMoonshine } ?: OfflineModel.WHISPER_MEDIUM_Q5
@@ -726,6 +734,13 @@ fun SubtitleReviewScreen(job: TranslationJob, ar: Boolean, onBack: () -> Unit) {
                 else "Quality: ${q.overall}/100 · transcript ${q.transcription} · translation ${q.translation} · timing ${q.timing}") +
                 (if (q.worst.isNotEmpty()) (if (ar) " · أسوأ الأسطر: " else " · weakest lines: ") + q.worst.joinToString { "#${it + 1}" } else ""),
                 fontSize = 11.sp, color = if (q.overall >= 80) V2.Mint else V2.Gold)
+        }
+        SceneReviewPanel(job, cues, ar) { changes ->
+            val next = com.ahcrazy.video2.core.util.SceneReviewProposal.apply(cues, changes)
+            if (next != cues) {
+                app.translations.saveCues(job.id, next)
+                cues = next
+            }
         }
         Row(Modifier.padding(vertical = 8.dp)) {
             listOf("bilingual" to (if (ar) "ثنائي" else "Bilingual"), "translated" to (if (ar) "المترجم" else "Translated"), "original" to (if (ar) "الأصلي" else "Original")).forEach { (k, label) ->

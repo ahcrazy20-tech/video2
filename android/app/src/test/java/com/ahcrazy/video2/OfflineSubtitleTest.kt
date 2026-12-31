@@ -437,6 +437,42 @@ class OfflineSubtitleTest {
         }.issue)
     }
 
+    @Test fun sceneTranslationFreezesGlossaryAndKeepsSourceOnResume() {
+        val dir = tmp.newFolder()
+        val input = tmp.newFile().apply { writeText("authorised test fixture") }
+        val first = SubCue(0, 0.0, 2.0, "Check the valve.", speaker = "A")
+        val second = SubCue(1, 8.0, 10.0, "Close the valve.", speaker = "B")
+        File(dir, "offline-source.json").writeText(JSONObject().put("path", input.absolutePath).put("size", input.length())
+            .put("mtime", input.lastModified()).toString())
+        File(dir, "offline-language.txt").writeText("en")
+        CueJson.write(File(dir, "cues-original.json"), listOf(first, second))
+        var attempts = 0
+        val pipeline = OfflinePipeline({ input }, object : LocalEngines {
+            override fun speech(model: File, signal: CancellationSignal): LocalSpeech = error("Existing source must be reused")
+            override fun translator(model: File, kind: OfflineModel, signal: CancellationSignal): LocalTranslator {
+                assertEquals(OfflineModel.HYMT3_LITE, kind)
+                return object : LocalTranslator {
+                    override fun translate(prompt: String, seed: Int): String {
+                        assertTrue(prompt.contains("valve = صمام"))
+                        assertFalse(prompt.contains("بلف"))
+                        assertTrue(prompt.contains("spoken Egyptian Arabic"))
+                        attempts++
+                        if (attempts == 2) { signal.cancel(); signal.throwIfCanceled() }
+                        return if (prompt.endsWith(first.original)) "راجع الصمام" else "اقفل الصمام"
+                    }
+                    override fun close() = Unit
+                }
+            }
+        }) { _, _, _, _ -> error("No audio extraction for a saved transcript") }
+        fun run(glossary: String) = pipeline.run(dir, input, SubLang.EN, SubLang.AR, OfflineModel.WHISPER_MEDIUM,
+            CancellationSignal(), translator = OfflineModel.HYMT3_LITE, sceneGlossary = glossary, sceneEgyptian = true) { _, _, _, _ -> }
+        assertThrows(OperationCanceledException::class.java) { run("valve = صمام") }
+        val result = run("valve = بلف")
+        assertEquals(3, attempts)
+        assertEquals(listOf(first.copy(translated = "راجع الصمام"), second.copy(translated = "اقفل الصمام")), result)
+        assertEquals(listOf(first, second), CueJson.read(File(dir, "cues-original.json")))
+    }
+
     @Test fun modelFolderAcceptsPublicLocalStorageOnly() {
         fun tree(id: String) = Uri.parse("content://com.android.externalstorage.documents/tree/${Uri.encode(id)}")
         assertTrue(isLocalModelFolder(tree("primary:Documents/Video2 Models")))
