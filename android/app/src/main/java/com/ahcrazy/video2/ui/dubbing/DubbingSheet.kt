@@ -806,6 +806,22 @@ internal fun DubbingSheet(video: SavedVideo, ar: Boolean, onOpenSettings: () -> 
                     DubSelection.NeuralLocal(voice, cast)
                 }
             },
+            onEgyptianPreview = { model, voice, multiple, speaker ->
+                val cast = if (multiple) localCast else null
+                if (!multiple || cast != null) startPreview { captions ->
+                    if (cast != null && !cast.covers(captions.plan)) throw DubFailure(DubIssue.SOURCE_CHANGED)
+                    DubSelection.NeuralLocal(voice, cast, speaker, model)
+                }
+            },
+            onEgyptianSave = { model, voice, multiple, onlineWording ->
+                val cast = if (multiple) localCast else null
+                if (!multiple || cast != null) startSave(speechProvider = DubProvider.SUPERTONIC, localVoice = true,
+                    onlineNeuralWording = onlineWording) { captions ->
+                    localCastWrite?.join()
+                    if (cast != null && !cast.covers(captions.plan)) throw DubFailure(DubIssue.SOURCE_CHANGED)
+                    DubSelection.NeuralLocal(voice, cast, egyptianModel = model)
+                }
+            },
             onGeminiDirection = { direction -> geminiSession = geminiSession?.withDirection(direction); notice = null },
             onGeminiFallbackChange = ::resetGeminiRouting,
             initialProvider = if (preferGemini) DubProvider.GEMINI else DubProvider.ANDROID,

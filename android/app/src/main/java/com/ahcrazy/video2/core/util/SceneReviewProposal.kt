@@ -30,7 +30,7 @@ internal object SceneReviewProposal {
             val block = buildString {
                 append("${positions.size + 1}. ${SubtitleText.oneLine(cue.original)} || ${SubtitleText.oneLine(cue.translated)}")
                 append("\n  Review flags: ${candidate.reasons.joinToString { it.name }}")
-                if (cue.speaker.isNotBlank()) append("\n  Known speaker label: ${SubtitleText.oneLine(cue.speaker).take(40)}")
+                KnownSpeaker.label(cue.speaker)?.let { append("\n  Known speaker label: ${SubtitleText.oneLine(it).take(40)}") }
                 adjacent(i - 1)?.let { append("\n  Previous source (context only): $it") }
                 adjacent(i + 1)?.let { append("\n  Next source (context only): $it") }
                 candidate.expectedTerms.take(3).forEach { append("\n  Approved term: ${SubtitleText.oneLine(it.source)} = ${SubtitleText.oneLine(it.target)}") }
@@ -65,6 +65,13 @@ internal object SceneReviewProposal {
                 (cue.translated.isBlank() || TranslationReview.accept(cue.original, cue.translated, next))
             if (valid) Change(i, cue.copy(), next) else null
         }
+    }
+
+    /** Only the explicit-consent UI invokes this boundary. No fallback provider and no automatic save. */
+    suspend fun review(cues: List<SubCue>, request: Request?, consented: Boolean,
+                       askGemini: suspend (String, String) -> String?): List<Change> {
+        if (!consented || request == null) return emptyList()
+        return changes(cues, request, askGemini(request.system, request.user))
     }
 
     /** Apply only the suggestions the viewer accepted, and only if the cue hasn't changed since review. */

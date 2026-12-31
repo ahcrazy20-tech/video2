@@ -181,7 +181,7 @@ class TranslationManager internal constructor(
         val video = library.byId(videoId) ?: return false
         val job = TranslationJob(UUID.randomUUID().toString(), videoId, video.title, source.code, target.code,
             mode = TranslationMode.ON_DEVICE, offlineModel = model.id, offlineSpeechModel = speech.id,
-            offlineFastSpeech = fastSpeech && speech.supportsFastSpeech, offlinePreset = if (speech.isMoonshine) OfflinePreset.CPU else preset,
+            offlineFastSpeech = fastSpeech && speech.supportsFastSpeech, offlinePreset = if (speech.isMoonshine || speech.isQwen) OfflinePreset.CPU else preset,
             offlineSilenceGate = silenceGate)
         add(job)
         startOffline(job)
@@ -234,10 +234,19 @@ class TranslationManager internal constructor(
             .takeIf(offlineModels::compatible)
     }
 
-    @Synchronized internal fun retranslate(id: String): Boolean {
+    /** Additional opt-in choices; saved timings and source transcript are reused unchanged. */
+    internal fun retranslationModels(job: TranslationJob): List<OfflineModel> {
+        if (job.mode != TranslationMode.ON_DEVICE || job.phase in ACTIVE ||
+            job.offlineIssue in setOf(OfflineIssue.LANGUAGE.name, OfflineIssue.FAST_PAIR.name) ||
+            OfflineModel.speechForJob(job.offlineSpeechModel) == null || savedTranscript(job) == null) return emptyList()
+        return OfflineModel.translators.filter { !it.isFirefox && it.id != job.offlineModel && offlineModels.compatible(it) }
+    }
+
+    @Synchronized internal fun retranslate(id: String, requested: OfflineModel? = null): Boolean {
         if (offlineWork.status.value != null) return false
         val previous = _jobs.value.firstOrNull { it.id == id } ?: return false
-        val model = alternateTranslator(previous)?.takeIf(offlineModels::ready) ?: return false
+        val model = (if (requested == null) alternateTranslator(previous)
+            else requested.takeIf { it in retranslationModels(previous) })?.takeIf(offlineModels::ready) ?: return false
         return startFromTranscript(previous, model, previous.sourceLang)
     }
 
@@ -852,7 +861,7 @@ class TranslationManager internal constructor(
     private suspend fun transcribeLocal(job: TranslationJob, saved: File, dir: File): List<SubCue> {
         val speech = OfflineModel.speechForJob(job.offlineSpeechModel)?.takeIf { !it.isMoonshine }
             ?: throw OfflineFailure(OfflineIssue.NOT_SUPPORTED)
-        if (!offlineModels.ready(speech)) throw OfflineFailure(OfflineIssue.MISSING_MODELS)
+        if (!speech.requiredBundles.all(offlineModels::ready)) throw OfflineFailure(OfflineIssue.MISSING_MODELS)
         val source = SubLang.of(job.sourceLang)
         val gate = job.offlineSilenceGate && supportsSilenceGate(source.code, speech)
         val running = currentCoroutineContext()

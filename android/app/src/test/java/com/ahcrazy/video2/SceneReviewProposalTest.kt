@@ -5,6 +5,7 @@ import com.ahcrazy.video2.core.util.SceneReviewProposal
 import com.ahcrazy.video2.core.util.SceneReviewRules
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.coroutines.runBlocking
 
 class SceneReviewProposalTest {
     private val good = SubCue(0, 0.0, 1.0, "Good morning", "صباح الخير")
@@ -45,5 +46,25 @@ class SceneReviewProposalTest {
         val report = SceneReviewRules.inspect(listOf(cue), "ar", egyptian = true)
         assertTrue(SceneReviewRules.Reason.DIALECT_REGISTER in report.selected.single().reasons)
         assertEquals("ماذا سوف نفعل الآن؟", cue.translated)
+    }
+
+    @Test fun unknownLabelIsNotSentAsSpeakerIdentity() {
+        val cue = wrong.copy(speaker = "unknown")
+        val request = SceneReviewProposal.request(listOf(cue), "ar", "Arabic", "Egyptian", emptyList())!!
+        assertFalse(request.user.contains("Known speaker label"))
+    }
+
+    @Test fun noProviderCallWithoutExplicitConsentAndNoAutomaticSave() = runBlocking {
+        val req = SceneReviewProposal.request(cues, "ar", "Arabic", "Egyptian", emptyList())!!
+        var calls = 0
+        val ask: suspend (String, String) -> String? = { _, _ -> calls++; "1. المضخة فيها 12 صمام\n2. إحنا جاهزين" }
+        assertTrue(SceneReviewProposal.review(cues, req, false, ask).isEmpty())
+        assertTrue(SceneReviewProposal.review(cues, null, true, ask).isEmpty())
+        assertEquals(0, calls)
+        val proposed = SceneReviewProposal.review(cues, req, true, ask)
+        assertEquals(1, calls)
+        assertEquals(2, proposed.size)
+        assertEquals(wrong, cues[1])
+        assertEquals(missing, cues[2])
     }
 }

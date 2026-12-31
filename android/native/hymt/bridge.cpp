@@ -41,7 +41,7 @@ llama_token special(const llama_vocab * vocab, const char * text, llama_token ex
     return t.front();
 }
 
-void set_template(Hymt & s, bool compact) {
+void set_template(Hymt & s, bool compact, bool newer) {
     const auto * v = llama_model_get_vocab(s.model.get());
     if (compact) {
         // 1.8B uses the HunYuan Dense tokenizer and a different single-user wrapper.
@@ -54,7 +54,7 @@ void set_template(Hymt & s, bool compact) {
         s.assistant = special(v, "<|extra_0|>", 127962);
         // The 7B GGUF declares EOS=3 (an ordinary token). Honor the publisher's generation config.
         s.stops = {special(v, "<|eos|>", 127960), special(v, "<|extra_5|>", 127967)};
-        s.top_p = 0.6f;
+        s.top_p = newer ? 0.8f : 0.6f;
     }
 }
 } // namespace
@@ -81,7 +81,7 @@ extern "C" JNIEXPORT void JNICALL HYMT_JNI(destroy)(JNIEnv *, jobject, jlong han
     delete reinterpret_cast<Hymt *>(handle);
 }
 
-extern "C" JNIEXPORT void JNICALL HYMT_JNI(load)(JNIEnv * env, jobject, jlong handle, jbyteArray path, jint threads, jboolean compact) {
+extern "C" JNIEXPORT void JNICALL HYMT_JNI(load)(JNIEnv * env, jobject, jlong handle, jbyteArray path, jint threads, jboolean compact, jboolean newer) {
     video2::guarded(env, [&] {
         auto & s = video2::session<Hymt>(handle);
         s.check();
@@ -96,7 +96,7 @@ extern "C" JNIEXPORT void JNICALL HYMT_JNI(load)(JNIEnv * env, jobject, jlong ha
         s.model.reset(llama_model_load_from_file(video2::utf8(env, path, 4096).c_str(), model));
         s.check();
         if (!s.model) throw std::runtime_error("Hy-MT2 could not load its model");
-        set_template(s, compact);
+        set_template(s, compact, newer);
         auto p = llama_context_default_params();
         p.n_ctx = context_size;
         p.n_batch = 192;

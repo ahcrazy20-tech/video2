@@ -21,6 +21,7 @@ internal interface LocalEngines {
     fun checkSpeechCompatibility(kind: OfflineModel) {}
     fun speech(model: File, signal: CancellationSignal): LocalSpeech
     fun speechMoonshine(model: File, signal: CancellationSignal): LocalSpeech = error("Moonshine unavailable")
+    fun speechQwen(model: File, detector: File, kind: OfflineModel, signal: CancellationSignal): LocalSpeech = error("Qwen unavailable")
     fun speechVulkan(model: File, signal: CancellationSignal): LocalSpeech = error("Vulkan backend unavailable")
     fun translator(model: File, kind: OfflineModel, signal: CancellationSignal): LocalTranslator
     fun translatorPivot(model: File, arabic: File, kind: OfflineModel, signal: CancellationSignal): LocalTranslator = error("Firefox pivot unavailable")
@@ -52,6 +53,7 @@ internal object JniEngines : LocalEngines {
     override fun speech(model: File, signal: CancellationSignal) = openSpeech(model, signal, whisper, threads, false)
 
     override fun speechMoonshine(model: File, signal: CancellationSignal) = openMoonshine(model, signal)
+    override fun speechQwen(model: File, detector: File, kind: OfflineModel, signal: CancellationSignal) = openQwenSpeech(model, detector, kind, signal)
 
     override fun speechVulkan(model: File, signal: CancellationSignal): LocalSpeech {
         WhisperVulkanJni.ensureLoaded()
@@ -123,7 +125,7 @@ internal object JniEngines : LocalEngines {
         try {
             signal.setOnCancelListener { native.cancel(handle) }
             signal.throwIfCanceled()
-            native.load(handle, model.absolutePath.encodeToByteArray(), if (overlap) shared else full, kind == OfflineModel.HYMT_LITE)
+            native.load(handle, model.absolutePath.encodeToByteArray(), if (overlap) shared else full, kind.isCompactHymt, kind.isHymt3)
             return object : LocalTranslator {
                 private var overlapping = overlap
                 override fun setOverlapping(value: Boolean) {
@@ -212,7 +214,7 @@ internal interface HymtNative {
     fun create(): Long
     fun cancel(handle: Long)
     fun destroy(handle: Long)
-    fun load(handle: Long, path: ByteArray, threads: Int, compact: Boolean)
+    fun load(handle: Long, path: ByteArray, threads: Int, compact: Boolean, newer: Boolean)
     fun setThreads(handle: Long, threads: Int)
     fun translate(handle: Long, prompt: ByteArray, seed: Int): ByteArray?
 }
@@ -225,7 +227,7 @@ internal object HymtJni : HymtNative {
     external override fun create(): Long
     external override fun cancel(handle: Long)
     external override fun destroy(handle: Long)
-    external override fun load(handle: Long, path: ByteArray, threads: Int, compact: Boolean)
+    external override fun load(handle: Long, path: ByteArray, threads: Int, compact: Boolean, newer: Boolean)
     external override fun setThreads(handle: Long, threads: Int)
     external override fun translate(handle: Long, prompt: ByteArray, seed: Int): ByteArray?
 }
@@ -237,7 +239,7 @@ internal object HymtDotprodJni : HymtNative {
     external override fun create(): Long
     external override fun cancel(handle: Long)
     external override fun destroy(handle: Long)
-    external override fun load(handle: Long, path: ByteArray, threads: Int, compact: Boolean)
+    external override fun load(handle: Long, path: ByteArray, threads: Int, compact: Boolean, newer: Boolean)
     external override fun setThreads(handle: Long, threads: Int)
     external override fun translate(handle: Long, prompt: ByteArray, seed: Int): ByteArray?
 }

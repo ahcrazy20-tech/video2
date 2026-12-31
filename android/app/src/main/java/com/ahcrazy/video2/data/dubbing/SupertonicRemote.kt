@@ -50,6 +50,8 @@ internal class SupertonicService : Service() {
     private var engine: SupertonicEngine? = null
     private var embedder: SpeakerEmbedder? = null
     private var level = -1
+    private val egyptian = EgyptianSynthesisWorker(application = { applicationContext })
+    private val egyptianJobs = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicBoolean>()
 
     private val handler = object : Handler(thread.looper) {
         override fun handleMessage(msg: Message) {
@@ -59,12 +61,24 @@ internal class SupertonicService : Service() {
             try {
                 when (msg.what) {
                     MSG_SPEAK -> {
+                        egyptian.release()
                         val wanted = data.getInt("level")
                         if (engine == null || level != wanted) { engine?.close(); engine = SupertonicEngine(applicationContext, wanted); level = wanted }
                         engine!!.speak(data.getString("text")!!, data.getString("voice")!!, File(data.getString("out")!!), slotSeconds = data.getDouble("slot", 0.0))
                         answer.data = Bundle().apply { putBoolean("ok", true) }
                     }
+                    MSG_EGYPTIAN_SPEAK -> {
+                        val token = data.getString("token") ?: error("Missing synthesis token")
+                        val cancelled = egyptianJobs[token] ?: error("Missing synthesis job")
+                        try {
+                            engine?.close(); engine = null; level = -1
+                            embedder?.close(); embedder = null
+                            egyptian.speak(token, cancelled, data)
+                            answer.data = Bundle().apply { putBoolean("ok", true) }
+                        } finally { egyptianJobs.remove(token) }
+                    }
                     MSG_EMBED -> {
+                        egyptian.release()
                         val e = embedder ?: SpeakerEmbedder(applicationContext).also { embedder = it }
                         val vector = e.embed(data.getShortArray("pcm")!!)
                         answer.data = Bundle().apply { putBoolean("ok", true); if (vector != null) putFloatArray("vector", vector) }
@@ -77,13 +91,27 @@ internal class SupertonicService : Service() {
             try { reply.send(answer) } catch (_: Exception) { }
         }
     }
-    private val messenger = Messenger(handler)
+    // Cancellation reaches the service main looper even during blocking native synthesis.
+    private val messenger = Messenger(object : Handler(Looper.getMainLooper()) {
+        override fun handleMessage(msg: Message) {
+            val token = msg.data.getString("token")
+            if (msg.what == MSG_EGYPTIAN_CANCEL) {
+                token?.let { egyptianJobs[it]?.set(true); egyptian.cancel(it) }
+                return
+            }
+            if (msg.what == MSG_EGYPTIAN_SPEAK && token != null)
+                egyptianJobs[token] = java.util.concurrent.atomic.AtomicBoolean(false)
+            handler.sendMessage(Message.obtain(msg))
+        }
+    })
 
     override fun onBind(intent: Intent?): IBinder = messenger.binder
 
     override fun onDestroy() {
+        egyptianJobs.forEach { (token, flag) -> flag.set(true); egyptian.cancel(token) }
         // Closing ONNX can wait for a native inference. Never hold the voice service main thread there.
         handler.post {
+            runCatching { egyptian.release() }
             runCatching { engine?.close() }
             runCatching { embedder?.close() }
             thread.quitSafely()
@@ -95,6 +123,8 @@ internal class SupertonicService : Service() {
         const val MSG_SPEAK = 1
         const val MSG_RESULT = 2
         const val MSG_EMBED = 3
+        const val MSG_EGYPTIAN_SPEAK = 4
+        const val MSG_EGYPTIAN_CANCEL = 5
     }
 }
 
@@ -150,21 +180,37 @@ internal open class OnnxRemote(context: Context) : AutoCloseable {
         pending = id to latch
         val message = Message.obtain(null, what, id, 0).apply { replyTo = replies; this.data = data }
         // A living but wedged voice process is not a disconnect. Bound the wait as well as polling cancellation.
-        val timeoutMs = if (what == SupertonicService.MSG_SPEAK) 120_000L else 60_000L
+        val timeoutMs = when (what) {
+            SupertonicService.MSG_EGYPTIAN_SPEAK -> 240_000L
+            SupertonicService.MSG_SPEAK -> 120_000L
+            else -> 60_000L
+        }
+        fun cancelEgyptian() {
+            if (what != SupertonicService.MSG_EGYPTIAN_SPEAK) return
+            val token = data.getString("token")
+            runCatching {
+                service?.send(Message.obtain(null, SupertonicService.MSG_EGYPTIAN_CANCEL).apply {
+                    this.data = Bundle().apply { putString("token", token) }
+                })
+            }
+        }
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         try {
             (service ?: throw SupertonicProcessDied()).send(message)
             while (!latch.await(250, TimeUnit.MILLISECONDS)) {
                 check()
                 if (System.nanoTime() - deadline >= 0) {
+                    cancelEgyptian()
                     died = true // this connection is no longer usable: a late reply must not satisfy a later request
                     if (what == SupertonicService.MSG_SPEAK) {
                         val next = SupertonicSafety.escalate(app)
                         DiagLog.log("dub", "local voice process did not reply in ${timeoutMs / 1000}s; next try uses safety level $next")
-                    } else DiagLog.log("dub", "local speaker model did not reply in ${timeoutMs / 1000}s")
+                    } else DiagLog.log("dub", "local voice/speaker request did not reply in ${timeoutMs / 1000}s")
                     throw DubFailure(DubIssue.SYNTHESIS)
                 }
             }
+        } catch (e: java.util.concurrent.CancellationException) {
+            cancelEgyptian(); throw e
         } catch (e: android.os.RemoteException) {
             died = true
         } finally { pending = null }

@@ -74,8 +74,9 @@ internal object SceneReviewRules {
                 }
                 // An identical utterance by the same explicitly labelled speaker in one scene is a useful
                 // consistency hint. Different speakers/scenes can legitimately translate the same phrase differently.
-                if (cue.speaker.isNotBlank() && source.length >= 8 && source.contains(' ')) {
-                    val key = cue.speaker to source
+                val speaker = KnownSpeaker.label(cue.speaker)
+                if (speaker != null && source.length >= 8 && source.contains(' ')) {
+                    val key = speaker to source
                     val past = memory[key]
                     if (past != null && translated != past) reasons += Reason.REPEATED_WORDING
                     if (past == null) {

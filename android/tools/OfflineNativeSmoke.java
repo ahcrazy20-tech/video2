@@ -24,7 +24,7 @@ final class HymtJni {
     native void cancel(long h);
     native void destroy(long h);
     native boolean supportsDotprod();
-    native void load(long h, byte[] path, int threads, boolean compact);
+    native void load(long h, byte[] path, int threads, boolean compact, boolean newer);
     native byte[] translate(long h, byte[] prompt, int seed);
 }
 
@@ -55,10 +55,10 @@ public final class OfflineNativeSmoke {
             if (h.supportsDotprod()) throw new AssertionError("Host smoke build must use the generic translator");
             long hHandle = h.create();
             try {
-                mustFail(() -> h.load(hHandle, bad, 1, false), "Hy-MT2 could not load its model");
+                mustFail(() -> h.load(hHandle, bad, 1, false, false), "Hy-MT2 could not load its model");
                 mustFail(() -> h.translate(hHandle, new byte[0], 1), "Hy-MT2 model is not loaded");
                 h.cancel(hHandle);
-                mustFail(() -> h.load(hHandle, bad, 1, false), "On-device work cancelled");
+                mustFail(() -> h.load(hHandle, bad, 1, false, false), "On-device work cancelled");
             } finally { h.destroy(hHandle); }
             System.out.println("Both native libraries loaded; invalid-model and cancellation checks passed.");
         } finally { Files.deleteIfExists(model); }
@@ -81,14 +81,14 @@ public final class OfflineNativeSmoke {
             return;
         }
         if (args.length < 4 || args.length > 5) throw new IllegalArgumentException(
-            "vad WEIGHTS PCM16LE or translate 1.8b|7b WEIGHTS PROMPT_UTF8 [THREADS] or speech|speech-fast WEIGHTS PCM16LE SOURCE [THREADS]");
+            "vad WEIGHTS PCM16LE or translate 1.8b|7b|mt3-1.8b|mt3-7b WEIGHTS PROMPT_UTF8 [THREADS] or speech|speech-fast WEIGHTS PCM16LE SOURCE [THREADS]");
         int threads = args.length == 5 ? Integer.parseInt(args[4]) : 4;
         if (threads < 1 || threads > 32) throw new IllegalArgumentException("Threads must be in 1..32");
         if (args[0].equals("translate")) {
             boolean compact = switch (args[1]) {
-                case "1.8b" -> true;
-                case "7b" -> false;
-                default -> throw new IllegalArgumentException("Expected 1.8b or 7b");
+                case "1.8b", "mt3-1.8b" -> true;
+                case "7b", "mt3-7b" -> false;
+                default -> throw new IllegalArgumentException("Expected 1.8b, 7b, mt3-1.8b or mt3-7b");
             };
             var prompt = Path.of(args[3]);
             if (Files.size(prompt) > 8192) throw new IllegalArgumentException("Prompt too long");
@@ -97,7 +97,7 @@ public final class OfflineNativeSmoke {
             long handle = engine.create();
             try {
                 long start = System.nanoTime();
-                engine.load(handle, args[2].getBytes(StandardCharsets.UTF_8), threads, compact);
+                engine.load(handle, args[2].getBytes(StandardCharsets.UTF_8), threads, compact, args[1].startsWith("mt3-"));
                 elapsed("Model load", start);
                 start = System.nanoTime();
                 byte[] output = engine.translate(handle, input, 51);
