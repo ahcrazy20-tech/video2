@@ -53,9 +53,26 @@ internal object DubReview {
     fun pickRedo(flags: Map<Int, Set<DubFlag>>, budget: Int): List<Int> = flags.filter { (_, f) -> f.any { it.redo } }
         .entries.sortedBy { (_, f) -> f.minOf { it.ordinal } }.take(budget.coerceAtLeast(0)).map { it.key }
 
-    /** Tones that are hardest to get right and most noticeable when flat; earlier = judged first. */
-    private val toneRank = listOf("whispered", "tense and angry", "excited, lively emphasis", "subdued and sad", "anxious and hesitant",
-        "audibly surprised", "dry and sarcastic", "urgent and brisk", "cheerful and smiling")
+    /** Keywords ordered by how hard and noticeable the delivery is when flat; earlier = judged first. */
+    private val toneKeywords = listOf(
+        listOf("whisper", "hushed", "murmur"),
+        listOf("angry", "furious", "rage", "shout", "yell", "scream"),
+        listOf("sob", "cry", "tears", "choked"),
+        listOf("excited", "thrilled", "panic", "urgent", "brisk"),
+        listOf("sad", "subdued", "grief", "heartbroken", "somber"),
+        listOf("anxious", "hesitant", "nervous", "afraid", "scared", "fear", "tense"),
+        listOf("surprised", "shocked", "gasp", "disbelief"),
+        listOf("sarcastic", "dry", "mocking", "ironic"),
+        listOf("cheerful", "smiling", "warm", "happy", "laugh")
+    )
+
+    private fun tonePriority(style: String): Int {
+        val lower = style.lowercase()
+        toneKeywords.forEachIndexed { rank, words ->
+            if (words.any { lower.contains(it) }) return rank
+        }
+        return toneKeywords.size
+    }
 
     /**
      * The few lines worth a tone check (it costs a request): lines with a non-neutral delivery, hardest tones first,
@@ -63,7 +80,7 @@ internal object DubReview {
      */
     fun toneCandidates(styles: Map<Int, String>, textLength: (Int) -> Int, budget: Int): List<Int> =
         styles.filter { (_, style) -> style.isNotBlank() }
-            .entries.sortedWith(compareBy<Map.Entry<Int, String>> { e -> toneRank.indexOf(e.value).let { if (it < 0) toneRank.size else it } }
+            .entries.sortedWith(compareBy<Map.Entry<Int, String>> { e -> tonePriority(e.value) }
                 .thenByDescending { textLength(it.key) })
             .take(budget.coerceAtLeast(0)).map { it.key }
 

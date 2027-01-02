@@ -39,7 +39,23 @@ internal object DubFit {
         return (end - line.start).toDouble() / DUB_SAMPLE_RATE
     }
 
-    fun estimatedSeconds(text: String): Double = text.count { !it.isWhitespace() }.let { it + (text.count { c -> c.isWhitespace() } / 2) } / charsPerSecond(text)
+    private fun isArabicDiacritic(ch: Char): Boolean = ch in '\u064B'..'\u065F' || ch == '\u0670'
+
+    fun estimatedSeconds(text: String): Double {
+        var chars = 0
+        var spaces = 0
+        var pauses = 0.0
+        for (c in text) {
+            when {
+                isArabicDiacritic(c) -> Unit
+                c.isWhitespace() -> spaces++
+                c == '.' || c == '!' || c == '?' || c == '؟' -> pauses += 0.22
+                c == ',' || c == '،' || c == ';' || c == ':' || c == '؛' -> pauses += 0.10
+                else -> chars++
+            }
+        }
+        return (chars + spaces / 2.0) / charsPerSecond(text) + pauses
+    }
 
     /** Longest text (in characters) that should fit [allowed] seconds with a comfortable speed-up. */
     fun maxChars(text: String, allowed: Double): Int = (allowed * charsPerSecond(text) * COMFORT_SPEEDUP).toInt().coerceAtLeast(4)
