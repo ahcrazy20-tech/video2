@@ -27,6 +27,33 @@ object TranscriptGaps {
         return gaps.sortedByDescending { it.length }.take(max).sortedBy { it.startSec }
     }
 
+    /**
+     * Finds gaps that actually contain speech energy according to [speechMask] (e.g. from [TimingSnap.speechMask]),
+     * allowing a lower [minGap] (12 s) without wasting transcription quota on silence or pure music.
+     */
+    fun findWithSpeech(
+        cues: List<SubCue>,
+        totalSec: Double,
+        speechMask: BooleanArray,
+        frameSec: Double = TimingSnap.FRAME_SEC,
+        minGap: Double = 12.0,
+        minSpeechShare: Double = 0.08,
+        max: Int = MAX_GAPS
+    ): List<TranscriptGap> {
+        if (totalSec <= 0 || speechMask.isEmpty() || frameSec <= 0.0) return emptyList()
+        val candidates = find(cues, totalSec, minGap = minGap, max = Int.MAX_VALUE)
+        return candidates.filter { gap ->
+            val from = (gap.startSec / frameSec).toInt().coerceIn(0, speechMask.size)
+            val to = (gap.endSec / frameSec).toInt().coerceIn(from, speechMask.size)
+            if (to <= from) false
+            else {
+                var speech = 0
+                for (i in from until to) if (speechMask[i]) speech++
+                speech.toDouble() / (to - from) >= minSpeechShare
+            }
+        }.sortedByDescending { it.length }.take(max).sortedBy { it.startSec }
+    }
+
     /** Adds [extra] lines, dropping any that overlap an existing line by more than half of their own length. */
     fun merge(existing: List<SubCue>, extra: List<SubCue>): List<SubCue> {
         val kept = extra.filter { n ->

@@ -34,12 +34,18 @@ class SeriesMemory(private val dir: File, private val maxChars: Int = 2_400) {
             val target = file(title) ?: return
             val seen = LinkedHashSet<String>()
             (recall(title).lines() + notes.lines()).map { it.trim() }.filter { it.isNotEmpty() }.forEach { seen += it }
-            // Newest lines win when the memory is full.
-            val kept = ArrayDeque<String>()
+            // Keep pinned character/glossary lines (`=` or `:`) ahead of free-form notes so core names are never evicted.
+            val pinned = seen.filter { '=' in it || ':' in it }
+            val other = seen.filterNot { '=' in it || ':' in it }
+            val kept = ArrayList<String>()
             var size = 0
-            for (line in seen.reversed()) {
+            for (line in pinned.reversed()) {
                 if (size + line.length + 1 > maxChars) break
-                kept.addFirst(line); size += line.length + 1
+                kept.add(0, line); size += line.length + 1
+            }
+            for (line in other.reversed()) {
+                if (size + line.length + 1 > maxChars) break
+                kept.add(line); size += line.length + 1
             }
             dir.mkdirs()
             target.writeText(kept.joinToString("\n"))

@@ -59,14 +59,23 @@ object TranslationReview {
         match.value.map { it.digitToIntOrNull()?.digitToChar() ?: '.' }.joinToString("")
     }.toList()
 
+    private val tagRegex = Regex("""\[[^\]]*]""")
+
     /**
      * Whether the reviewer's [revised] line may replace [old]. The numbers in it must match the source's or the old
-     * translation's, and its length must stay reasonable, so a hallucinated rewrite is dropped.
+     * translation's, negation polarity and sound tags must stay intact, required glossary terms must be respected,
+     * and its length must stay reasonable, so a hallucinated rewrite is dropped.
      */
-    fun accept(source: String, old: String, revised: String): Boolean {
+    fun accept(source: String, old: String, revised: String, glossary: List<Pair<String, String>> = emptyList()): Boolean {
         if (revised.isBlank() || revised == old) return false
         val d = digits(revised)
         if (d != digits(old) && d != digits(source)) return false
+        if (com.ahcrazy.video2.core.dubbing.Negation.flipped(old, revised)) return false
+        if (tagRegex.findAll(old).map { it.value }.toList() != tagRegex.findAll(revised).map { it.value }.toList()) return false
+        if (old.contains('♪') != revised.contains('♪')) return false
+        if (glossary.any { (src, tgt) -> src.length >= 3 && source.contains(src, ignoreCase = true) && !revised.contains(tgt, ignoreCase = true) && old.contains(tgt, ignoreCase = true) }) {
+            return false
+        }
         val ratio = revised.length.toDouble() / old.length.coerceAtLeast(1)
         return ratio in 0.4..2.2
     }
