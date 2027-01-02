@@ -212,8 +212,8 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                     DiagLog.log("dub", "render: line ${line.number} came back silent, left unspoken")
                     progress(i + 1, plan.lines.size); return@forEachIndexed
                 }
-                // Every voice at the same speech level so mixed engines (Gemini, Live, Azure, Edge, Groq) sound seamless together.
-                val speech = DubLevel.apply(prepared)
+                // Every voice at the same speech level (part of the cinematic switch); the acting gain below is then relative to it.
+                val speech = if (cinematic.isNotEmpty()) DubLevel.apply(prepared) else prepared
                 val next = plan.lines.getOrNull(i + 1)?.start ?: plan.frames
                 val endWithGap = if (reservedEnd <= line.end) {
                     minOf(next, plan.frames, line.end + MAX_GAP_FRAMES).coerceAtLeast(line.end)
