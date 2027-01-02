@@ -28,17 +28,33 @@ internal interface SupertonicVoice : AutoCloseable {
 /** The voice process died (a crash in the native model runtime) instead of answering. */
 internal class SupertonicProcessDied : DubFailure(DubIssue.OFFLINE_CRASH)
 
-/** How cautious the model runtime is run, escalated after every crash: 0 = default, 1 = basic graph optimisation, 2 = none and one thread. */
+/** How cautious the model runtime is run, escalated after every crash: 0 = default (XNNPACK), 1 = basic CPU, 2 = none and one thread. */
 internal object SupertonicSafety {
     private const val PREFS = "offline-voices"
-    fun level(context: Context): Int = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("safety", 0).coerceIn(0, 2)
+    private const val KEY_LEVEL = "safety"
+    private const val KEY_VER = "safety_ver"
+
+    fun level(context: Context): Int {
+        val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val ver = com.ahcrazy.video2.BuildConfig.VERSION_CODE
+        if (p.getInt(KEY_VER, 0) != ver) {
+            p.edit().putInt(KEY_VER, ver).remove(KEY_LEVEL).apply()
+            return 0
+        }
+        return p.getInt(KEY_LEVEL, 0).coerceIn(0, 2)
+    }
+
     fun escalate(context: Context): Int {
         val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val next = (p.getInt("safety", 0) + 1).coerceAtMost(2)
-        p.edit().putInt("safety", next).apply()
+        val next = (p.getInt(KEY_LEVEL, 0) + 1).coerceAtMost(2)
+        p.edit().putInt(KEY_VER, com.ahcrazy.video2.BuildConfig.VERSION_CODE).putInt(KEY_LEVEL, next).apply()
         return next
     }
-    fun reset(context: Context) { context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("safety").apply() }
+
+    fun reset(context: Context) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().remove(KEY_LEVEL).putInt(KEY_VER, com.ahcrazy.video2.BuildConfig.VERSION_CODE).apply()
+    }
 }
 
 /**
