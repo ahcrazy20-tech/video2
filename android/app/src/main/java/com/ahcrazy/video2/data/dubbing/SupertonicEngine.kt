@@ -33,10 +33,23 @@ internal class SupertonicEngine(context: Context, private val level: Int = 0) : 
     private val styles = HashMap<String, Pair<OnnxTensor, OnnxTensor>>()
 
     private fun session(name: String): OrtSession {
+        val threads = when (level) {
+            0 -> Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+            1 -> 2
+            else -> 1
+        }
         val options = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(when (level) { 0 -> Runtime.getRuntime().availableProcessors().coerceIn(2, 6); 1 -> 2; else -> 1 })
-            setOptimizationLevel(when (level) { 0 -> OrtSession.SessionOptions.OptLevel.ALL_OPT; 1 -> OrtSession.SessionOptions.OptLevel.BASIC_OPT; else -> OrtSession.SessionOptions.OptLevel.NO_OPT })
+            setIntraOpNumThreads(threads)
+            setInterOpNumThreads(1)
+            setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+            setOptimizationLevel(when (level) {
+                0 -> OrtSession.SessionOptions.OptLevel.ALL_OPT
+                1 -> OrtSession.SessionOptions.OptLevel.BASIC_OPT
+                else -> OrtSession.SessionOptions.OptLevel.NO_OPT
+            })
             avoidSmeKernels()
+            // XNNPACK accelerates ARM64 Conv1D/MatMul when KleidiAI is disabled; level >= 1 falls back to plain CPU.
+            if (level == 0) runCatching { addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) }
         }
         return env.createSession(File(root, "onnx/$name").absolutePath, options).also { opened += it }
     }
@@ -67,7 +80,7 @@ internal class SupertonicEngine(context: Context, private val level: Int = 0) : 
     }
 
     /** Speaks [prepared] (see [SupertonicText.prepare]) into a 16-bit mono WAV. */
-    @Synchronized fun speak(prepared: String, voice: String, output: File, speed: Float = 1.05f, steps: Int = 8, check: () -> Unit = {}, slotSeconds: Double = 0.0) {
+    @Synchronized fun speak(prepared: String, voice: String, output: File, speed: Float = 1.05f, steps: Int = 5, check: () -> Unit = {}, slotSeconds: Double = 0.0) {
         val ids = prepared.map { c -> indexer.optLong(c.code, -1L) }.filter { it >= 0 }.toLongArray()
         require(ids.isNotEmpty()) { "no speakable text" }
         val (ttl, dp) = style(voice)
@@ -133,10 +146,10 @@ internal class SupertonicEngine(context: Context, private val level: Int = 0) : 
         internal fun seedFor(voice: String, text: String): Long =
             (voice.hashCode().toLong() shl 32) xor (text.hashCode().toLong() and 0xffff_ffffL)
 
-        internal fun adaptiveSteps(seconds: Double, baseSteps: Int = 8): Int = when {
+        internal fun adaptiveSteps(seconds: Double, baseSteps: Int = 5): Int = when {
             baseSteps < 4 -> baseSteps
-            seconds < 1.2 -> minOf(baseSteps, 6)
-            seconds > 3.5 -> maxOf(baseSteps, 10)
+            seconds < 1.2 -> minOf(baseSteps, 4)
+            seconds > 4.0 -> maxOf(baseSteps, 6)
             else -> baseSteps
         }
     }

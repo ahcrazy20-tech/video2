@@ -28,9 +28,9 @@ class PrCSupertonicQualityTest {
         val s3 = SupertonicEngine.seedFor("F1", "<ar>أهلاً</ar>")
         assertEquals(s1, s2)
         assertNotEquals(s1, s3)
-        assertEquals(6, SupertonicEngine.adaptiveSteps(0.8, 8))
-        assertEquals(8, SupertonicEngine.adaptiveSteps(2.2, 8))
-        assertEquals(10, SupertonicEngine.adaptiveSteps(4.5, 8))
+        assertEquals(4, SupertonicEngine.adaptiveSteps(0.8, 5))
+        assertEquals(5, SupertonicEngine.adaptiveSteps(2.2, 5))
+        assertEquals(6, SupertonicEngine.adaptiveSteps(4.5, 5))
     }
 
     @Test fun splitFailedUnpacksOnlyFailingPhraseAndKeepsOthersMerged() {
