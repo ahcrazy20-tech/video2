@@ -27,7 +27,7 @@ object TranslationConsistency {
             if (glossary.any { g -> g.source.length >= 3 && src.contains(g.source, ignoreCase = true) && !tgt.contains(g.target, ignoreCase = true) }) {
                 issues += Issue.GLOSSARY
             }
-            if (Negation.flipped(src, tgt)) {
+            if (Negation.says(src) != Negation.says(tgt)) {
                 issues += Issue.NEGATION
             }
             if (egyptianStyle && heavyMsa.containsMatchIn(tgt)) {

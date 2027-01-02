@@ -85,16 +85,7 @@ private fun ShortArray.withoutEnginePadding(): ShortArray {
     // Strip only zeros, and keep a few ms either side to avoid shaving off quiet phonemes.
     val from = (first - DUB_SAMPLE_RATE / 125).coerceAtLeast(0)
     val to = (last + 1 + DUB_SAMPLE_RATE / 125).coerceAtMost(size)
-    val trimmed = if (from == 0 && to == size) copyOf() else copyOfRange(from, to)
-    // Apply a subtle 6 ms micro-fade at both ends so concatenated dub lines never click or pop.
-    val fade = minOf((DUB_SAMPLE_RATE * 6) / 1000, trimmed.size / 2)
-    for (i in 0 until fade) {
-        val g = i.toFloat() / fade
-        trimmed[i] = (trimmed[i] * g).toInt().toShort()
-        val j = trimmed.size - 1 - i
-        trimmed[j] = (trimmed[j] * g).toInt().toShort()
-    }
-    return trimmed
+    return if (from == 0 && to == size) this else copyOfRange(from, to)
 }
 
 private class SonicScratch {
