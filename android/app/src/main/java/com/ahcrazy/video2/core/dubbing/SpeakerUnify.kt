@@ -14,7 +14,7 @@ import kotlin.math.max
  * so their labels mean nothing next to the parts; they take the name of the person who speaks next to them with the same
  * voice (see [attachWindowLabels]) instead of becoming extra speakers with extra voices.
  */
-internal fun unifySpeakerLabels(cues: List<SubCue>): List<SubCue> {
+internal fun unifySpeakerLabels(cues: List<SubCue>, embeddings: Map<String, FloatArray> = emptyMap()): List<SubCue> {
     val part = Regex("^p(\\d+):")
     val perLabel = HashMap<String, Pair<MutableMap<String, Int>, DoubleArray>>() // label -> (voice votes, [seconds])
     cues.forEach { c ->
@@ -29,9 +29,31 @@ internal fun unifySpeakerLabels(cues: List<SubCue>): List<SubCue> {
         known.maxByOrNull { it.value }?.key ?: "unknown"
     }
     val name = HashMap<String, String>()
-    perLabel.keys.groupBy { part.find(it)!!.groupValues[1] + "|" + voiceOf.getValue(it) }.forEach { (key, labels) ->
-        val voice = key.substringAfter('|')
-        labels.sortedByDescending { perLabel.getValue(it).second[0] }.forEachIndexed { rank, label -> name[label] = "$voice#${rank + 1}" }
+    // Prefer voiceprint matching across parts when embeddings are available so a character who talks less in one part keeps their voice.
+    val matched = if (embeddings.isNotEmpty()) {
+        val partEmbeddings = embeddings.filterKeys { it in perLabel }
+        val clusters = SpeakerCluster.matchParts(partEmbeddings, voiceOf)
+        val byCluster = clusters.entries.groupBy { it.value }.values
+        val voiceCount = HashMap<String, Int>()
+        byCluster.sortedByDescending { grp -> grp.sumOf { perLabel[it.key]?.second?.get(0) ?: 0.0 } }.forEach { grp ->
+            val voice = grp.mapNotNull { voiceOf[it.key] }.filter { it != "unknown" }
+                .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: "unknown"
+            val rank = (voiceCount[voice] ?: 0) + 1
+            voiceCount[voice] = rank
+            grp.forEach { name[it.key] = "$voice#$rank" }
+        }
+        true
+    } else false
+    val unmapped = if (matched) perLabel.keys.filter { it !in name } else perLabel.keys.toList()
+    if (unmapped.isNotEmpty()) {
+        val usedByVoice = name.values.groupBy { it.substringBefore('#') }.mapValues { (_, v) -> v.toSet().size }
+        unmapped.groupBy { part.find(it)!!.groupValues[1] + "|" + voiceOf.getValue(it) }.forEach { (key, labels) ->
+            val voice = key.substringAfter('|')
+            val offset = if (matched) (usedByVoice[voice] ?: 0) else 0
+            labels.sortedByDescending { perLabel.getValue(it).second[0] }.forEachIndexed { rank, label ->
+                name[label] = "$voice#${offset + rank + 1}"
+            }
+        }
     }
     val renamed = cues.map { c -> name[c.speaker]?.let { c.copy(speaker = it) } ?: c }
     return attachWindowLabels(cues, renamed, voiceOf)

@@ -50,4 +50,31 @@ class SpeakerDiarizationTest {
     }
 
     @Test fun noEmbeddingsGivesNothing() { assertTrue(SpeakerCluster.assign(listOf(null, null), listOf(1.0, 1.0)).all { it == -1 }) }
+
+    @Test fun knownGendersAreNeverMergedEvenWhenSimilar() {
+        val a = v(0.9f, 0.43f); val b = v(0.88f, 0.47f)
+        val who = SpeakerCluster.assign(listOf(a, a, b, b), List(4) { 3.0 }, genders = listOf("male", "male", "female", "female"))
+        assertEquals(0, who[0])
+        assertEquals(0, who[1])
+        assertEquals(1, who[2])
+        assertEquals(1, who[3])
+    }
+
+    @Test fun shortReplyAfterQuestionSwitchesToOtherNearbySpeaker() {
+        val a = v(1f, 0f); val b = v(0f, 1f)
+        val who = SpeakerCluster.assign(
+            embeddings = listOf(a, b, a, null),
+            weights = listOf(3.0, 3.0, 3.0, 0.5),
+            texts = listOf("Hello", "Hi there", "Are you coming?", "Yes"),
+            starts = listOf(0.0, 3.0, 6.0, 9.5),
+            ends = listOf(2.5, 5.5, 8.8, 10.0)
+        )
+        assertArrayEquals(intArrayOf(0, 1, 0, 1), who)
+    }
+
+    @Test fun centroidComputesWeightedNormalizedAverage() {
+        val c = SpeakerCluster.centroid(listOf(v(1f, 0f), null, v(0f, 1f)), listOf(3.0, 1.0, 4.0))!!
+        assertEquals(0.6f, c[0], 0.01f)
+        assertEquals(0.8f, c[1], 0.01f)
+    }
 }
