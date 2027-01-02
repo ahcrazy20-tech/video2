@@ -68,6 +68,12 @@ import com.ahcrazy.video2.data.dubbing.SpeakerModel
 import com.ahcrazy.video2.data.dubbing.SupertonicDownload
 import com.ahcrazy.video2.data.dubbing.SupertonicModel
 import com.ahcrazy.video2.data.dubbing.SupertonicText
+import com.ahcrazy.video2.data.dubbing.EgyptianTtsModel
+import com.ahcrazy.video2.data.dubbing.EgyptianTtsModels
+import com.ahcrazy.video2.data.dubbing.EgyptianVoiceBank
+import com.ahcrazy.video2.data.dubbing.egyptianRuntimePresent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -109,6 +115,8 @@ internal fun DubbingPanel(
     onLocalAnalyze: (Boolean) -> Unit = {}, onLocalVoiceChange: (Int, String) -> Unit = { _, _ -> },
     onLocalPreview: (DubVoice, Int?) -> Unit = { _, _ -> }, onLocalSave: (DubVoice) -> Unit = {},
     onNeuralSave: ((DubVoice, Boolean, Boolean) -> Unit)? = null,
+    onEgyptianPreview: ((EgyptianTtsModel, DubVoice, Boolean, Int?) -> Unit)? = null,
+    onEgyptianSave: ((EgyptianTtsModel, DubVoice, Boolean, Boolean) -> Unit)? = null,
 ) {
     var selectedProvider by remember { mutableStateOf(initialProvider) }
     val provider = state.activeProvider?.takeIf { state.progress != null } ?: selectedProvider
@@ -124,9 +132,28 @@ internal fun DubbingPanel(
     val speakerReady = remember(speakerDownload, state.loading) { SpeakerModel.isReady(context) }
     var editSpeaker by remember { mutableStateOf<Int?>(null) }
     var confirmReanalysis by remember { mutableStateOf(false) }
+    var egyptianModel by remember { mutableStateOf<EgyptianTtsModel?>(null) }
+    var egyptianRevision by remember { mutableStateOf(0) }
+    val egyptianRuntime = remember(context) { egyptianRuntimePresent(context) }
+    val egyptianStore = remember(context) { EgyptianTtsModels(context) }
+    val egyptianReady = remember(egyptianModel, egyptianRevision) {
+        egyptianRuntime && egyptianModel?.let(egyptianStore::ready) == true
+    }
+    val refSlots by produceState(emptyList<String>(), egyptianModel, egyptianRevision) {
+        value = if (egyptianModel == null) emptyList() else withContext(Dispatchers.IO) {
+            EgyptianVoiceBank(context.noBackupFilesDir).slots()
+        }
+    }
     val download by SupertonicDownload.state.collectAsState()
     val modelReady = remember(download, state.loading) { SupertonicModel.isReady(context) }
-    val neuralCatalog = remember(modelReady) { SupertonicText.catalog(modelReady) }
+    val neuralCatalog = remember(modelReady, egyptianModel, egyptianReady, refSlots) {
+        val egyptian = egyptianModel
+        if (egyptian == null) SupertonicText.catalog(modelReady)
+        else DubVoices(refSlots.map { id ->
+            DubVoice(id, "ar-EG", false, !egyptianReady, 500, 100, DubProvider.SUPERTONIC,
+                "Reference $id", "صوت مرجعي $id")
+        }, refSlots.firstOrNull(), engineLabel = egyptian.label)
+    }
     val azure = provider == DubProvider.AZURE
     val gemini = provider == DubProvider.GEMINI
     val catalog = when (provider) {
@@ -165,9 +192,11 @@ internal fun DubbingPanel(
     val geminiBusy = working || state.preview != DubPreview.IDLE
     val ready = !state.loading && !working && state.localAnalysis == null
     val localIdle = ready && state.preview == DubPreview.IDLE
+    val refsCover = egyptianModel == null || !multiple || state.localCast?.speakers?.all { it.voiceId in refSlots } == true
     val enabled = ready && source != null && if (gemini) {
         !geminiBusy && state.gemini.configured && state.gemini.inputError == null && geminiOptions.consented
-    } else resolved != null && (!azure || state.azureConfigured) && (!multiple || state.localCast != null && localIdle)
+    } else resolved != null && (!azure || state.azureConfigured) && (!multiple || state.localCast != null && localIdle) &&
+        (!neuralLocal || refsCover && (egyptianModel == null || egyptianReady))
     // Opened from the "quota is back" reminder: the earlier run already had the user's consent, so carry on by itself, once.
     var autoStarted by remember { mutableStateOf(false) }
     val readyToAuto = autoStart && gemini && ready && source != null && !geminiBusy && state.gemini.configured && state.gemini.inputError == null
@@ -238,7 +267,18 @@ internal fun DubbingPanel(
                 }
             }
         } else if (neuralLocal) {
-            Text(if (ar) "١٠ أصوات عصبية على الجهاز. توليد الصوت لا يحتاج إنترنت. العربية فصحى تقريباً؛ اسمع معاينة قبل البداية."
+            if (onEgyptianPreview != null && onEgyptianSave != null && egyptianRuntime) {
+                Text(if (ar) "محرك الدبلجة المحلي" else "On-device dubbing engine", style = MaterialTheme.typography.titleMedium)
+                (listOf<EgyptianTtsModel?>(null) + EgyptianTtsModel.entries).forEach { model ->
+                    Row(Modifier.fillMaxWidth().selectable(selected = egyptianModel == model, enabled = localIdle, role = Role.RadioButton,
+                        onClick = { egyptianModel = model; languageOverride = null; dialectOverride = null; voiceOverride = null; onChoiceChanged() }),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = egyptianModel == model, onClick = null, enabled = localIdle)
+                        Text(model?.label?.plus(if (ar) " · تجريبي" else " · experimental") ?: "Supertonic 3")
+                    }
+                }
+            }
+            if (egyptianModel == null) Text(if (ar) "١٠ أصوات عصبية على الجهاز. توليد الصوت لا يحتاج إنترنت. العربية فصحى تقريباً؛ اسمع معاينة قبل البداية."
                 else "10 on-device neural voices. Speech generation needs no internet. Arabic is mostly standard; preview a voice before starting.",
                 style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
             Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -264,7 +304,11 @@ internal fun DubbingPanel(
                     }
                 }
             }
-            if (!modelReady) {
+            egyptianModel?.let { model ->
+                EgyptianVoiceControls(model, ar, localIdle, egyptianReady, refSlots, onChanged = { egyptianRevision++ })
+                if (!refsCover && multiple) Text(if (ar) "اختار مرجعًا متاحًا لكل متحدث قبل البدء." else "Assign an available reference to every speaker before starting.", color = V2.Gold, style = MaterialTheme.typography.bodySmall)
+            }
+            if (egyptianModel == null && !modelReady) {
                 if (download.running) {
                     LinearProgressIndicator(progress = { download.done.toFloat() / SupertonicModel.totalBytes }, modifier = Modifier.fillMaxWidth())
                     Text("${download.done / 1_000_000} / ${SupertonicModel.totalBytes / 1_000_000} MB", style = MaterialTheme.typography.bodySmall)
@@ -365,7 +409,11 @@ internal fun DubbingPanel(
                                 else "${counts[speaker.id] ?: 0} cues" + (if (speaker.overridden) " · manual choice" else ""),
                                 style = MaterialTheme.typography.bodySmall, color = V2.TextDim)
                         }
-                        TextButton(onClick = { resolved?.let { onLocalPreview(it, speaker.id) } }, enabled = localIdle && resolved != null,
+                        TextButton(onClick = { resolved?.let { voice ->
+                            val egyptian = egyptianModel
+                            if (egyptian != null) onEgyptianPreview?.invoke(egyptian, voice, true, speaker.id)
+                            else onLocalPreview(voice, speaker.id)
+                        } }, enabled = localIdle && resolved != null && (egyptianModel == null || egyptianReady && speaker.voiceId in refSlots),
                             modifier = Modifier.testTag("dubbing.cast.preview.${speaker.id}")) {
                             Text(if (ar) "اسمع" else "Listen")
                         }
@@ -491,7 +539,9 @@ internal fun DubbingPanel(
                     Text(if (state.localAnalysis != null) (if (ar) "إلغاء التحليل" else "Cancel analysis") else if (ar) "إيقاف المعاينة" else "Stop preview")
                 }
             } else {
-                OutlinedButton(onClick = { if (gemini) onGeminiPreview(geminiOptions) else if (multiple) resolved?.let { onLocalPreview(it, null) } else resolved?.let(onPreview) }, enabled = enabled,
+                OutlinedButton(onClick = { if (gemini) onGeminiPreview(geminiOptions)
+                    else if (neuralLocal && egyptianModel != null) resolved?.let { onEgyptianPreview?.invoke(egyptianModel!!, it, multiple, null) }
+                    else if (multiple) resolved?.let { onLocalPreview(it, null) } else resolved?.let(onPreview) }, enabled = enabled,
                     modifier = Modifier.fillMaxWidth().testTag("dubbing.preview")) {
                     Text(if (gemini && state.gemini.direction == null) {
                         if (ar) "حلّل المقطع واسمع معاينة" else "Analyze and preview"
@@ -499,6 +549,7 @@ internal fun DubbingPanel(
                 }
             }
             Button(onClick = { if (gemini) onGeminiSave(geminiOptions)
+                else if (neuralLocal && egyptianModel != null) resolved?.let { onEgyptianSave?.invoke(egyptianModel!!, it, multiple, onlineWording) }
                 else if (neuralLocal && onNeuralSave != null) resolved?.let { onNeuralSave(it, multiple, onlineWording) }
                 else if (multiple) resolved?.let(onLocalSave) else resolved?.let(onSave) }, enabled = enabled,
                 modifier = Modifier.fillMaxWidth().testTag("dubbing.save")) {

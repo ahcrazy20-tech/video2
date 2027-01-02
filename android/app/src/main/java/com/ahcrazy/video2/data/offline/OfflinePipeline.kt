@@ -113,6 +113,7 @@ internal class OfflinePipeline(
     ): List<SubCue> {
         require(speechModel in OfflineModel.speechModels && (!fastSpeech || speechModel.supportsFastSpeech))
         require(!silenceGate || supportsSilenceGate(source.code, speechModel))
+        if (speechModel.isQwen && source.code !in qwenSourceNames) throw OfflineFailure(OfflineIssue.LANGUAGE)
         signal.throwIfCanceled()
         val title = stamp(input)
         val fingerprint = File(dir, "offline-source.json")
@@ -297,11 +298,15 @@ internal class OfflinePipeline(
                 // A failed GPU attempt may have changed available memory, even after it closes.
                 val cpuPath = if (stats.gpuFallback == GpuFallback.ENGINE) modelPath(speechModel) else path
                 stats.measure(OfflineStats.Stage.CPU_SPEECH) {
-                    if (speechModel.isMoonshine) engines.speechMoonshine(cpuPath, signal) else engines.speech(cpuPath, signal)
+                    when {
+                        speechModel.isQwen -> engines.speechQwen(cpuPath, detector, speechModel, signal)
+                        speechModel.isMoonshine -> engines.speechMoonshine(cpuPath, signal)
+                        else -> engines.speech(cpuPath, signal)
+                    }
                 }
             }
             fun openGpu(): LocalSpeech? {
-                if (preset == OfflinePreset.CPU || speechModel.isMoonshine) return null
+                if (preset == OfflinePreset.CPU || speechModel.isMoonshine || speechModel.isQwen) return null
                 stats.gpuFallback = when {
                     hasCheckpoint(marker) -> GpuFallback.INTERRUPTED
                     !vulkanSupported() -> GpuFallback.UNAVAILABLE
@@ -473,7 +478,7 @@ internal class OfflinePipeline(
         private val translated = mutableListOf<SubCue>()
         private var index = 0
         private var engine: LocalTranslator? = null
-        private val retryGuide = if (model == OfflineModel.HYMT_LITE) BatchRetryGuide() else null
+        private val retryGuide = if (model.isCompactHymt) BatchRetryGuide() else null
         private val seed = 51 // Keep translation sampling comparable across CPU/GPU speech runs.
 
         fun advance(
@@ -565,7 +570,7 @@ internal class OfflinePipeline(
             // The gate/packing policy is part of the transcript identity. Do not resume from
             // legacy windows with a mix of compacted and ordinary PCM.
             silenceGate -> "offline-stt-gate-v1-${speech.id}"
-            speech.isMoonshine -> "offline-stt-${speech.id}"
+            speech.isMoonshine || speech.isQwen -> "offline-stt-${speech.id}"
             else -> "offline-stt"
         })
 

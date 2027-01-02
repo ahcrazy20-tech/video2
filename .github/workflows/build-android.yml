@@ -20,6 +20,8 @@ jobs:
     env:
       # every build is newer than the previous one, so the in-app updater can tell
       VERSION_CODE: ${{ github.run_number }}
+      # Native Egyptian runtime only in the isolated integration builds. Existing app defaults are unchanged.
+      ORG_GRADLE_PROJECT_egyptianTts: ${{ (github.head_ref == 'kader/local-models-integration' || github.ref_name == 'kader/local-models-integration') && 'true' || 'false' }}
     defaults:
       run:
         working-directory: android
@@ -61,6 +63,18 @@ jobs:
           else
             gradle :app:assembleDebug --stacktrace
           fi
+
+      - name: Verify integration APK signature and size
+        if: github.head_ref == 'kader/local-models-integration' || github.ref_name == 'kader/local-models-integration'
+        run: |
+          set -euo pipefail
+          expected="$(keytool -exportcert -keystore app/sideload.jks -storepass video2sideload -alias video2 | sha256sum | cut -d' ' -f1)"
+          for apk in app/build/outputs/apk/debug/*.apk; do
+            "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/kader-signature.txt"
+            actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/kader-signature.txt")"
+            test "$expected" = "$actual"
+            printf 'APK size: %s bytes; certificate SHA-256: %s\n' "$(stat -c %s "$apk")" "$actual"
+          done
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
