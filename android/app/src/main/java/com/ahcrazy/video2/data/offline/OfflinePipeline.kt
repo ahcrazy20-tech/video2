@@ -235,10 +235,12 @@ internal class OfflinePipeline(
                     }
                 })
             active.get()?.finishSource()
-            if (cues.isEmpty()) throw OfflineFailure(OfflineIssue.NO_SPEECH)
+            val rawCues = cues
+            if (rawCues.isEmpty()) throw OfflineFailure(OfflineIssue.NO_SPEECH)
+            val cleaned = com.ahcrazy.video2.core.util.TranscriptCleaner.clean(rawCues).first.ifEmpty { rawCues }
             parent.throwIfCanceled()
             atomicText(languageFile, language)
-            CueJson.write(original, cues)
+            CueJson.write(original, cleaned)
             AtomicFile(gpuMarker(dir)).delete()
             val stream = active.get() ?: return null
             stream.submit(cues, end = true)
@@ -407,6 +409,7 @@ internal class OfflinePipeline(
                                 if (remapped != null) {
                                     stats.vadSavedFrames += gated.removedFrames
                                     stats.vadWindows++
+                                    if (stats.vadWindows % 5 == 0 && stats.vadRetriedWindows > 0) stats.vadRetriedWindows--
                                     remapped
                                 } else {
                                     stats.vadRetriedWindows++
@@ -533,7 +536,7 @@ internal class OfflinePipeline(
                             }
                         }
                     } else {
-                        val context = contextForBatch(cues, translated.size, batch.size)
+                        val context = contextForBatch(cues, translated.size, batch.size, recentTranslated = translated)
                         translateLines(originals, target.englishName, seed + index * 7919, context, retryGuide) { prompt, callSeed ->
                             signal.throwIfCanceled()
                             val overlapping = checkOverlap()

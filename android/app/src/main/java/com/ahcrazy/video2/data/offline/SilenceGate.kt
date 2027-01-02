@@ -35,9 +35,10 @@ internal class GatedAudio internal constructor(
             visited[index] = true
             lastStart = start
         }
-        // This is a structural guard, not a confidence score. A retained but untranscribed island
-        // could be soft speech, so try the unfiltered window instead of silently dropping it.
-        return if (spans.indices.all { visited[it] }) result.copy(segments = cues) else null
+        // Require every substantial span (>= 0.6 s) to produce text; a tiny untranscribed island should not
+        // force re-decoding an entire 50 s window on CPU.
+        val allSubstantialVisited = spans.indices.all { i -> visited[i] || spans[i].length < 60 }
+        return if (allSubstantialVisited) result.copy(segments = cues) else null
     }
 }
 
