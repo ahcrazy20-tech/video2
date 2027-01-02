@@ -6,6 +6,28 @@ internal data class LocalNeuralPhrasing(val plan: DubPlan, val members: Map<Int,
     val merged: Boolean get() = members.values.any { it.size > 1 }
     fun originals(number: Int): List<Int> = members[number] ?: listOf(number)
 
+    /** Unpacks only the merged phrases containing [failedOriginals], keeping every other merged phrase intact. */
+    fun splitFailed(failedOriginals: Set<Int>, originalPlan: DubPlan): LocalNeuralPhrasing {
+        if (failedOriginals.isEmpty()) return this
+        val byNumber = originalPlan.lines.associateBy { it.number }
+        val lines = mutableListOf<DubLine>()
+        val nextMembers = linkedMapOf<Int, List<Int>>()
+        for (line in plan.lines) {
+            val origs = members[line.number] ?: listOf(line.number)
+            if (origs.size > 1 && origs.any { it in failedOriginals }) {
+                for (n in origs) {
+                    val raw = byNumber[n] ?: continue
+                    lines += raw
+                    nextMembers[raw.number] = listOf(raw.number)
+                }
+            } else {
+                lines += line
+                nextMembers[line.number] = origs
+            }
+        }
+        return LocalNeuralPhrasing(plan.copy(lines = lines), nextMembers)
+    }
+
     companion object {
         fun build(plan: DubPlan, cast: LocalNeuralCast?): LocalNeuralPhrasing {
             val lines = mutableListOf<DubLine>()

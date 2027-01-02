@@ -49,12 +49,35 @@ internal object SupertonicText {
         return "<$code>$t</$code>"
     }
 
-    /** Preserve the user's Egyptian wording. Only unambiguous, unvowelled dialect words get a light pronunciation hint. */
-    private val egyptianHints = mapOf("مش" to "مِش", "فين" to "فِين", "ليه" to "لِيه", "إزاي" to "إِزَّاي")
+    /** Preserve the user's Egyptian wording. High-frequency unvowelled dialect words get light pronunciation hints. */
+    private val egyptianHints = mapOf(
+        "مش" to "مِش", "فين" to "فِين", "ليه" to "لِيه", "إزاي" to "إِزَّاي",
+        "إيه" to "إِيه", "كده" to "كِدَه", "كدا" to "كِدَا", "ده" to "دَه", "دي" to "دِي", "دول" to "دُول",
+        "عشان" to "عَشَان", "علشان" to "عَلَشَان", "دلوقتي" to "دِلْوَقْتِي", "دلوقت" to "دِلْوَقْت",
+        "عايز" to "عَايِز", "عايزة" to "عَايْزَة", "عايزين" to "عَايْزِين", "عاوز" to "عَاوِز",
+        "لسه" to "لِسَّه", "لسة" to "لِسَّة", "مفيش" to "مَفِيش", "مفيهاش" to "مَفِيهَاش",
+        "بتاع" to "بِتَاع", "بتاعة" to "بِتَاعِة", "بتوع" to "بِتُوع",
+        "إحنا" to "إِحْنَا", "هما" to "هُمَّا", "هم" to "هُمّ", "مين" to "مِين", "امتى" to "إِمْتَى", "إمتى" to "إِمْتَى",
+        "يلا" to "يَلَّا", "معلش" to "مَعْلِشّ", "برضو" to "بَرْضُو", "برضه" to "بَرْضُه",
+        "أوي" to "أَوِي", "قوي" to "أَوِي", "خالص" to "خَالِص", "طيب" to "طَيِّب",
+        "يعني" to "يَعْنِي", "بجد" to "بِجَدّ", "أصلا" to "أَصْلاً", "أصلاً" to "أَصْلاً",
+        "خلاص" to "خَلَاص", "تاني" to "تَانِي", "كمان" to "كَمَان", "كفاية" to "كِفَايَة",
+        "لازم" to "لَازِم", "ممكن" to "مُمْكِن", "أكيد" to "أَكِيد", "طبعا" to "طَبْعاً", "طبعاً" to "طَبْعاً",
+        "شوية" to "شُوَيَّة", "كتير" to "كِتِير", "حاجة" to "حَاجَة", "معرفش" to "مَعْرَفْش",
+        "مقدرتش" to "مَقْدَرْتِش", "أصل" to "أَصْل", "بس" to "بَسّ", "اللي" to "الْلِي", "لما" to "لَمَّا",
+        "عادي" to "عَادِي", "ماشي" to "مَاشِي", "بص" to "بُصّ", "اسمع" to "اِسْمَع", "استنى" to "اِسْتَنَّى"
+    )
+    private val abbrMap = listOf(
+        Regex("""\bDr\.\s*""", RegexOption.IGNORE_CASE) to "دكتور ",
+        Regex("""\bMr\.\s*""", RegexOption.IGNORE_CASE) to "مستر ",
+        Regex("""\bMrs\.\s*""", RegexOption.IGNORE_CASE) to "مسز ",
+        Regex("""\bOK\b""", RegexOption.IGNORE_CASE) to "أوكي"
+    )
     private val word = Regex("[\\p{L}\\p{M}]+")
     internal fun arabicForSpeech(text: String): String {
-        val clean = text.replace("ـ", "").filterNot { Character.getType(it) == Character.FORMAT.toInt() }
+        var clean = text.replace("ـ", "").filterNot { Character.getType(it) == Character.FORMAT.toInt() }
             .replace('؟', '?').replace('؛', ';').replace('،', ',')
+        for ((rx, rep) in abbrMap) clean = rx.replace(clean, rep)
         return word.replace(clean) { m -> egyptianHints[m.value] ?: m.value }
     }
 
