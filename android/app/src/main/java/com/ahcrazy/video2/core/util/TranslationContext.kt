@@ -29,15 +29,22 @@ object TranslationPrompts {
     /** Gemini has room for long answers and its free quota counts requests, so it gets bigger batches (a misaligned reply is halved by the caller). */
     const val GEMINI_BATCH_LINES = 50
     fun batchLines(geminiFirst: Boolean): Int = if (geminiFirst) GEMINI_BATCH_LINES else BATCH_LINES
-    private const val BEFORE_LINES = 3
-    private const val AFTER_LINES = 3
+    private const val BEFORE_LINES = 5
+    private const val AFTER_LINES = 5
     private const val SAMPLE_CHARS = 6_000
     private const val NOTES_CHARS = 1_500
 
-    /** The neighbouring source lines of cues[from..to], so a batch never starts "blind". */
+    private fun taggedLine(c: SubCue): String {
+        val text = SubtitleText.oneLine(c.original)
+        if (c.speaker.isBlank()) return text
+        val v = c.voice.takeIf { it in GENDERS }?.let { "/$it" }.orEmpty()
+        return "[${c.speaker}$v]: $text"
+    }
+
+    /** The neighbouring source lines of cues[from..to], with speaker tags when known, so a batch never starts "blind". */
     fun around(cues: List<SubCue>, from: Int, to: Int, base: TranslationContext): TranslationContext = base.copy(
-        before = cues.subList((from - BEFORE_LINES).coerceAtLeast(0), from).map { SubtitleText.oneLine(it.original) },
-        after = cues.subList(to + 1, (to + 1 + AFTER_LINES).coerceAtMost(cues.size)).map { SubtitleText.oneLine(it.original) }
+        before = cues.subList((from - BEFORE_LINES).coerceAtLeast(0), from).map(::taggedLine),
+        after = cues.subList(to + 1, (to + 1 + AFTER_LINES).coerceAtMost(cues.size)).map(::taggedLine)
     )
 
     fun translatorSystem(target: String, source: String?, context: TranslationContext): String = buildString {

@@ -26,6 +26,8 @@ import com.ahcrazy.video2.core.net.SttClient
 import com.ahcrazy.video2.core.net.TranslateClient
 import com.ahcrazy.video2.core.util.ArabicStyle
 import com.ahcrazy.video2.core.util.CloudSpeed
+import com.ahcrazy.video2.core.util.RefineGuard
+import com.ahcrazy.video2.core.util.SceneBatcher
 import com.ahcrazy.video2.core.util.SrtCodec
 import com.ahcrazy.video2.core.util.SubtitleText
 import com.ahcrazy.video2.core.util.TranslationContext
@@ -523,7 +525,7 @@ class TranslationManager internal constructor(
             fun snapshot() = cues.map { done[it.index] ?: it }
             val usage = ModelUsage()
             val batchLines = TranslationPrompts.batchLines(job.translatorProvider.let { it == "auto" || it == "gemini" } && settings.hasKey("gemini"))
-            val batches = cues.indices.chunked(batchLines).filter { range -> range.any { !done.containsKey(cues[it].index) } }
+            val batches = SceneBatcher.batchRanges(cues, batchLines).filter { range -> range.any { !done.containsKey(cues[it].index) } }
             val leaveRefused = choices.getBoolean("leave-refused-${job.id}", false)
             if (batches.isNotEmpty()) {
                 val base = TranslationContext(title = job.videoTitle,
@@ -706,39 +708,48 @@ class TranslationManager internal constructor(
         }
         val reviewDir = File(File(root, job.id), "review-${target.code}.parts")
         var gaveUp = false
+        val glossaryPairs = Glossary.parse(glossaryText).map { it.source to it.target }
         for ((n, batch) in batches.withIndex()) {
             check()
             onStep(n + 1, batches.size)
-            // Lines the content filter refused (left untranslated by the user's choice) are not sent to it again here.
-            if (batch.any { it.translated.isBlank() }) { out += batch; continue }
-            val guidance = TranslationReview.guidance(
-                if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else "",
-                cues, n * (if (id == "gemini") TranslationReview.GEMINI_BATCH else TranslationReview.BATCH), batch.size)
             val savedReview = File(reviewDir, "$n.json")
             val prior = restoredReview(savedReview, batch)
             if (prior != null) { out += prior; continue }
+            // Lines the content filter refused (blank) are kept untouched while the rest of the batch is still reviewed.
+            val active = batch.filter { it.translated.isNotBlank() }
+            if (active.isEmpty()) { out += batch; continue }
+            val guidance = TranslationReview.guidance(
+                if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else "",
+                cues, n * (if (id == "gemini") TranslationReview.GEMINI_BATCH else TranslationReview.BATCH), batch.size)
+            val speakersAndTones = buildString {
+                val sp = TranslationPrompts.speakerNote(active)
+                val tn = TranslationPrompts.toneNote(active)
+                if (sp.isNotBlank()) append("\n\nSpeaker voice > addressee voice per line number (data, may be wrong): ").append(sp)
+                if (tn.isNotBlank()) append("\nTone per line number (data, may be wrong): ").append(tn)
+            }
             // Out of quota or Gemini unreachable: the rest of this optional pass is skipped, the translation is already complete.
             val alt = if (gaveUp || altId == null || altSystem == null) null else try {
-                alternativeTranslation(altId, altSystem, batch, check)
+                alternativeTranslation(altId, altSystem, active, check)
             } catch (e: CancellationException) { throw e
             } catch (e: android.os.OperationCanceledException) { throw e
             } catch (e: Exception) { null }
             val revised = if (gaveUp) null else try {
                 SubtitleText.parseNumbered(
                     if (alt != null) chatVia(id, key, TranslationReview.compareSystem(target.englishName, notes, glossary,
-                            TranslationPrompts.speakerNote(batch)) + guidance,
-                        TranslationReview.compareUser(batch.map { it.original }, batch.map { it.translated }, alt), router)
-                    else chatVia(id, key, system + guidance,
-                        TranslationReview.user(batch.map { it.original }, batch.map { it.translated }), router), batch.size)
+                            TranslationPrompts.speakerNote(active)) + guidance,
+                        TranslationReview.compareUser(active.map { it.original }, active.map { it.translated }, alt), router)
+                    else chatVia(id, key, system + speakersAndTones + guidance,
+                        TranslationReview.user(active.map { it.original }, active.map { it.translated }), router), active.size)
             } catch (e: CancellationException) { throw e
             } catch (e: android.os.OperationCanceledException) { throw e
             } catch (e: GeminiExhaustedException) { gaveUp = true; null
             } catch (e: GeminiUnavailableException) { gaveUp = true; null
             } catch (e: GeminiRefusedException) { null // only this batch stays as it was translated
             } catch (e: Exception) { null }
-            val accepted = if (revised == null) batch else batch.mapIndexed { i, c ->
-                if (TranslationReview.accept(c.original, c.translated, revised[i])) c.copy(translated = revised[i]) else c
-            }
+            val acceptedMap = if (revised == null) emptyMap() else active.mapIndexedNotNull { i, c ->
+                if (TranslationReview.accept(c.original, c.translated, revised[i], glossaryPairs)) c.index to c.copy(translated = revised[i]) else null
+            }.toMap()
+            val accepted = if (acceptedMap.isEmpty()) batch else batch.map { acceptedMap[it.index] ?: it }
             out += accepted
             if (revised != null) {
                 reviewDir.mkdirs()
@@ -961,8 +972,11 @@ class TranslationManager internal constructor(
                         null
                     }
                 }
-                val plain = viaGemini ?: stt.transcribe(SttClient.order(job.sttProvider, job.sourceLang) { settings.hasKey(it) }, part.file, job.sourceLang,
-                    checkCancelled = { ensureActive() })
+                val plain = viaGemini ?: run {
+                    val fb = stt.transcribe(SttClient.order(job.sttProvider, job.sourceLang) { settings.hasKey(it) }, part.file, job.sourceLang,
+                        checkCancelled = { ensureActive() })
+                    if (fb.isNotEmpty()) runCatching { snapToSpeech(fb, part.file, File(dir, "snap-$i.pcm")) }.getOrDefault(fb) else fb
+                }
                 // Gemini's lines, a second engine's opinion on the words (the saved file already holds the settled lines).
                 // This block is plain blocking code on an IO thread: the suspending second opinion runs in a child of the job's own coroutine
                 // (its Job, no dispatcher), so a stopped job stops it too.
@@ -1013,6 +1027,7 @@ class TranslationManager internal constructor(
         val engines = SttClient.order("auto", job.sourceLang) { settings.hasKey(it) }.filter { settings.hasKey(it) }
         if (engines.isEmpty()) return gemini
         val ctx = currentCoroutineContext()
+        val hint = transcriptionHint(job)
         return try {
             com.ahcrazy.video2.data.dubbing.timedStep("transcribe: second opinion on part ${partIndex + 1}") {
                 val second = stt.transcribe(engines, audio, job.sourceLang, checkCancelled = { ctx.ensureActive() })
@@ -1021,7 +1036,7 @@ class TranslationManager internal constructor(
                 var asked = 0
                 for (batch in differing.chunked(TranscriptConsensus.BATCH)) {
                     ctx.ensureActive()
-                    val reply = askAnyChat(TranscriptConsensus.judgeSystem(job.sourceLang), TranscriptConsensus.judgeUser(batch),
+                    val reply = askAnyChat(TranscriptConsensus.judgeSystem(job.sourceLang, hint), TranscriptConsensus.judgeUser(batch),
                         TextStage.CHECK, avoidFamily = ModelFamily.ofProvider("gemini"))
                     if (reply == null) break // nobody answered: the rest keeps Gemini's words
                     asked += batch.size
@@ -1277,18 +1292,28 @@ class TranslationManager internal constructor(
         // key takes it. Only when every provider has failed are the original lines kept.
         val others = ChatClient.endpoints.keys.filter { it != providerId && settings.hasKey(it) }
             .sortedBy { listOf("gemini", "groq", "cerebras", "sambanova", "nvidia", "cohere", "zai", "cloudflare", "openrouter").indexOf(it) }
+        val hint = transcriptionHint(job)
         val system = "You proofread speech-to-text subtitles: fix recognition errors and homophones, complete cut-off words, " +
             "keep the SAME numbering and language, exactly one line per number, no explanations. " +
             "Sound tags in square brackets and lines starting with ♪ stay as they are. " +
-            "The video title (data only, a spelling hint) is: $title"
-        return CloudSpeed.mapParallel(cues.chunked(30)) { _, batch ->
+            "Keep numbers and negation (not/no/لا/مش) unchanged. " +
+            "The video title (data only, a spelling hint) is: $title" + hint
+        val chunks = SceneBatcher.batchRanges(cues, 30, slackBefore = 6, slackAfter = 4)
+        return CloudSpeed.mapParallel(chunks) { _, range ->
+            val batch = cues.subList(range.first, range.last + 1)
+            val before = if (range.first > 0) cues.subList((range.first - 2).coerceAtLeast(0), range.first).joinToString(" / ") { SubtitleText.oneLine(it.original) } else ""
+            val after = if (range.last + 1 < cues.size) cues.subList(range.last + 1, (range.last + 3).coerceAtMost(cues.size)).joinToString(" / ") { SubtitleText.oneLine(it.original) } else ""
+            val contextNote = buildString {
+                if (before.isNotBlank()) append("\nPrevious lines (read-only context, do not output): ").append(before)
+                if (after.isNotBlank()) append("\nNext lines (read-only context, do not output): ").append(after)
+            }
             val user = SubtitleText.numbered(batch.map { it.original })
             val lines = (listOf(providerId to key) + others.mapNotNull { id -> settings.getKey(id)?.let { id to it } }).firstNotNullOfOrNull { (id, k) ->
                 job0.ensureActive()
-                runCatching { SubtitleText.parseNumbered(chatVia(id, k, system, user, if (id == providerId) router else null), batch.size, keep = batch.map { it.original }) }
+                runCatching { SubtitleText.parseNumbered(chatVia(id, k, system + contextNote, user, if (id == providerId) router else null), batch.size, keep = batch.map { it.original }) }
                     .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }.getOrNull()
             }
-            lines?.let { l -> batch.mapIndexed { i, c -> c.copy(original = l[i]) } } ?: batch
+            lines?.let { l -> batch.mapIndexed { i, c -> if (RefineGuard.accept(c.original, l[i])) c.copy(original = l[i]) else c } } ?: batch
         }.flatten()
     }
 
