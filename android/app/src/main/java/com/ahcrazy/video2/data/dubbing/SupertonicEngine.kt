@@ -87,13 +87,14 @@ internal class SupertonicEngine(context: Context, private val level: Int = 0) : 
                 check()
                 val samples = (seconds * rate).toInt().coerceIn(1, rate * 60)
                 val frames = (samples + chunk - 1) / chunk
-                val random = java.util.Random()
+                val random = java.util.Random(seedFor(voice, prepared))
+                val runSteps = adaptiveSteps(seconds.toDouble(), steps)
                 var latent = FloatArray(latentDim * frames) { random.nextGaussian().toFloat() }
                 encoder.run(mapOf("text_ids" to textIds, "style_ttl" to ttl, "text_mask" to textMask)).use { encoded ->
                     val embedding = encoded[0] as OnnxTensor
                     floats(FloatArray(frames) { 1f }, 1, 1, frames.toLong()).use { latentMask ->
-                        floats(floatArrayOf(steps.toFloat()), 1).use { total ->
-                            for (step in 0 until steps) {
+                        floats(floatArrayOf(runSteps.toFloat()), 1).use { total ->
+                            for (step in 0 until runSteps) {
                                 check()
                                 floats(latent, 1, latentDim.toLong(), frames.toLong()).use { noisy ->
                                     floats(floatArrayOf(step.toFloat()), 1).use { current ->
@@ -126,6 +127,18 @@ internal class SupertonicEngine(context: Context, private val level: Int = 0) : 
         // The lazy sessions cannot be reopened: an engine is used for one dub and then dropped.
         opened.forEach { runCatching { it.close() } }
         opened.clear()
+    }
+
+    companion object {
+        internal fun seedFor(voice: String, text: String): Long =
+            (voice.hashCode().toLong() shl 32) xor (text.hashCode().toLong() and 0xffff_ffffL)
+
+        internal fun adaptiveSteps(seconds: Double, baseSteps: Int = 8): Int = when {
+            baseSteps < 4 -> baseSteps
+            seconds < 1.2 -> minOf(baseSteps, 6)
+            seconds > 3.5 -> maxOf(baseSteps, 10)
+            else -> baseSteps
+        }
     }
 }
 

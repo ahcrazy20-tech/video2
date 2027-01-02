@@ -357,8 +357,13 @@ private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection:
                     val merged = try { neural(phrasing) }
                         catch (e: DubFailure) { if (e.issue != DubIssue.CUE_TOO_LONG && e.issue != DubIssue.SYNTHESIS) throw e; null }
                     val grouped = phrasing.members.values.filter { it.size > 1 }.flatten().toSet()
-                    if (merged != null && (merged.skipped + merged.unspoken).none { it in grouped }) merged
-                    else {
+                    val badInMerged = if (merged == null) emptySet() else (merged.skipped + merged.unspoken).filter { it in grouped }.toSet()
+                    if (merged != null && badInMerged.isEmpty()) merged
+                    else if (badInMerged.isNotEmpty()) {
+                        val partial = phrasing.splitFailed(badInMerged, plan)
+                        DiagLog.log("dub", "local neural phrasing: splitting only failed phrase(s) (${badInMerged.size} cues), keeping the rest merged")
+                        neural(partial)
+                    } else {
                         DiagLog.log("dub", "local neural phrasing: a combined phrase did not fit; retrying individual cues")
                         neural(LocalNeuralPhrasing.build(plan, null))
                     }
