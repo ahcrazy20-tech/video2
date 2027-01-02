@@ -81,4 +81,25 @@ class SpeakerUnifyTest {
         val people = unifySpeakerLabels(cues).map { it.speaker }.toSet()
         assertEquals(setOf("male#1", "male#2", "female#1"), people)
     }
+
+    @Test fun embeddingsKeepSpeakerIdentityEvenWhenTalkDurationFlipsBetweenParts() {
+        val cues = listOf(
+            // part 0: hero speaks 100 s, friend speaks 20 s
+            cue(0, 0.0, 100.0, "p0:Speaker_1", "male"),
+            cue(1, 100.0, 120.0, "p0:Speaker_2", "male"),
+            // part 1: friend speaks 100 s, hero speaks only 15 s
+            cue(2, 900.0, 1000.0, "p1:Speaker_1", "male"),
+            cue(3, 1000.0, 1015.0, "p1:Speaker_2", "male")
+        )
+        val embeddings = mapOf(
+            "p0:Speaker_1" to floatArrayOf(1f, 0f, 0f),
+            "p0:Speaker_2" to floatArrayOf(0f, 1f, 0f),
+            "p1:Speaker_1" to floatArrayOf(0.05f, 0.99f, 0f), // friend
+            "p1:Speaker_2" to floatArrayOf(0.98f, 0.04f, 0f)  // hero
+        )
+        val out = unifySpeakerLabels(cues, embeddings)
+        assertEquals(out[0].speaker, out[3].speaker) // hero matches hero
+        assertEquals(out[1].speaker, out[2].speaker) // friend matches friend
+        assertNotEquals(out[0].speaker, out[1].speaker)
+    }
 }

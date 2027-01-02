@@ -56,7 +56,10 @@ internal object SpeakerDiarizer {
                 embeddings.add(if (i >= MAX_CLIPS || count < MIN_SAMPLES) null else remote.embed(readPcm16(pcm, from, count), job::ensureActive))
                 if (i == 0 || (i + 1) % 10 == 0 || i + 1 == lines.size) progress(i + 1, lines.size)
             }
-            val who = SpeakerCluster.assign(embeddings, weights)
+            val texts = lines.map { it.text }
+            val starts = lines.map { it.start.toDouble() / DUB_SAMPLE_RATE }
+            val ends = lines.map { it.end.toDouble() / DUB_SAMPLE_RATE }
+            val who = SpeakerCluster.assign(embeddings, weights, texts = texts, starts = starts, ends = ends)
             if (who.all { it < 0 }) return@withContext false
             onUncertain(lines.indices.filter { embeddings[it] == null }.map { lines[it].number }.toSet())
             val genders = genders(pcm, lines, who, job::ensureActive)
