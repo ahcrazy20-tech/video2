@@ -1,6 +1,7 @@
 package com.ahcrazy.video2.data.offline
 
 import com.ahcrazy.video2.core.model.SubCue
+import com.ahcrazy.video2.core.util.GlossaryEntry
 import java.util.Locale
 
 // Official Hy-MT2-supported ISO codes also used by Whisper (plus legacy aliases).
@@ -108,7 +109,27 @@ internal fun translationBatch(cues: List<SubCue>, start: Int, final: Boolean, mo
     return cues.subList(start, end)
 }
 
-internal data class SubtitleContext(val before: List<String> = emptyList(), val after: List<String> = emptyList()) {
+internal fun filterGlossaryForBatch(entries: List<GlossaryEntry>, lines: List<String>, maxChars: Int = 360): String {
+    if (entries.isEmpty() || lines.isEmpty()) return ""
+    val haystack = lines.joinToString("\n").lowercase(Locale.ROOT)
+    val out = ArrayList<String>()
+    var len = 0
+    for (e in entries) {
+        if (e.source.length < 2 || !haystack.contains(e.source.lowercase(Locale.ROOT))) continue
+        val row = "${e.source} = ${e.target}"
+        if (len + row.length + 1 > maxChars) break
+        out.add(row)
+        len += row.length + 1
+    }
+    return out.joinToString("\n")
+}
+
+internal data class SubtitleContext(
+    val before: List<String> = emptyList(),
+    val after: List<String> = emptyList(),
+    val glossary: String = "",
+    val memory: List<Pair<String, String>> = emptyList()
+) {
     fun background(): String {
         fun excerpt(lines: List<String>, beforeSource: Boolean): String =
             lines.joinToString(" ").replace(SUBTITLE_DELIMITER, " ").replace(WHITESPACE, " ").trim()
@@ -119,25 +140,44 @@ internal data class SubtitleContext(val before: List<String> = emptyList(), val 
                 }
         val preceding = excerpt(before, true)
         val following = excerpt(after, false)
-        return listOfNotNull(preceding.takeIf { it.isNotEmpty() }?.let { "Previous lines: $it" },
-            following.takeIf { it.isNotEmpty() }?.let { "Following lines: $it" }).joinToString("\n")
+        val pairs = memory.takeLast(2).joinToString(" | ") { (s, t) ->
+            "${s.replace(WHITESPACE, " ").trim().take(70)} => ${t.replace(WHITESPACE, " ").trim().take(70)}"
+        }
+        return listOfNotNull(
+            glossary.takeIf { it.isNotBlank() }?.let { "Glossary (use consistently):\n$it" },
+            pairs.takeIf { it.isNotBlank() }?.let { "Recent translations: $it" },
+            preceding.takeIf { it.isNotEmpty() }?.let { "Previous lines: $it" },
+            following.takeIf { it.isNotEmpty() }?.let { "Following lines: $it" }
+        ).joinToString("\n")
     }
 }
 
-/** Context from both sides of a batch, but never reach across a long pause into a different scene. */
-internal fun contextForBatch(cues: List<SubCue>, start: Int, size: Int): SubtitleContext {
+/** Context from both sides of a batch, plus targeted glossary and rolling translations, never crossing a long pause. */
+internal fun contextForBatch(
+    cues: List<SubCue>,
+    start: Int,
+    size: Int,
+    glossaryEntries: List<GlossaryEntry> = emptyList(),
+    recentTranslated: List<SubCue> = emptyList()
+): SubtitleContext {
     val end = start + size
     val before = mutableListOf<String>()
+    val memory = mutableListOf<Pair<String, String>>()
     for (i in (start - 1) downTo (start - CONTEXT_LINES).coerceAtLeast(0)) {
         if (cues[i + 1].startSec - cues[i].endSec > SCENE_GAP_SECONDS) break
         before.add(cues[i].original)
+        val tr = recentTranslated.getOrNull(i)?.translated?.takeIf { it.isNotBlank() }
+            ?: cues[i].translated.takeIf { it.isNotBlank() }
+        if (tr != null) memory.add(cues[i].original to tr)
     }
     val after = mutableListOf<String>()
     for (i in end until (end + CONTEXT_LINES).coerceAtMost(cues.size)) {
         if (cues[i].startSec - cues[i - 1].endSec > SCENE_GAP_SECONDS) break
         after.add(cues[i].original)
     }
-    return SubtitleContext(before.asReversed(), after)
+    val batchLines = cues.subList(start, minOf(end, cues.size)).map { it.original }
+    val glossary = filterGlossaryForBatch(glossaryEntries, batchLines)
+    return SubtitleContext(before.asReversed(), after, glossary, memory.asReversed())
 }
 
 /** A compact translator sometimes repeatedly merges a larger group. Skip that size for a few
