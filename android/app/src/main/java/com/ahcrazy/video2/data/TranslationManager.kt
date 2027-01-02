@@ -774,16 +774,24 @@ class TranslationManager internal constructor(
      * so this step never fails the job. Lines with no translation at all (refused by Google's filter) are never sent again.
      */
     private fun repairTranslation(job: TranslationJob, cues: List<SubCue>, target: SubLang, check: () -> Unit = {}): List<SubCue> {
-        val defects = TranslationRepair.defects(cues, target.code)
+        val untranslated = TranslationRepair.defects(cues, target.code).toSet()
+        val glossaryEntries = Glossary.parse(glossaryText)
+        val egyptian = target == SubLang.AR && ArabicStyle.of(job.arabicStyle) == ArabicStyle.EGYPTIAN
+        val consistency = com.ahcrazy.video2.core.util.TranslationConsistency.check(cues, glossaryEntries, egyptian)
+        val indexToPos = cues.indices.associateBy { cues[it].index }
+        val consistencyPos = consistency.keys.mapNotNull { indexToPos[it] }.toSet()
+        val defects = (untranslated + consistencyPos).sorted()
         if (defects.isEmpty()) return cues
         val (id, key) = chatProvider(job.translatorProvider) ?: return cues
         val router = if (id == "gemini") translator.geminiRouter(geminiHealth, check = check, stage = UsageStage.REVIEW, maxWaitMs = 25_000L) else null
         val notesFile = File(File(root, job.id), "notes-${target.code}.txt")
+        val extraNote = if (consistencyPos.isEmpty()) "" else
+            "\nAlso fix any line that contradicts negation (no/not/لا/مش), drops a required glossary term, or uses heavy formal Arabic when colloquial Egyptian was requested."
         val system = TranslationPrompts.translatorSystem(target.englishName,
             SubLang.of(job.sourceLang).takeUnless { it == SubLang.AUTO }?.englishName,
             TranslationContext(title = job.videoTitle, notes = if (notesFile.isFile) notesFile.readText() else "",
                 style = if (target == SubLang.AR) ArabicStyle.of(job.arabicStyle).instruction else "",
-                glossary = Glossary.forPrompt(glossaryText, target.code))) + TranslationRepair.systemNote(target.englishName)
+                glossary = Glossary.forPrompt(glossaryText, target.code))) + TranslationRepair.systemNote(target.englishName) + extraNote
         val wanted = defects.toSet()
         val out = cues.toMutableList()
         var fixed = 0
@@ -801,13 +809,22 @@ class TranslationManager internal constructor(
             if (reply == null) continue
             positions.forEachIndexed { n, p ->
                 val c = cues[p]
-                if (p in wanted && TranslationRepair.accept(c.original, c.translated, reply[n], target.code)) {
-                    out[p] = c.copy(translated = reply[n].trim())
+                if (p !in wanted) return@forEachIndexed
+                val candidate = reply[n].trim()
+                val ok = if (p in untranslated) {
+                    TranslationRepair.accept(c.original, c.translated, candidate, target.code)
+                } else {
+                    candidate.isNotEmpty() && candidate != c.translated.trim() &&
+                        !com.ahcrazy.video2.core.util.QualityScore.translationDefect(c.original, candidate, target.code) &&
+                        com.ahcrazy.video2.core.util.TranslationConsistency.check(listOf(c.copy(translated = candidate)), glossaryEntries, egyptian).isEmpty()
+                }
+                if (ok) {
+                    out[p] = c.copy(translated = candidate)
                     fixed++
                 }
             }
         }
-        DiagLog.log("translate", "repair: ${defects.size} lines were left untranslated, $fixed fixed in ${requests.size} requests")
+        DiagLog.log("translate", "repair: ${untranslated.size} untranslated, ${consistencyPos.size} consistency issues, $fixed fixed in ${requests.size} requests")
         return out
     }
 
@@ -1129,7 +1146,33 @@ class TranslationManager internal constructor(
                 out = ChunkSeams.apply(out, found, cut)
             }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
         }
-        for ((n, gap) in TranscriptGaps.find(cues, total).withIndex()) {
+        val gaps = runCatching {
+            val partMasks = parts.mapIndexed { idx, part ->
+                val scratch = File(dir, "gap-vad-$idx.pcm")
+                val db = try { com.ahcrazy.video2.data.offline.partLoudnessDb(part.file, scratch, android.os.CancellationSignal()) }
+                finally { scratch.delete() }
+                part.offsetSec to com.ahcrazy.video2.core.util.TimingSnap.speechMask(db)
+            }
+            val valid = partMasks.mapNotNull { (off, m) -> m?.let { off to it } }
+            if (valid.size != parts.size) TranscriptGaps.find(cues, total) else {
+                val frameSec = com.ahcrazy.video2.core.util.TimingSnap.FRAME_SEC
+                val stitched = BooleanArray((total / frameSec).toInt().coerceAtLeast(1))
+                for ((off, mask) in valid) {
+                    val startFrame = (off / frameSec).toInt().coerceAtLeast(0)
+                    for (j in mask.indices) {
+                        val idx = startFrame + j
+                        if (idx < stitched.size) stitched[idx] = mask[j]
+                    }
+                }
+                val vadGaps = TranscriptGaps.findWithSpeech(cues, total, stitched, frameSec = frameSec, minGap = 12.0)
+                DiagLog.log("transcribe", "gaps: VAD kept ${vadGaps.size} speech gaps (min 12 s), skipped silent/music stretches")
+                vadGaps
+            }
+        }.getOrElse {
+            if (it is kotlin.coroutines.cancellation.CancellationException) throw it
+            TranscriptGaps.find(cues, total)
+        }
+        for ((n, gap) in gaps.withIndex()) {
             ensureActive()
             runCatching {
                 val from = (gap.startSec - TranscriptGaps.PAD_SEC).coerceAtLeast(0.0)
