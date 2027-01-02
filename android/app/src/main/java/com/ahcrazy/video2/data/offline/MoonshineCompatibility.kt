@@ -32,5 +32,5 @@ internal fun requireBundledMoonshineSupport() {
 internal fun chooseRapidWhisper(installedAndCompatible: (OfflineModel) -> Boolean): OfflineModel {
     val small = OfflineModel.WHISPER_SMALL_Q5
     if (installedAndCompatible(small)) return small
-    return OfflineModel.speechModels.firstOrNull { it != small && !it.isMoonshine && installedAndCompatible(it) } ?: small
+    return OfflineModel.speechModels.firstOrNull { it != small && !it.isMoonshine && !it.isQwen && installedAndCompatible(it) } ?: small
 }
