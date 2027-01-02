@@ -10,7 +10,8 @@ import com.ahcrazy.video2.core.util.SubtitleText
  */
 internal object DubScript {
     /** One line to adapt. [reference] is the source-language text of the same moment, when the video has it. */
-    data class Item(val index: Int, val text: String, val reference: String?, val maxChars: Int, val before: String?, val after: String?)
+    data class Item(val index: Int, val text: String, val reference: String?, val maxChars: Int,
+                    val before: String?, val after: String?, val speakerNote: String? = null)
 
     private val tagOnly = Regex("""^(\s*\[[^\]]*]\s*)+$""")
     private val tag = Regex("""\[[^\]]*]""")
@@ -21,12 +22,13 @@ internal object DubScript {
         return t.isNotEmpty() && '♪' !in t && '♫' !in t && !tagOnly.matches(t) && t.any { it.isLetter() }
     }
 
-    fun items(plan: DubPlan, references: List<String?>): List<Item> = plan.lines.mapIndexedNotNull { i, line ->
+    fun items(plan: DubPlan, references: List<String?>, speakerNotes: List<String?> = emptyList()): List<Item> = plan.lines.mapIndexedNotNull { i, line ->
         if (!isSpeech(line.text)) return@mapIndexedNotNull null
         val allowed = DubFit.allowedSeconds(plan, i)
         val limit = DubFit.maxChars(line.text, allowed)
         Item(i, line.text, references.getOrNull(i)?.takeIf { it.isNotBlank() }, limit,
-            plan.lines.getOrNull(i - 1)?.text, plan.lines.getOrNull(i + 1)?.text)
+            plan.lines.getOrNull(i - 1)?.text, plan.lines.getOrNull(i + 1)?.text,
+            speakerNotes.getOrNull(i)?.takeIf { it.isNotBlank() })
     }
 
     fun adaptSystem(language: String, dialectHint: String, background: String = "") =
@@ -49,8 +51,12 @@ internal object DubScript {
     fun adaptUser(batch: List<Item>): String = batch.mapIndexed { i, c -> "${i + 1}. [max ${c.maxChars}] ${SubtitleText.oneLine(c.text)}" + contextOf(c) }.joinToString("\n")
 
     private fun contextOf(c: Item): String {
-        val ctx = listOfNotNull(c.reference?.let { "source: ${SubtitleText.oneLine(it).take(140)}" },
-            c.before?.let { "before: ${SubtitleText.oneLine(it).take(100)}" }, c.after?.let { "after: ${SubtitleText.oneLine(it).take(100)}" }).joinToString(" | ")
+        val ctx = listOfNotNull(
+            c.speakerNote?.let { "speaker: ${SubtitleText.oneLine(it).take(60)}" },
+            c.reference?.let { "source: ${SubtitleText.oneLine(it).take(140)}" },
+            c.before?.let { "before: ${SubtitleText.oneLine(it).take(100)}" },
+            c.after?.let { "after: ${SubtitleText.oneLine(it).take(100)}" }
+        ).joinToString(" | ")
         return if (ctx.isNotEmpty()) "   ($ctx)" else ""
     }
 
