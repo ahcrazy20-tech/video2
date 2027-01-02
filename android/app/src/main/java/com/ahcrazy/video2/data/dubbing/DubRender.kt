@@ -85,7 +85,16 @@ private fun ShortArray.withoutEnginePadding(): ShortArray {
     // Strip only zeros, and keep a few ms either side to avoid shaving off quiet phonemes.
     val from = (first - DUB_SAMPLE_RATE / 125).coerceAtLeast(0)
     val to = (last + 1 + DUB_SAMPLE_RATE / 125).coerceAtMost(size)
-    return if (from == 0 && to == size) this else copyOfRange(from, to)
+    val trimmed = if (from == 0 && to == size) copyOf() else copyOfRange(from, to)
+    // Apply a subtle 6 ms micro-fade at both ends so concatenated dub lines never click or pop.
+    val fade = minOf((DUB_SAMPLE_RATE * 6) / 1000, trimmed.size / 2)
+    for (i in 0 until fade) {
+        val g = i.toFloat() / fade
+        trimmed[i] = (trimmed[i] * g).toInt().toShort()
+        val j = trimmed.size - 1 - i
+        trimmed[j] = (trimmed[j] * g).toInt().toShort()
+    }
+    return trimmed
 }
 
 private class SonicScratch {
@@ -212,8 +221,8 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
                     DiagLog.log("dub", "render: line ${line.number} came back silent, left unspoken")
                     progress(i + 1, plan.lines.size); return@forEachIndexed
                 }
-                // Every voice at the same speech level (part of the cinematic switch); the acting gain below is then relative to it.
-                val speech = if (cinematic.isNotEmpty()) DubLevel.apply(prepared) else prepared
+                // Every voice at the same speech level so mixed engines (Gemini, Live, Azure, Edge, Groq) sound seamless together.
+                val speech = DubLevel.apply(prepared)
                 val next = plan.lines.getOrNull(i + 1)?.start ?: plan.frames
                 val endWithGap = if (reservedEnd <= line.end) {
                     minOf(next, plan.frames, line.end + MAX_GAP_FRAMES).coerceAtLeast(line.end)
