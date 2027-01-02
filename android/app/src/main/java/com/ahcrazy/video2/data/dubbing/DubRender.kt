@@ -88,15 +88,24 @@ private fun ShortArray.withoutEnginePadding(): ShortArray {
     return if (from == 0 && to == size) this else copyOfRange(from, to)
 }
 
+private class SonicScratch {
+    val processor = SonicAudioProcessor()
+    val input: ByteBuffer = ByteBuffer.allocate(16_384).order(ByteOrder.nativeOrder())
+    val buffer = ByteArray(16_384)
+}
+
+private val sonicScratch = ThreadLocal.withInitial { SonicScratch() }
+
 private fun sonic(samples: ShortArray, rate: Int, speed: Float, check: () -> Unit): ShortArray {
     if (rate == DUB_SAMPLE_RATE && speed == 1f) return samples
-    val sonic = SonicAudioProcessor()
+    val scratch = sonicScratch.get()!!
+    val sonic = scratch.processor
     sonic.setOutputSampleRateHz(DUB_SAMPLE_RATE)
     sonic.setSpeed(speed)
     sonic.configure(AudioProcessor.AudioFormat(rate, 1, C.ENCODING_PCM_16BIT))
     sonic.flush()
-    val input = ByteBuffer.allocate(16_384).order(ByteOrder.nativeOrder())
-    val buffer = ByteArray(16_384)
+    val input = scratch.input
+    val buffer = scratch.buffer
     val result = ByteArrayOutputStream(((samples.size * (DUB_SAMPLE_RATE.toDouble() / rate) / speed) * 2).toInt().coerceAtLeast(16))
     fun drain() {
         val raw = sonic.output

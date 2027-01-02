@@ -33,6 +33,10 @@ import com.ahcrazy.video2.data.dubbing.DubBgProgress
 import com.ahcrazy.video2.ui.components.GlassCard
 import com.ahcrazy.video2.ui.theme.V2
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ahcrazy.video2.Video2Application
+import com.ahcrazy.video2.data.dubbing.DubBackground
+
 internal fun phaseLabel(phase: TranslationPhase, ar: Boolean): String = when (phase) {
     TranslationPhase.QUEUED -> if (ar) "في الانتظار" else "Queued"
     TranslationPhase.PREPARING -> if (ar) "بيجهّز" else "Preparing"
@@ -46,6 +50,23 @@ internal fun phaseLabel(phase: TranslationPhase, ar: Boolean): String = when (ph
 
 internal fun isActive(job: TranslationJob) = job.phase in setOf(TranslationPhase.QUEUED, TranslationPhase.PREPARING,
     TranslationPhase.EXTRACTING, TranslationPhase.TRANSCRIBING, TranslationPhase.REFINING, TranslationPhase.TRANSLATING, TranslationPhase.SAVING)
+
+/**
+ * Self-contained home strip that collects live download/translation/dub progress locally,
+ * so high-frequency progress ticks only recompose this strip and never the whole LibraryScreen.
+ */
+@Composable
+internal fun HomeLiveSection(
+    app: Video2Application, ar: Boolean, videos: List<SavedVideo>,
+    onPlay: (SavedVideo) -> Unit, onTranslate: (SavedVideo) -> Unit,
+    onOpenDownloads: () -> Unit, onDub: (SavedVideo) -> Unit
+) {
+    val liveDownloads by app.downloads.jobs.collectAsStateWithLifecycle()
+    val liveTranslations by app.translations.jobs.collectAsStateWithLifecycle()
+    val runningDubs by DubBackground.running.collectAsStateWithLifecycle()
+    val dubProgress by DubBackground.progress.collectAsStateWithLifecycle()
+    HomeLive(ar, videos, onPlay, onTranslate, onOpenDownloads, liveDownloads, liveTranslations, runningDubs, dubProgress, onDub)
+}
 
 /** Home strip at the top of the library: what is running right now, and the latest dubbed videos to jump straight into. */
 @Composable
