@@ -55,7 +55,6 @@ class Video2Application : Application() {
         if (isVoiceProcess()) return
         com.ahcrazy.video2.data.PerfTrace.mark("application")
         com.ahcrazy.video2.data.DiagLog.init(this)
-        Thread { runCatching { com.ahcrazy.video2.data.CrashTrail.report(this) } }.start()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching { com.ahcrazy.video2.data.DiagLog.log("crash", "uncaught on ${thread.name}", error) }
@@ -65,13 +64,6 @@ class Video2Application : Application() {
         settings = AppSettings(this)
         com.ahcrazy.video2.data.ExtraModels.load(this)
         com.ahcrazy.video2.data.ModelDiscovery.load(this)
-        Thread {
-            runCatching { com.ahcrazy.video2.data.ExtraModels.probeIfDue(this, settings) }
-            runCatching { com.ahcrazy.video2.data.ModelDiscovery.refreshIfDue(this, settings) }
-            runCatching { com.ahcrazy.video2.data.KeyDoctor.refreshIfDue(this, settings) }
-        }.start()
-        // Opening the encrypted key store takes a noticeable moment: keep it off the main thread so the app opens faster.
-        Thread { runCatching { settings.purgeRetiredKeys() } }.start()
         com.ahcrazy.video2.core.net.UsageLedgers.shared = com.ahcrazy.video2.core.net.UsageLedger(
             getSharedPreferences("gemini-usage", MODE_PRIVATE)).also { ledger ->
             // Keys a key test found in the same Google project share one quota, so a spent model is spent for all of them.
@@ -81,17 +73,27 @@ class Video2Application : Application() {
                 if (project == null) listOf(slot) else AppSettings.geminiSlots.filter { tests.load(it)?.project == project }
             }
         }
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
-            if (runCatching { settings.dailyUsageReport.first() }.getOrDefault(true)) com.ahcrazy.video2.data.UsageReportScheduler.schedule(this@Video2Application)
-        }
-        Thread { runCatching { com.ahcrazy.video2.data.follow.ShowFollow.schedule(this) } }.start()
         com.ahcrazy.video2.core.dubbing.Pronunciation.load(getSharedPreferences("dub-pron", MODE_PRIVATE).getString("text", "").orEmpty())
         library = LibraryStore(this)
         downloads = DownloadManager(this, library, downloadCooldowns)
         translations = TranslationManager(this, library, settings, offlineModels, offlineWork)
         magic = MagicSearchRepository()
         videoNotes.start()
-        Thread { runCatching { com.ahcrazy.video2.data.CrashReports.uploadPending(this, settings) } }.start()
+        // Run non-urgent startup checks together off the main thread after first frame settles, instead of spawning 6 raw threads at once.
+        val startupScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+        startupScope.launch {
+            kotlinx.coroutines.delay(2_500L)
+            runCatching { com.ahcrazy.video2.data.CrashTrail.report(this@Video2Application) }
+            runCatching { settings.purgeRetiredKeys() }
+            if (runCatching { settings.dailyUsageReport.first() }.getOrDefault(true)) {
+                runCatching { com.ahcrazy.video2.data.UsageReportScheduler.schedule(this@Video2Application) }
+            }
+            runCatching { com.ahcrazy.video2.data.follow.ShowFollow.schedule(this@Video2Application) }
+            runCatching { com.ahcrazy.video2.data.CrashReports.uploadPending(this@Video2Application, settings) }
+            runCatching { com.ahcrazy.video2.data.ExtraModels.probeIfDue(this@Video2Application, settings) }
+            runCatching { com.ahcrazy.video2.data.ModelDiscovery.refreshIfDue(this@Video2Application, settings) }
+            runCatching { com.ahcrazy.video2.data.KeyDoctor.refreshIfDue(this@Video2Application, settings) }
+        }
         // Rich "finished" notifications for translations (when the app is in the background).
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch {
             var seen = emptyMap<String, com.ahcrazy.video2.core.model.TranslationJob>()

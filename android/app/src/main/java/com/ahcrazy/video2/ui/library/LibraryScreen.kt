@@ -88,10 +88,6 @@ fun LibraryScreen(
     val library = app.library
     val videos by library.videos.collectAsStateWithLifecycle()
     val folders by library.folders.collectAsStateWithLifecycle()
-    val liveDownloads by app.downloads.jobs.collectAsStateWithLifecycle()
-    val liveTranslations by app.translations.jobs.collectAsStateWithLifecycle()
-    val runningDubs by com.ahcrazy.video2.data.dubbing.DubBackground.running.collectAsStateWithLifecycle()
-    val dubProgress by com.ahcrazy.video2.data.dubbing.DubBackground.progress.collectAsStateWithLifecycle()
     val digests by app.videoNotes.notes.collectAsStateWithLifecycle()
     val digestBusy by app.videoNotes.busy.collectAsStateWithLifecycle()
     val digestError by app.videoNotes.error.collectAsStateWithLifecycle()
@@ -271,7 +267,7 @@ fun LibraryScreen(
                 }
             }
             if (term.isEmpty() && folderFilter == null && !audioOnly) item("home-live") {
-                HomeLive(ar, videos, onPlay, onTranslate, onOpenDownloads, liveDownloads, liveTranslations, runningDubs, dubProgress, onDub)
+                HomeLiveSection(app, ar, videos, onPlay, onTranslate, onOpenDownloads, onDub)
             }
             if (featured != null) item("resume") {
                 Text(L10n.t(lang, "lib.continue"), style = MaterialTheme.typography.titleLarge,

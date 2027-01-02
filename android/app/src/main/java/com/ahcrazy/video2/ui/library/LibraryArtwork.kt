@@ -56,24 +56,37 @@ private object LibraryFrames {
         override fun sizeOf(key: ArtKey, value: LibraryArtwork) = maxOf(1024, value.frame?.allocationByteCount ?: 0)
     }
 
-    fun read(request: ArtworkRequest): LibraryArtwork {
+    private fun diskThumb(cacheDir: File?, path: String, length: Long, changed: Long): File? {
+        if (cacheDir == null) return null
+        val key = "${path}|${length}|${changed}".hashCode().toUInt().toString(16)
+        return File(cacheDir, "$key.jpg")
+    }
+
+    fun read(request: ArtworkRequest, thumbCacheDir: File? = null): LibraryArtwork {
         val file = File(request.path)
         val thumb = request.thumb?.let(::File)?.takeIf { it.isAbsolute && it.isFile }
         if (!file.isAbsolute || !file.isFile || file.extension.lowercase() in setOf("m3u8", "mpd")) {
             return LibraryArtwork(file = thumb)
         }
-        val key = ArtKey(request, file.length(), file.lastModified(), thumb?.lastModified() ?: -1L)
+        val length = file.length()
+        val changed = file.lastModified()
+        val key = ArtKey(request, length, changed, thumb?.lastModified() ?: -1L)
         cache.get(key)?.let { return it }
-        val info = if (thumb != null && !request.readDuration) LibraryArtwork(file = thumb) else {
+        val cachedThumb = if (thumb == null) diskThumb(thumbCacheDir, file.absolutePath, length, changed) else null
+        val diskHit = cachedThumb?.takeIf { it.isFile && it.length() > 0L }
+        val info = if (thumb != null && !request.readDuration) LibraryArtwork(file = thumb)
+        else if (diskHit != null && !request.readDuration) LibraryArtwork(file = diskHit)
+        else {
             var duration: Double? = null
             var frame: Bitmap? = null
+            var savedFile: File? = thumb ?: diskHit
             try {
                 val reader = MediaMetadataRetriever()
                 try {
                     reader.setDataSource(file.absolutePath)
                     duration = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                         ?.toLongOrNull()?.takeIf { it > 0 }?.div(1000.0)
-                    if (thumb == null && reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes") {
+                    if (savedFile == null && reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes") {
                         val at = (duration?.times(160_000)?.toLong() ?: 0L).coerceIn(0L, 2_000_000L)
                         frame = if (Build.VERSION.SDK_INT >= 27) {
                             reader.getScaledFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 640, 384)
@@ -87,12 +100,20 @@ private object LibraryFrames {
                                     (full.height * scale).toInt().coerceAtLeast(1), true).also { if (it !== full) full.recycle() }
                             } else null
                         }
+                        if (frame != null && cachedThumb != null) {
+                            runCatching {
+                                cachedThumb.parentFile?.mkdirs()
+                                val tmp = File(cachedThumb.parentFile, "${cachedThumb.name}.tmp")
+                                tmp.outputStream().use { out -> frame!!.compress(Bitmap.CompressFormat.JPEG, 82, out) }
+                                if (tmp.renameTo(cachedThumb)) savedFile = cachedThumb else tmp.delete()
+                            }
+                        }
                     }
                 } finally { reader.release() }
             } catch (_: Exception) {
                 // Unsupported or missing files keep their media glyph, never a network image.
             }
-            LibraryArtwork(thumb, frame, duration)
+            LibraryArtwork(savedFile, frame, duration)
         }
         cache.put(key, info)
         return info
@@ -101,12 +122,14 @@ private object LibraryFrames {
 
 @Composable
 internal fun libraryArtwork(video: SavedVideo): State<LibraryArtwork> {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val thumbCacheDir = remember(ctx) { File(ctx.cacheDir, "video-thumbs") }
     val request = ArtworkRequest(video.localPath, video.thumbnailPath, video.durationSec?.let { it.isFinite() && it > 0 } != true)
     return produceState(LibraryArtwork(), request, video.kind) {
         value = withContext(LibraryFrames.io) {
             if (video.kind == MediaKind.HLS || video.kind == MediaKind.DASH) {
                 LibraryArtwork(file = request.thumb?.let(::File)?.takeIf { it.isAbsolute && it.isFile })
-            } else LibraryFrames.read(request)
+            } else LibraryFrames.read(request, thumbCacheDir)
         }
     }
 }

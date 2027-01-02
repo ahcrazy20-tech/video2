@@ -399,11 +399,14 @@ fun PlayerScreen(
         }
     }
     val spokenRanges = remember(video?.dubbedInfo, cues) { duckRanges(video?.dubbedInfo, cues)?.let(::SpeechIndex) }
-    LaunchedEffect(player, playback.playing, playback.buffering, spokenRanges, dubOn, rate) {
+    LaunchedEffect(player, playback.playing, playback.buffering, spokenRanges, dubOn, rate, visible) {
         if (!playback.playing && !playback.buffering) return@LaunchedEffect
         while (true) {
             position = player.currentPosition
-            buffered = player.bufferedPosition
+            if (visible || playback.buffering) {
+                val nextBuffered = player.bufferedPosition
+                if (nextBuffered != buffered) buffered = nextBuffered
+            }
             delay(if (dubOn && playback.playing) spokenRanges?.nextTick(position, rate) ?: 250L else 250L)
         }
     }
@@ -529,47 +532,47 @@ fun PlayerScreen(
         delay(4_000)
         com.ahcrazy.video2.data.DiagLog.log("player", "sound check: ${soundFlags.value} dubVolume=${dub.volume} originalVolume=${player.volume} musicVolume=${music?.volume}")
     }
-    LaunchedEffect(player, music, musicMode, playback.playing, rate) {
-        if (music == null) return@LaunchedEffect
-        if (!musicMode || !playback.playing) { music.pause(); return@LaunchedEffect }
-        music.setPlaybackSpeed(rate)
-        music.seekTo(player.currentPosition)
-        music.play()
-        var nudging = false
-        while (true) {
-            if (music.playerError != null) break
-            if (music.playbackState == Player.STATE_READY) {
-                nudging = followVideo(music, player.currentPosition, rate, nudging)
-            }
-            delay(100)
+    // Single coordinated follower loop for secondary audio tracks (music, narrator, dub) instead of 3 separate 100ms wakeups.
+    LaunchedEffect(player, music, musicMode, narrator, narrationOn, dub, dubActive, playback.playing, rate) {
+        val followMusic = music != null && musicMode && playback.playing
+        val followNarrator = narrator != null && narrationOn && playback.playing
+        val followDub = dub != null && dubActive && playback.playing
+        if (!followMusic) music?.pause()
+        if (!followNarrator) narrator?.pause()
+        if (!followDub) dub?.pause()
+        if (!followMusic && !followNarrator && !followDub) return@LaunchedEffect
+        val startPos = player.currentPosition
+        if (followMusic) {
+            if (music!!.playbackParameters.speed != rate) music.setPlaybackSpeed(rate)
+            if (!music.isPlaying) { music.seekTo(startPos); music.play() }
         }
-    }
-    LaunchedEffect(player, narrator, narrationOn, playback.playing, rate) {
-        if (narrator == null) return@LaunchedEffect
-        if (!narrationOn || !playback.playing) { narrator.pause(); return@LaunchedEffect }
-        narrator.setPlaybackSpeed(rate)
-        narrator.seekTo(player.currentPosition)
-        narrator.play()
-        var nudging = false
-        while (true) {
-            if (narrator.playerError != null) break
-            if (narrator.playbackState == Player.STATE_READY) {
-                nudging = followVideo(narrator, player.currentPosition, rate, nudging)
-            }
-            delay(100)
+        if (followNarrator) {
+            if (narrator!!.playbackParameters.speed != rate) narrator.setPlaybackSpeed(rate)
+            if (!narrator.isPlaying) { narrator.seekTo(startPos); narrator.play() }
         }
-    }
-    LaunchedEffect(player, dub, dubActive, playback.playing, rate) {
-        if (dub == null) return@LaunchedEffect
-        if (!dubActive || !playback.playing) { dub.pause(); return@LaunchedEffect }
-        dub.setPlaybackSpeed(rate)
-        dub.seekTo(player.currentPosition)
-        dub.play()
-        var nudging = false
-        while (true) {
-            if (dub.playerError != null) { dubOn = false; break }
-            if (dub.playbackState == Player.STATE_READY) {
-                nudging = followVideo(dub, player.currentPosition, rate, nudging)
+        if (followDub) {
+            if (dub!!.playbackParameters.speed != rate) dub.setPlaybackSpeed(rate)
+            if (!dub.isPlaying) { dub.seekTo(startPos); dub.play() }
+        }
+        var nudgingMusic = false
+        var nudgingNarrator = false
+        var nudgingDub = false
+        var musicLive = followMusic
+        var narratorLive = followNarrator
+        var dubLive = followDub
+        while (musicLive || narratorLive || dubLive) {
+            val now = player.currentPosition
+            if (musicLive) {
+                if (music!!.playerError != null) musicLive = false
+                else if (music.playbackState == Player.STATE_READY) nudgingMusic = followVideo(music, now, rate, nudgingMusic)
+            }
+            if (narratorLive) {
+                if (narrator!!.playerError != null) narratorLive = false
+                else if (narrator.playbackState == Player.STATE_READY) nudgingNarrator = followVideo(narrator, now, rate, nudgingNarrator)
+            }
+            if (dubLive) {
+                if (dub!!.playerError != null) { dubOn = false; dubLive = false }
+                else if (dub.playbackState == Player.STATE_READY) nudgingDub = followVideo(dub, now, rate, nudgingDub)
             }
             delay(100)
         }

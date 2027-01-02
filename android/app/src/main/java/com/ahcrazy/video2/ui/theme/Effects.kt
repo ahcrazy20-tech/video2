@@ -51,14 +51,15 @@ fun Modifier.pressScale(pressedScale: Float = .97f): Modifier = composed {
     var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (pressed) pressedScale else 1f,
         spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium), label = "press")
-    pointerInput(Unit) {
+    val watch = pointerInput(Unit) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false)
             pressed = true
             waitForUpOrCancellation()
             pressed = false
         }
-    }.graphicsLayer { scaleX = scale; scaleY = scale }
+    }
+    if (!pressed && scale == 1f) watch else watch.graphicsLayer { scaleX = scale; scaleY = scale }
 }
 
 /** Keys of list rows that already faded in during this run, so a row that scrolls out and back in does not fade in a second time. */
@@ -86,8 +87,10 @@ fun Modifier.appear(delayMillis: Int = 0, key: Any? = null): Modifier = composed
 /** Slides a whole screen up into place with a soft spring (like a full player sheet opening). Runs once per appearance. */
 fun Modifier.screenEnter(fade: Boolean = true): Modifier = composed {
     val progress = remember { Animatable(0f) }
+    val finished by remember(progress) { derivedStateOf { progress.value >= 1f && !progress.isRunning } }
     LaunchedEffect(Unit) { progress.animateTo(1f, spring(dampingRatio = .86f, stiffness = Spring.StiffnessMediumLow)) }
-    graphicsLayer {
+    if (finished) Modifier
+    else graphicsLayer {
         val p = progress.value
         if (fade) alpha = p.coerceIn(0f, 1f)
         translationY = (1f - p) * size.height * .07f
@@ -97,6 +100,17 @@ fun Modifier.screenEnter(fade: Boolean = true): Modifier = composed {
 /** Bouncing level bars (the "now playing" look). Static and low when [active] is false, so an idle screen draws nothing new. */
 @Composable
 fun EqualizerBars(active: Boolean, modifier: Modifier = Modifier, color: Color = V2.Accent, bars: Int = 4) {
+    if (!active) {
+        Canvas(modifier.height(16.dp).widthIn(min = (bars * 5).dp)) {
+            val gap = 2.dp.toPx()
+            val w = ((size.width - gap * (bars - 1)) / bars).coerceAtLeast(1f)
+            val h = size.height * .22f
+            for (i in 0 until bars) {
+                drawRoundRect(color, Offset(i * (w + gap), size.height - h), Size(w, h), CornerRadius(w / 2f))
+            }
+        }
+        return
+    }
     val transition = rememberInfiniteTransition(label = "eq")
     val levels = List(bars) { i ->
         transition.animateFloat(.25f, 1f,
@@ -106,7 +120,7 @@ fun EqualizerBars(active: Boolean, modifier: Modifier = Modifier, color: Color =
         val gap = 2.dp.toPx()
         val w = ((size.width - gap * (bars - 1)) / bars).coerceAtLeast(1f)
         levels.forEachIndexed { i, level ->
-            val h = size.height * (if (active) level.value else .22f)
+            val h = size.height * level.value
             val x = i * (w + gap)
             drawRoundRect(color, Offset(x, size.height - h), Size(w, h), CornerRadius(w / 2f))
         }
