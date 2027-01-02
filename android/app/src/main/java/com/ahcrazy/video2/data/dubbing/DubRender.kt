@@ -283,7 +283,8 @@ internal suspend fun renderDub(plan: DubPlan, output: File, scratch: File,
 internal sealed interface DubSelection {
     class Device(val voice: DubVoice, val preferredEngine: String?) : DubSelection
     class Azure(val voice: DubVoice, val config: AzureDubConfig) : DubSelection
-    class NeuralLocal(val voice: DubVoice, val cast: LocalNeuralCast? = null, val previewSpeaker: Int? = null) : DubSelection
+    class NeuralLocal(val voice: DubVoice, val cast: LocalNeuralCast? = null, val previewSpeaker: Int? = null,
+                      val egyptianModel: EgyptianTtsModel? = null) : DubSelection
     class Gemini(val session: GeminiDubSession, val api: GeminiDubApi, val options: GeminiOptions,
                  val fallback: GeminiSpeechFallback? = null,
                  /** The phone's own offline voice: the last engine tried for a line when Groq and Edge both fail. */
@@ -317,15 +318,29 @@ private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection:
         }
         is DubSelection.NeuralLocal -> {
             val voice = selection.voice
-            if (!SupertonicModel.isReady(context)) throw DubFailure(DubIssue.NEEDS_DOWNLOAD)
-            if (SupertonicText.catalog(true).resolve(voice.tag, voice.id, false) == null) throw DubFailure(DubIssue.VOICE_CHANGED)
+            val model = selection.egyptianModel
             val cast = selection.cast
             if (cast != null && !cast.covers(plan)) throw DubFailure(DubIssue.SOURCE_CHANGED)
+            val requiredSlots = plan.lines.map { cast?.voiceFor(it.number) ?: voice.id }.toSet()
+            val refs = if (model == null) {
+                if (!SupertonicModel.isReady(context)) throw DubFailure(DubIssue.NEEDS_DOWNLOAD)
+                if (SupertonicText.catalog(true).resolve(voice.tag, voice.id, false) == null) throw DubFailure(DubIssue.VOICE_CHANGED)
+                emptyMap()
+            } else {
+                if (voice.language != "ar") throw DubFailure(DubIssue.VOICE_CHANGED)
+                if (!egyptianRuntimePresent(context) || !EgyptianTtsModels(context).ready(model))
+                    throw DubFailure(DubIssue.NEEDS_DOWNLOAD)
+                val bank = EgyptianVoiceBank(context.noBackupFilesDir)
+                // Snapshot references before starting: changing a slot cannot alter the speaker mid-video.
+                requiredSlots.associateWith { bank.load(it) ?: throw DubFailure(DubIssue.VOICE_CHANGED) }
+            }
             val identity = if (cast == null) voice else voice.copy(id = "multi-cast")
-            SupertonicRemote(context).use { engine ->
+            val localEngine: SupertonicVoice = if (model == null) SupertonicRemote(context) else EgyptianRemote(context, model, refs)
+            localEngine.use { engine ->
                 val phrasing = LocalNeuralPhrasing.build(plan, cast)
                 // The preparation and room calculation affect generated samples, so old takes must not be reused.
-                val takes = videoId?.let { LocalDubTakes.forVideo(context.cacheDir, it, identity, "supertonic-3-phrasing-v2") }
+                val engineKey = model?.let { "${it.id}-phrasing-v1-steps16" } ?: "supertonic-3-phrasing-v2"
+                val takes = videoId?.let { LocalDubTakes.forVideo(context.cacheDir, it, identity, engineKey) }
                 suspend fun neural(run: LocalNeuralPhrasing): DubRenderReport {
                     val slots = run.plan.lines.mapIndexed { i, line -> line.number to DubFit.allowedSeconds(run.plan, i) }.toMap()
                     val counts = run.plan.lines.runningFold(0) { count, line -> count + run.originals(line.number).size }
@@ -339,14 +354,18 @@ private suspend fun renderWithEngine(context: Context, plan: DubPlan, selection:
                         suspend fun speak(cue: DubLine, file: File): SpeechPcmHint {
                             val job = currentCoroutineContext()
                             try {
-                                engine.speak(SupertonicText.prepare(text, voice.language), id, file,
+                                val prepared = if (model == null) SupertonicText.prepare(text, voice.language) else EgyptianText.prepare(text)
+                                if (prepared.isBlank()) throw SkipDubLine(cue.number, "non-speech caption")
+                                engine.speak(prepared, id, file,
                                     check = { job.ensureActive() }, slotSeconds = slot)
                             } catch (e: CancellationException) { throw e }
+                            catch (e: SkipDubLine) { throw e }
                             catch (e: SupertonicProcessDied) { throw DubFailure(DubIssue.OFFLINE_CRASH, cue.number) }
                             catch (e: Exception) { DiagLog.log("dub", "local neural voice failed on cue ${cue.number}", e); throw DubFailure(DubIssue.SYNTHESIS, cue.number) }
                             return SpeechPcmHint.HEADER
                         }
-                        takes?.get(line, scratch, "$id|$slot", ::speak) ?: speak(line, scratch)
+                        val variant = if (model == null) "$id|$slot" else "$id|$slot|${refs.getValue(id).fingerprint}"
+                        takes?.get(line, scratch, variant, ::speak) ?: speak(line, scratch)
                     }
                     val fast = result.fastLines.flatMap { (n, squeeze) -> run.originals(n).map { it to squeeze } }.toMap()
                     return result.copy(skipped = result.skipped.flatMap(run::originals),
@@ -420,7 +439,10 @@ private suspend fun saveDubOnce(context: Context, library: LibraryStore, video: 
     val metadata = when (selection) {
         is DubSelection.Device -> info(selection.voice)
         is DubSelection.Azure -> info(selection.voice)
-        is DubSelection.NeuralLocal -> info(if (selection.cast == null) selection.voice else selection.voice.copy(id = "multi-cast"))
+        is DubSelection.NeuralLocal -> {
+            val identity = if (selection.cast == null) selection.voice else selection.voice.copy(id = "multi-cast")
+            info(selection.egyptianModel?.let { identity.copy(id = "${it.id}|${identity.id}") } ?: identity)
+        }
         is DubSelection.Gemini -> DubbedInfo(DubProvider.GEMINI.id, "scene-cast", selection.options.language ?: source.language ?: "auto",
             System.currentTimeMillis(), duration)
     }
